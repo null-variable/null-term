@@ -60,12 +60,13 @@ const INITIAL_SIZE: GridSize = GridSize {
     cell_px: (8, 16),
 };
 
-/// Asks for the user's shell.
-pub fn spawn_shell(target: SpawnTarget) -> Request {
+/// Asks for the user's shell, in the directory of the pane `cwd_from`.
+pub fn spawn_shell(target: SpawnTarget, cwd_from: Option<PaneId>) -> Request {
     Request::SpawnPane {
         target,
         cmd: None,
         cwd: None,
+        cwd_from,
         env: Vec::new(),
         size: INITIAL_SIZE,
     }
@@ -255,9 +256,14 @@ impl Workspace {
         }
     }
 
+    fn focused_pane(&self) -> Option<PaneId> {
+        self.tabs.active().map(|tab| tab.focused)
+    }
+
     fn open(&mut self, target: SpawnTarget, window: &mut Window, cx: &mut Context<Self>) {
         let (reply, response) = oneshot::channel();
-        self.client.request(spawn_shell(target), move |result| {
+        let request = spawn_shell(target, self.focused_pane());
+        self.client.request(request, move |result| {
             let _ = reply.send(result);
         });
         cx.spawn_in(window, async move |this, cx| match response.await {
@@ -286,7 +292,7 @@ impl Workspace {
 
     /// The window opens when the mux announces its tab.
     fn open_window(&self) {
-        let request = spawn_shell(SpawnTarget::NewTab { window: None });
+        let request = spawn_shell(SpawnTarget::NewTab { window: None }, self.focused_pane());
         self.client.request(request, |result| {
             if let Err(error) = result {
                 eprintln!("could not open a window: {error}");
@@ -1102,7 +1108,7 @@ mod tests {
 
         // A running program is only closed once the user agrees.
         let id = workspace.read_with(cx, |this, _| this.id);
-        let mut running = spawn_shell(SpawnTarget::NewTab { window: Some(id) });
+        let mut running = spawn_shell(SpawnTarget::NewTab { window: Some(id) }, None);
         if let Request::SpawnPane { cmd, .. } = &mut running {
             *cmd = Some(vec!["/bin/cat".into()]);
         }

@@ -4,6 +4,7 @@ use pty::{Child, ChildKiller, MasterPty, Pty};
 use std::{
     fmt::Display,
     io::{ErrorKind, Read, Write},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, Weak,
         mpsc::{self, Receiver, Sender},
@@ -27,6 +28,8 @@ pub struct Pane {
     pub id: PaneId,
     pub term: FairMutex<Terminal>,
     pub title: Mutex<String>,
+    /// As last reported by the shell.
+    pub cwd: Mutex<Option<PathBuf>>,
     input: Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -48,6 +51,7 @@ impl Pane {
             id,
             term: FairMutex::new(Terminal::new(size)),
             title: Mutex::default(),
+            cwd: Mutex::default(),
             input,
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),

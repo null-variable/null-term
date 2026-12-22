@@ -66,6 +66,8 @@ pub struct Terminal {
     pub shell: Option<String>,
     /// Lines kept above the screen.
     pub scrollback: u32,
+    /// Whether shells report their directory.
+    pub shell_integration: bool,
 }
 
 /// The names of keys and actions are not checked here.
@@ -153,6 +155,7 @@ enum CopyOnCtrlC {
 struct TerminalTable {
     shell: String,
     scrollback: u32,
+    shell_integration: bool,
 }
 
 impl Default for TerminalTable {
@@ -160,6 +163,7 @@ impl Default for TerminalTable {
         Self {
             shell: AUTO_SHELL.into(),
             scrollback: 10_000,
+            shell_integration: true,
         }
     }
 }
@@ -269,7 +273,11 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
 }
 
 fn terminal(table: TerminalTable) -> Result<Terminal, String> {
-    let TerminalTable { shell, scrollback } = table;
+    let TerminalTable {
+        shell,
+        scrollback,
+        shell_integration,
+    } = table;
     if scrollback > MAX_SCROLLBACK {
         return Err(format!(
             "{FILE}: the scrollback can be at most {MAX_SCROLLBACK} lines"
@@ -284,7 +292,11 @@ fn terminal(table: TerminalTable) -> Result<Terminal, String> {
             "{FILE}: the shell must be \"{AUTO_SHELL}\" or the full path of a program, not \"{shell}\""
         ));
     }
-    Ok(Terminal { shell, scrollback })
+    Ok(Terminal {
+        shell,
+        scrollback,
+        shell_integration,
+    })
 }
 
 fn is_program(path: &Path) -> bool {
@@ -400,14 +412,18 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_and_scrollback_can_be_set() {
+    fn the_terminal_can_be_set_up() {
         let auto = Config::default().terminal;
         assert_eq!((auto.shell, auto.scrollback), (None, 10_000));
+        assert!(auto.shell_integration);
         // Any program will do, and this one exists on every system.
         let shell = env::current_exe().unwrap().to_str().unwrap().to_owned();
-        let text = format!("[terminal]\nshell = '{shell}'\nscrollback = 1000000");
+        let text = format!(
+            "[terminal]\nshell = '{shell}'\nscrollback = 1000000\nshell_integration = false"
+        );
         let set = load_files("terminal", &[(FILE, &text)]).unwrap().terminal;
         assert_eq!((set.shell, set.scrollback), (Some(shell), 1_000_000));
+        assert!(!set.shell_integration);
     }
 
     #[test]

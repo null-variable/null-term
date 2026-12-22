@@ -79,6 +79,7 @@ fn configure(terminal: &config::Terminal) -> Request {
     Request::Configure {
         shell: terminal.shell.clone(),
         scrollback: terminal.scrollback,
+        shell_integration: terminal.shell_integration,
     }
 }
 
@@ -89,7 +90,7 @@ pub fn attach(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
         return Ok(state);
     }
     client
-        .call(spawn_shell(SpawnTarget::NewTab { window: None }))
+        .call(spawn_shell(SpawnTarget::NewTab { window: None }, None))
         .context("could not start a shell")?;
     get_state(client)
 }

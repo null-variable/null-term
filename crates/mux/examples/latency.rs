@@ -56,12 +56,12 @@ fn main() {
     mux.join().unwrap();
 }
 
-fn shell(script: &str) -> Option<Vec<String>> {
-    Some(["/bin/sh", "-c", script].map(String::from).to_vec())
+fn shell(script: &str) -> Vec<String> {
+    ["/bin/sh", "-c", script].map(String::from).to_vec()
 }
 
 fn direct() {
-    let mut pty = pty::spawn(shell(ECHO), None, &[], SIZE).unwrap();
+    let mut pty = pty::spawn(pty::Program::Command(shell(ECHO)), None, &[], SIZE).unwrap();
     thread::sleep(Duration::from_secs(1));
     report("pty only", || {
         pty.writer.write_all(b"x").unwrap();
@@ -115,8 +115,9 @@ fn in_flood(client: &Client, events: &Receiver<Option<Event>>) {
 fn spawn(client: &Client, script: &str) -> PaneId {
     let request = Request::SpawnPane {
         target: SpawnTarget::NewTab { window: None },
-        cmd: shell(script),
+        cmd: Some(shell(script)),
         cwd: None,
+        cwd_from: None,
         env: Vec::new(),
         size: SIZE,
     };

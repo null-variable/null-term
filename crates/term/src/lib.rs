@@ -1,6 +1,7 @@
 //! The only crate that touches `alacritty_terminal`.
 
 mod link;
+mod osc;
 mod packed;
 pub mod search;
 
@@ -25,6 +26,7 @@ use packed::PackedRow;
 use search::SearchText;
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -39,6 +41,8 @@ pub enum TermEvent {
     Title(String),
     Bell,
     ClipboardStore(String),
+    /// The directory the shell is in now.
+    Cwd(PathBuf),
 }
 
 #[derive(Clone, Default)]
@@ -74,6 +78,7 @@ fn options(scrollback: usize) -> Config {
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
+    osc: osc::Scanner,
     listener: Listener,
     size: GridSize,
     version: FrameVersion,
@@ -96,6 +101,7 @@ impl Terminal {
         Self {
             term: Term::new(options(scrollback), &Size(size), listener.clone()),
             parser: Processor::new(),
+            osc: osc::Scanner::default(),
             listener,
             size,
             version: 1,
@@ -207,7 +213,12 @@ impl Terminal {
         self.parser.advance(&mut self.term, bytes);
         self.trim_packed();
         self.stamp_damage();
-        self.drain_events()
+        let mut events = self.drain_events();
+        let mut cwd = None;
+        self.osc
+            .scan(bytes, |osc| cwd = osc::cwd(osc).or(cwd.take()));
+        events.extend(cwd.map(TermEvent::Cwd));
+        events
     }
 
     /// When a synchronized update (mode 2026) must be shown even if the program never ends it.

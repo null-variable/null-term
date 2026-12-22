@@ -1,5 +1,5 @@
 {
-  "protocol": 11,
+  "protocol": 12,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -170,10 +170,15 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0
+                  },
+                  "shell_integration": {
+                    "description": "Whether new shells report their directory.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
-                  "scrollback"
+                  "scrollback",
+                  "shell_integration"
                 ]
               }
             },
@@ -202,10 +207,20 @@
                     }
                   },
                   "cwd": {
+                    "description": "The home directory if this and `cwd_from` lead nowhere.",
                     "type": [
                       "string",
                       "null"
                     ]
+                  },
+                  "cwd_from": {
+                    "description": "Without `cwd`, starts in the directory this pane's shell reported last.",
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "uint64",
+                    "minimum": 0
                   },
                   "env": {
                     "type": "array",

@@ -1,0 +1,18 @@
+# Runs in place of the user's .zshenv, because ZDOTDIR points here. Puts ZDOTDIR back first, so zsh
+# reads the user's other startup files itself.
+if [[ -n ${NULL_TERM_ZDOTDIR+set} ]]; then
+    export ZDOTDIR=$NULL_TERM_ZDOTDIR
+    unset NULL_TERM_ZDOTDIR
+else
+    unset ZDOTDIR
+fi
+
+_null_term_precmd() {
+    [[ $PWD == *[[:cntrl:]]* ]] || printf '\e]7;file://%s\a' "${PWD//\%/%25}"
+}
+typeset -ga precmd_functions
+precmd_functions+=(_null_term_precmd)
+
+if [[ -r ${ZDOTDIR-$HOME}/.zshenv ]]; then
+    source "${ZDOTDIR-$HOME}/.zshenv"
+fi

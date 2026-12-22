@@ -1,12 +1,14 @@
 //! Spawns programs on a pseudo terminal.
 
+pub mod integration;
+
 use anyhow::{Context, Result};
 use mux_protocol::GridSize;
 pub use portable_pty::{Child, ChildKiller, MasterPty};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// Makes the macOS allocator give freed memory back. Set for the mux, and kept from the programs it
@@ -20,19 +22,42 @@ pub struct Pty {
     pub child: Box<dyn Child + Send + Sync>,
 }
 
-/// Runs `cmd`, or the user's login shell when it is `None`.
+pub enum Program<'a> {
+    Command(Vec<String>),
+    Shell {
+        /// The full path, or `None` for the user's login shell.
+        path: Option<String>,
+        /// Where `integration::install` put the scripts, unless the shell should run without.
+        scripts: Option<&'a Path>,
+    },
+}
+
 pub fn spawn(
-    cmd: Option<Vec<String>>,
+    program: Program,
     cwd: Option<PathBuf>,
     env: &[(String, String)],
     size: GridSize,
 ) -> Result<Pty> {
-    let mut command = match cmd {
-        Some(argv) => {
+    let mut scripts = None;
+    let mut command = match program {
+        Program::Command(argv) => {
             anyhow::ensure!(!argv.is_empty(), "command is empty");
             CommandBuilder::from_argv(argv.into_iter().map(Into::into).collect())
         }
-        None => CommandBuilder::new_default_prog(),
+        Program::Shell { path, scripts: dir } => {
+            scripts = dir;
+            match path {
+                Some(path) if cfg!(windows) => CommandBuilder::new(path),
+                path => {
+                    let mut command = CommandBuilder::new_default_prog();
+                    // Decides which login shell runs, unless `env` has its own value.
+                    if let Some(path) = path {
+                        command.env("SHELL", path);
+                    }
+                    command
+                }
+            }
+        }
     };
     if let Some(cwd) = cwd {
         command.cwd(cwd);
@@ -52,6 +77,19 @@ pub fn spawn(
     }
     for (key, value) in env {
         command.env(key, value);
+    }
+    if let Some(dir) = scripts {
+        #[cfg(unix)]
+        let shell = Some(command.get_shell());
+        // Without a configured shell this is cmd.exe, which has no script.
+        #[cfg(not(unix))]
+        let shell = command
+            .get_argv()
+            .first()
+            .map(|shell| shell.to_string_lossy().into_owned());
+        if let Some(shell) = shell {
+            integration::inject(&mut command, &shell, dir);
+        }
     }
 
     let pair = native_pty_system()
@@ -103,7 +141,7 @@ mod tests {
     fn program_sees_the_terminal_size_and_environment() {
         let argv = ["/bin/sh", "-c", "stty size; echo $TERM $EXTRA"];
         let mut pty = spawn(
-            Some(argv.map(String::from).to_vec()),
+            Program::Command(argv.map(String::from).to_vec()),
             None,
             &[("EXTRA".into(), "yes".into())],
             GridSize {

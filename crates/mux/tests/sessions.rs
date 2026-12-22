@@ -67,6 +67,7 @@ fn spawn_request(target: SpawnTarget, argv: &[&str]) -> Request {
         target,
         cmd: Some(argv.iter().map(|arg| arg.to_string()).collect()),
         cwd: None,
+        cwd_from: None,
         env: vec![],
         size: SIZE,
     }
@@ -376,6 +377,7 @@ fn settings_apply_to_open_and_new_panes() {
         client.call(Request::Configure {
             shell: Some("/bin/sh".into()),
             scrollback,
+            shell_integration: true,
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -400,6 +402,88 @@ fn settings_apply_to_open_and_new_panes() {
     client.call(Request::Input { pane: shell, data }).unwrap();
     // The dash marks a login shell.
     wait_for_text(&client, shell, "/bin/sh -");
+}
+
+#[test]
+fn new_shells_start_where_another_one_is() {
+    let (socket, _mux) = start("cwd", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let home = std::env::temp_dir().join(format!("nt-home-{}", std::process::id()));
+    let dir = home.join("a %41 한글");
+    std::fs::create_dir_all(&dir).unwrap();
+    // The user's own startup files still run, and see nothing of ours.
+    let startup = "echo star''ted ${ZDOTDIR-unset}\n";
+    for file in [".zshrc", ".bash_profile"] {
+        std::fs::write(home.join(file), startup).unwrap();
+    }
+    let open = |shell: &str, cwd_from| {
+        let mut request = spawn_request(SpawnTarget::NewTab { window: None }, &[]);
+        if let Request::SpawnPane {
+            cmd,
+            env,
+            cwd_from: from,
+            ..
+        } = &mut request
+        {
+            *cmd = None;
+            *from = cwd_from;
+            let home = home.to_str().unwrap();
+            *env = [
+                ("SHELL", shell),
+                ("HOME", home),
+                // Apple's bash would push the rest off the screen.
+                ("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+            ]
+            .map(|(key, value)| (key.into(), value.into()))
+            .to_vec();
+        }
+        match client.call(request).unwrap() {
+            Response::Pane(pane) => pane,
+            other => panic!("{other:?}"),
+        }
+    };
+    let enter = |pane, line: &str| {
+        let data = format!("{line}\r").into_bytes();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+
+    let path = std::env::var_os("PATH").unwrap();
+    let shells = ["zsh", "bash", "fish", "pwsh"]
+        .into_iter()
+        .filter_map(|name| {
+            let shell = std::env::split_paths(&path).map(|dir| dir.join(name));
+            Some((name, shell.into_iter().find(|shell| shell.is_file())?))
+        });
+    for (name, shell) in shells {
+        for integrated in [true, false] {
+            // Fish reports its directory by itself.
+            if name == "fish" && !integrated {
+                continue;
+            }
+            println!("{name}, integrated: {integrated}");
+            let configure = Request::Configure {
+                shell: None,
+                scrollback: 100,
+                shell_integration: integrated,
+            };
+            client.call(configure).unwrap();
+            let shell = shell.to_str().unwrap();
+            let first = open(shell, None);
+            if ["zsh", "bash"].contains(&name) {
+                wait_for_text(&client, first, "started unset");
+            }
+            enter(first, &format!("cd '{}'", dir.display()));
+            // Runs after the prompt that reports the directory.
+            enter(first, "echo mo''ved");
+            wait_for_text(&client, first, "moved");
+            let second = open("/bin/sh", Some(first));
+            enter(second, "echo \"<${PWD##*/}>\"");
+            let there = if integrated { &dir } else { &home };
+            let there = there.file_name().unwrap().to_str().unwrap();
+            wait_for_text(&client, second, &format!("<{there}>"));
+        }
+    }
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]

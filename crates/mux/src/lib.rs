@@ -11,6 +11,7 @@ use mux_protocol::{
     read_message, write_message,
 };
 use pane::Pane;
+use pty::Program;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::BufReader,
@@ -31,6 +32,8 @@ const MAX_SCROLLBACK: u32 = 1_000_000;
 
 struct Mux {
     socket: PathBuf,
+    /// Where the shells find their scripts, if those could be written.
+    scripts: Option<PathBuf>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -49,6 +52,7 @@ struct State {
 struct Settings {
     shell: Option<String>,
     scrollback: u32,
+    shell_integration: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +60,7 @@ impl Default for Settings {
         Self {
             shell: None,
             scrollback: term::SCROLLBACK_LINES,
+            shell_integration: true,
         }
     }
 }
@@ -252,8 +257,16 @@ enum Held {
 
 /// Serves clients until a GUI asks for shutdown or none has been attached for `grace`.
 pub fn serve(listener: Listener, socket: PathBuf, grace: Duration) {
+    let scripts = std::path::absolute(socket.with_extension("shell")).and_then(|dir| {
+        pty::integration::install(&dir)?;
+        Ok(dir)
+    });
+    let scripts = scripts
+        .inspect_err(|error| eprintln!("could not write the shell scripts: {error}"))
+        .ok();
     let mux = Arc::new(Mux {
         socket,
+        scripts,
         state: Mutex::default(),
         changed: Condvar::new(),
     });
@@ -403,7 +416,11 @@ impl Mux {
                 }
                 Ok(Response::Ok)
             }
-            Request::Configure { shell, scrollback } => {
+            Request::Configure {
+                shell,
+                scrollback,
+                shell_integration,
+            } => {
                 if scrollback > MAX_SCROLLBACK {
                     return Err(MuxError::InvalidArgument {
                         field: "scrollback".into(),
@@ -412,7 +429,11 @@ impl Mux {
                 }
                 let panes: Vec<_> = {
                     let mut state = self.state.lock().unwrap();
-                    state.settings = Settings { shell, scrollback };
+                    state.settings = Settings {
+                        shell,
+                        scrollback,
+                        shell_integration,
+                    };
                     state.panes.values().cloned().collect()
                 };
                 for pane in panes {
@@ -423,8 +444,9 @@ impl Mux {
             }
             Request::SpawnPane {
                 target,
-                mut cmd,
+                cmd,
                 cwd,
+                cwd_from,
                 mut env,
                 size,
             } => {
@@ -445,16 +467,21 @@ impl Mux {
                     self.socket.to_string_lossy().into_owned(),
                 ));
                 let is_shell = cmd.is_none();
-                let shell = self.state.lock().unwrap().settings.shell.clone();
-                if let Some(shell) = shell.filter(|_| is_shell) {
-                    if cfg!(windows) {
-                        cmd = Some(vec![shell]);
-                    } else {
-                        // Decides which login shell runs. First, so the client's own value wins.
-                        env.insert(0, ("SHELL".into(), shell));
+                let program = match cmd {
+                    Some(argv) => Program::Command(argv),
+                    None => {
+                        let settings = &self.state.lock().unwrap().settings;
+                        let scripts = self.scripts.as_deref();
+                        Program::Shell {
+                            path: settings.shell.clone(),
+                            scripts: scripts.filter(|_| settings.shell_integration),
+                        }
                     }
-                }
-                let pty = pty::spawn(cmd, cwd, &env, size).map_err(io_error)?;
+                };
+                // That pane may have closed by now.
+                let from = cwd_from.and_then(|pane| self.pane(pane).ok());
+                let cwd = cwd.or_else(|| from?.cwd.lock().unwrap().clone());
+                let pty = pty::spawn(program, cwd, &env, size).map_err(io_error)?;
                 Pane::start(self, id, pty, size, target, is_shell);
                 Ok(Response::Pane(id))
             }
@@ -581,6 +608,7 @@ impl Mux {
                         self.broadcast(Event::TitleChanged { pane: id, title });
                     }
                 }
+                TermEvent::Cwd(dir) => *pane.cwd.lock().unwrap() = Some(dir),
                 TermEvent::Bell => self.broadcast(Event::Bell { pane: id }),
                 TermEvent::ClipboardStore(text) => {
                     self.broadcast(Event::ClipboardStore { pane: id, text });

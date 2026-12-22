@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 11;
-pub const MIN_PROTOCOL: u16 = 11;
+pub const PROTOCOL: u16 = 12;
+pub const MIN_PROTOCOL: u16 = 12;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -56,12 +56,17 @@ pub enum Request {
         shell: Option<String>,
         /// Lines kept above the screen. Open panes drop what is over it.
         scrollback: u32,
+        /// Whether new shells report their directory.
+        shell_integration: bool,
     },
     /// Without `cmd`, runs the user's shell.
     SpawnPane {
         target: SpawnTarget,
         cmd: Option<Vec<String>>,
+        /// The home directory if this and `cwd_from` lead nowhere.
         cwd: Option<PathBuf>,
+        /// Without `cwd`, starts in the directory this pane's shell reported last.
+        cwd_from: Option<PaneId>,
         env: Vec<(String, String)>,
         size: GridSize,
     },
