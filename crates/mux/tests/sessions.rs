@@ -469,8 +469,11 @@ fn new_shells_start_where_another_one_is() {
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();
             let first = open(shell, None);
-            if ["zsh", "bash"].contains(&name) {
-                wait_for_text(&client, first, "started unset");
+            match name {
+                "zsh" | "bash" => wait_for_text(&client, first, "started unset"),
+                // Takes an Enter typed before its prompt as a line break.
+                "pwsh" => wait_for_text(&client, first, "PS "),
+                _ => {}
             }
             enter(first, &format!("cd '{}'", dir.display()));
             // Runs after the prompt that reports the directory.
