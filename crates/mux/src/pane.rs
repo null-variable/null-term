@@ -5,7 +5,7 @@ use std::{
     fmt::Display,
     io::{ErrorKind, Read, Write},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -14,6 +14,8 @@ use std::{
 use term::{FairMutex, Terminal};
 
 const READ_BUFFER: usize = 64 * 1024;
+/// Output read ahead of the parser. Small enough that an interrupted program stops at once.
+const MAX_PENDING: usize = 256 * 1024;
 
 pub struct Pane {
     pub id: PaneId,
@@ -41,9 +43,14 @@ impl Pane {
         let weak = Arc::downgrade(&pane);
         let (reader, writer, child) = (pty.reader, pty.writer, pty.child);
         thread::spawn(move || write_loop(writer, queued));
+        let output = Arc::new(Output::default());
+        thread::spawn({
+            let output = output.clone();
+            move || read_loop(&output, reader)
+        });
         thread::spawn({
             let mux = mux.clone();
-            move || read_loop(&mux, &weak, reader)
+            move || parse_loop(&mux, &weak, &output)
         });
         thread::spawn({
             let mux = mux.clone();
@@ -78,20 +85,85 @@ fn write_loop(mut writer: Box<dyn Write + Send>, queued: Receiver<Vec<u8>>) {
     }
 }
 
-fn read_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, mut reader: Box<dyn Read + Send>) {
+/// Bytes on their way from the reader to the parser. macOS hands out PTY output 1 KiB at a time,
+/// so parsing between reads would keep the program waiting.
+#[derive(Default)]
+struct Output {
+    pending: Mutex<Pending>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    bytes: Vec<u8>,
+    /// Set by whichever side stops first.
+    closed: bool,
+}
+
+impl Output {
+    /// Waits while the parser is behind. Returns false once it has stopped.
+    fn push(&self, bytes: &[u8]) -> bool {
+        let pending = self.pending.lock().unwrap();
+        let mut pending = self
+            .changed
+            .wait_while(pending, |pending| {
+                pending.bytes.len() >= MAX_PENDING && !pending.closed
+            })
+            .unwrap();
+        if pending.closed {
+            return false;
+        }
+        pending.bytes.extend_from_slice(bytes);
+        self.changed.notify_all();
+        true
+    }
+
+    /// Swaps everything pending into `bytes`. Returns false once all output has been taken.
+    fn take(&self, bytes: &mut Vec<u8>) -> bool {
+        bytes.clear();
+        let pending = self.pending.lock().unwrap();
+        let mut pending = self
+            .changed
+            .wait_while(pending, |pending| {
+                pending.bytes.is_empty() && !pending.closed
+            })
+            .unwrap();
+        std::mem::swap(&mut pending.bytes, bytes);
+        self.changed.notify_all();
+        !bytes.is_empty()
+    }
+
+    fn close(&self) {
+        self.pending.lock().unwrap().closed = true;
+        self.changed.notify_all();
+    }
+}
+
+fn read_loop(output: &Output, mut reader: Box<dyn Read + Send>) {
     let mut buffer = vec![0; READ_BUFFER];
-    let mut sync_timer: Option<thread::JoinHandle<()>> = None;
     loop {
-        let read = match reader.read(&mut buffer) {
+        match reader.read(&mut buffer) {
             Ok(0) => break,
-            Ok(read) => read,
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Ok(read) => {
+                if !output.push(&buffer[..read]) {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(_) => break,
-        };
+        }
+    }
+    output.close();
+}
+
+fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
+    let mut bytes = Vec::new();
+    let mut sync_timer: Option<thread::JoinHandle<()>> = None;
+    while output.take(&mut bytes) {
         let Some(pane) = pane.upgrade() else { break };
         let (events, deadline) = {
             let mut term = pane.term.lock();
-            (term.advance(&buffer[..read]), term.sync_deadline())
+            (term.advance(&bytes), term.sync_deadline())
         };
         mux.pane_changed(&pane, events);
         if let Some(deadline) = deadline
@@ -101,6 +173,7 @@ fn read_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, mut reader: Box<dyn Read + Send>
             sync_timer = Some(thread::spawn(move || end_sync_at(&mux, &pane, deadline)));
         }
     }
+    output.close();
 }
 
 /// Shows a synchronized update whose end never came. The deadline moves when a new update starts.
@@ -129,4 +202,41 @@ fn wait_for_exit(mux: &Mux, id: PaneId, mut child: Box<dyn Child + Send + Sync>)
     let pane = mux.state.lock().unwrap().panes.remove(&id);
     drop(pane);
     mux.broadcast(Event::Exited { pane: id, code });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_arrives_complete_and_in_order_through_a_full_buffer() {
+        let output = Arc::new(Output::default());
+        let sent: Vec<u8> = (0..3 * MAX_PENDING).map(|i| (i % 251) as u8).collect();
+        let writer = thread::spawn({
+            let (output, sent) = (output.clone(), sent.clone());
+            move || {
+                assert!(sent.chunks(1000).all(|chunk| output.push(chunk)));
+                output.close();
+            }
+        });
+        let (mut received, mut bytes) = (Vec::new(), Vec::new());
+        while output.take(&mut bytes) {
+            assert!(bytes.len() < MAX_PENDING + 1000);
+            received.extend_from_slice(&bytes);
+        }
+        writer.join().unwrap();
+        assert!(received == sent);
+    }
+
+    #[test]
+    fn reader_waiting_for_room_stops_when_the_parser_does() {
+        let output = Arc::new(Output::default());
+        assert!(output.push(&vec![0; MAX_PENDING]));
+        let reader = thread::spawn({
+            let output = output.clone();
+            move || output.push(b"more")
+        });
+        output.close();
+        assert!(!reader.join().unwrap());
+    }
 }
