@@ -18,6 +18,7 @@ enum Step {
     ScrollToLine(u32),
     ScrollToPrompt(bool),
     CommandOutput,
+    Command,
     Search(String),
     Link(u32, u16),
     Text {
@@ -65,6 +66,7 @@ fuzz_target!(|steps: Vec<Step>| {
                 SearchDir::Forward
             })),
             Step::CommandOutput => drop(term.command_output()),
+            Step::Command => drop(term.command()),
             Step::Search(pattern) => {
                 if let Ok(regex) = search::pattern(&pattern, false, false) {
                     let text = term.search_text();

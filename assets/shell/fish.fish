@@ -19,4 +19,6 @@ end
 
 function __null_term_preexec --on-event fish_preexec
     printf '\e]133;C\a'
+    # Again with the command, because the terminal ignores sequences that are too long.
+    printf '\e]133;C;cmdline_url=%s\a' (string escape --style=url -- $argv[1])
 end

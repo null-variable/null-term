@@ -25,7 +25,7 @@ use mux_protocol::{
 use packed::PackedRow;
 use search::SearchText;
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
@@ -75,6 +75,13 @@ fn options(scrollback: usize) -> Config {
     }
 }
 
+#[derive(Default)]
+struct Command {
+    /// Empty if the shell does not tell.
+    text: String,
+    failed: bool,
+}
+
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
@@ -83,8 +90,8 @@ pub struct Terminal {
     prompt: u64,
     /// The prompt whose command runs now.
     running: Option<u64>,
-    /// The prompts whose commands failed.
-    failed: BTreeSet<u64>,
+    /// What is known about the commands, by prompt.
+    commands: BTreeMap<u64, Command>,
     listener: Listener,
     size: GridSize,
     version: FrameVersion,
@@ -110,7 +117,7 @@ impl Terminal {
             osc: osc::Scanner::default(),
             prompt: 0,
             running: None,
-            failed: BTreeSet::new(),
+            commands: BTreeMap::new(),
             listener,
             size,
             version: 1,
@@ -252,8 +259,12 @@ impl Terminal {
                 self.running = None;
                 link = Some(osc::prompt(self.prompt));
             }
-            osc::Mark::Output => {
-                self.running.get_or_insert(self.prompt);
+            // Shells may repeat this to add the command.
+            osc::Mark::Output(text) => {
+                let prompt = *self.running.get_or_insert(self.prompt);
+                if let Some(text) = text {
+                    self.command_mut(prompt).text = text;
+                }
                 self.prompt += 1;
             }
             osc::Mark::End { failed } => {
@@ -262,11 +273,7 @@ impl Terminal {
                     && failed
                 {
                     has_failed = true;
-                    self.failed.insert(prompt);
-                    // Every prompt takes a line, so older ones are gone.
-                    if self.failed.len() > self.scrollback + self.size.rows as usize {
-                        self.failed.pop_first();
-                    }
+                    self.command_mut(prompt).failed = true;
                 }
                 self.prompt += 1;
             }
@@ -274,6 +281,34 @@ impl Terminal {
         let cursor = &mut self.term.grid_mut().cursor;
         cursor.template.set_hyperlink(link);
         has_failed
+    }
+
+    fn command_mut(&mut self, prompt: u64) -> &mut Command {
+        // Every prompt takes a line, so older ones are gone.
+        if self.commands.len() > self.scrollback + self.size.rows as usize {
+            self.commands.pop_first();
+        }
+        self.commands.entry(prompt).or_default()
+    }
+
+    /// The command at the top of the screen or, when not scrolled up, the last one. Empty while a
+    /// command runs, or if the shell does not tell. Programs can fake it, so never run it unseen.
+    pub fn command(&self) -> String {
+        if self.is_alt_screen() || self.running.is_some() {
+            return String::new();
+        }
+        let offset = self.term.grid().display_offset();
+        let command = if offset == 0 {
+            let mut commands = self.commands.values().rev();
+            commands.find(|command| !command.text.is_empty())
+        } else {
+            let top = self.history() - offset;
+            let line = self.prompts().into_iter().map(|(first, _)| first);
+            let line = line.take_while(|line| *line <= top).last();
+            line.and_then(|line| osc::find_prompt(&self.cells(line)))
+                .and_then(|prompt| self.commands.get(&prompt.id().parse().ok()?))
+        };
+        command.map_or_else(String::new, |command| command.text.clone())
     }
 
     /// The first and last line of each prompt, from old to new.
@@ -584,10 +619,11 @@ impl Terminal {
                 runs.pop();
             }
         }
-        let failed = !self.failed.is_empty()
+        let failed = !self.commands.is_empty()
             && osc::find_prompt(&line[..])
                 .and_then(|prompt| prompt.id().parse().ok())
-                .is_some_and(|prompt| self.failed.contains(&prompt));
+                .and_then(|prompt: u64| self.commands.get(&prompt))
+                .is_some_and(|command| command.failed);
         Row { runs, failed }
     }
 
@@ -1004,6 +1040,32 @@ mod tests {
             term.advance(b"\x1b[?1049h");
             assert_eq!(term.command_output(), "");
         }
+    }
+
+    #[test]
+    fn commands_can_be_read_back() {
+        let mut term = terminal(20, 4);
+        let prompt = "\x1b]133;D;0\x07\x1b]133;A\x07$ ";
+        let run =
+            |text: &str| format!("{prompt}x\r\n\x1b]133;C\x07\x1b]133;C;cmdline_url={text}\x07");
+        assert_eq!(term.command(), "");
+        term.advance(run("one%3B%0A%ED%95%9C 글").as_bytes());
+        assert_eq!(term.command(), "", "still running");
+        term.advance("out\r\n".repeat(5).as_bytes());
+        term.advance(run("two").as_bytes());
+        term.advance("out\r\n".repeat(5).as_bytes());
+        // The shell does not tell what the last command was.
+        term.advance(format!("{prompt}x\r\n\x1b]133;C\x07{prompt}").as_bytes());
+        assert_eq!(term.command(), "two");
+        term.pack();
+        let mut back = || {
+            term.scroll(ScrollTo::Prompt(SearchDir::Backward));
+            term.command()
+        };
+        assert_eq!(back(), "two");
+        assert_eq!(back(), "one;\n한 글");
+        term.advance(b"\x1b[?1049h");
+        assert_eq!(term.command(), "");
     }
 
     #[test]

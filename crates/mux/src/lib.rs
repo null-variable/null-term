@@ -542,6 +542,7 @@ impl Mux {
             Request::GetCommandOutput { pane } => {
                 text_response(self.pane(pane)?.term.lock().command_output())
             }
+            Request::GetCommand { pane } => text_response(self.pane(pane)?.term.lock().command()),
             Request::GetLink { pane, at } => {
                 Ok(Response::Link(self.pane(pane)?.term.lock().link(at)))
             }

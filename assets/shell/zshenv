@@ -15,6 +15,13 @@ _null_term_precmd() {
 }
 _null_term_preexec() {
     printf '\e]133;C\a'
+    # Again with the command, because the terminal ignores sequences that are too long.
+    local text=$1
+    text=${text//\%/%25}
+    text=${text//;/%3B}
+    text=${text//$'\n'/%0A}
+    text=${text//$'\t'/%09}
+    [[ -z $text || $text == *[[:cntrl:]]* ]] || printf '\e]133;C;cmdline_url=%s\a' "$text"
 }
 typeset -ga precmd_functions preexec_functions
 precmd_functions+=(_null_term_precmd)

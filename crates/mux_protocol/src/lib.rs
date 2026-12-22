@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 15;
-pub const MIN_PROTOCOL: u16 = 15;
+pub const PROTOCOL: u16 = 16;
+pub const MIN_PROTOCOL: u16 = 16;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -109,6 +109,12 @@ pub enum Request {
     /// What the shell command at the top of the screen printed or, when not scrolled up, the last
     /// one that printed anything. Empty if the shell does not mark its prompts.
     GetCommandOutput {
+        pane: PaneId,
+    },
+    /// The shell command at the top of the screen or, when not scrolled up, the last one. Empty
+    /// while a command runs, or if the shell does not tell. Programs can fake it, so never run it
+    /// unseen.
+    GetCommand {
         pane: PaneId,
     },
     /// Finds up to 1000 matches in the scrollback and on the screen, nearest first: those that

@@ -2,7 +2,7 @@
 
 use alacritty_terminal::term::cell::{Cell, Hyperlink};
 use memchr::memchr;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode, percent_decode_str};
 use std::path::PathBuf;
 
 /// In bytes. Longer sequences are ignored.
@@ -74,10 +74,10 @@ impl Scanner {
 }
 
 /// What an OSC 133 sequence says about the output after it.
-#[derive(Clone, Copy)]
 pub(crate) enum Mark {
     Prompt,
-    Output,
+    /// Comes with the command, if the shell tells.
+    Output(Option<String>),
     /// The command ended.
     End {
         failed: bool,
@@ -89,7 +89,11 @@ pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
     let mut parts = osc.strip_prefix(b"133;")?.split(|byte| *byte == b';');
     match parts.next()? {
         b"A" => Some(Mark::Prompt),
-        b"C" => Some(Mark::Output),
+        b"C" => {
+            let text = parts.find_map(|part| part.strip_prefix(b"cmdline_url="));
+            let text = text.and_then(|text| percent_decode(text).decode_utf8().ok());
+            Some(Mark::Output(text.map(Into::into)))
+        }
         b"D" => {
             let code = parts.next().and_then(|code| std::str::from_utf8(code).ok());
             let code = code.and_then(|code| code.parse::<i64>().ok());

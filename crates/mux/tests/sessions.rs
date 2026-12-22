@@ -510,6 +510,20 @@ fn new_shells_start_where_another_one_is() {
                 let output = client.call(Request::GetCommandOutput { pane: first });
                 let lines: Vec<_> = (1..=20).map(|line| line.to_string()).collect();
                 assert_eq!(output.unwrap(), Response::Text(lines.join("\n")));
+
+                let to = ScrollTo::Bottom;
+                client.call(Request::Scroll { pane: first, to }).unwrap();
+                let command = "echo 'a;b %41 한글'";
+                enter(first, command);
+                let start = Instant::now();
+                loop {
+                    let last = client.call(Request::GetCommand { pane: first }).unwrap();
+                    if last == Response::Text(command.into()) {
+                        break;
+                    }
+                    assert!(start.elapsed() < PATIENCE, "the last command is {last:?}");
+                    thread::sleep(Duration::from_millis(10));
+                }
             }
         }
     }

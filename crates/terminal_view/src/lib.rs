@@ -38,6 +38,7 @@ actions!(
         PreviousCommand,
         NextCommand,
         CopyCommandOutput,
+        InsertCommand,
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize
@@ -695,6 +696,18 @@ impl TerminalView {
         });
     }
 
+    /// Types an earlier command again. The user looks at it and presses Enter.
+    fn insert_command(&mut self, _: &InsertCommand, _: &mut Window, cx: &mut Context<Self>) {
+        let (pane, view) = (self.pane, cx.weak_entity());
+        self.take_text(Request::GetCommand { pane }, cx, move |text, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(data) = input::command(&text, this.grid.modes) {
+                    this.send_input(data, cx);
+                }
+            });
+        });
+    }
+
     fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         self.take_selected(cx, |text, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -839,6 +852,7 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::copy_command_output))
+            .on_action(cx.listener(Self::insert_command))
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(|this, _: &PreviousCommand, _, _| {

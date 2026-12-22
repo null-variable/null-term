@@ -1,5 +1,5 @@
 {
-  "protocol": 15,
+  "protocol": 16,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -496,6 +496,29 @@
             },
             "required": [
               "GetCommandOutput"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The shell command at the top of the screen or, when not scrolled up, the last one. Empty\nwhile a command runs, or if the shell does not tell. Programs can fake it, so never run it\nunseen.",
+            "type": "object",
+            "properties": {
+              "GetCommand": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "GetCommand"
             ],
             "additionalProperties": false
           },

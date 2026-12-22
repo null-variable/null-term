@@ -25,6 +25,9 @@ if ($Global:__NullTermReadLine) {
     function Global:PSConsoleHostReadLine {
         $line = & $Global:__NullTermReadLine
         $Host.UI.Write([char]27 + ']133;C' + [char]7)
+        # Again with the command, because the terminal ignores sequences that are too long.
+        $text = [uri]::EscapeDataString([string]$line)
+        $Host.UI.Write([char]27 + ']133;C;cmdline_url=' + $text + [char]7)
         $line
     }
 }

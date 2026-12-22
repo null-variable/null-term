@@ -103,6 +103,14 @@ fn tilde_key(number: u8, mods: Modifiers) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Types a command without running it. `None` if the shell could take part of it as a key.
+pub fn command(text: &str, modes: Modes) -> Option<Vec<u8>> {
+    let text = text.trim_end();
+    let is_key =
+        |char: char| char.is_control() && !(modes.bracketed_paste && matches!(char, '\n' | '\t'));
+    (!text.is_empty() && !text.contains(is_key)).then(|| paste(text, modes))
+}
+
 pub fn paste(text: &str, modes: Modes) -> Vec<u8> {
     if modes.bracketed_paste {
         // Without escapes the text cannot end the bracket early.
@@ -305,5 +313,27 @@ mod tests {
             wheel(1, (0, 500), old_mouse).unwrap(),
             b"\x1b[M\x60\x21\xff"
         );
+    }
+
+    #[test]
+    fn commands_are_typed_but_never_run() {
+        let plain = Modes::default();
+        let bracketed = Modes {
+            bracketed_paste: true,
+            ..plain
+        };
+        assert_eq!(command("ls 한글\n", plain).unwrap(), "ls 한글".as_bytes());
+        assert_eq!(
+            command("a\n\tb", bracketed).unwrap(),
+            b"\x1b[200~a\n\tb\x1b[201~"
+        );
+        for (text, modes) in [
+            ("a\nb", plain),
+            ("a\rb", bracketed),
+            ("a\x03", bracketed),
+            ("\n", bracketed),
+        ] {
+            assert_eq!(command(text, modes), None, "{text:?}");
+        }
     }
 }
