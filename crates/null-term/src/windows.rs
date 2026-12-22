@@ -49,6 +49,30 @@ pub fn open(
     .detach();
 }
 
+/// Shows frames as soon as they are drawn. GPUI already draws in step with the display, so waiting
+/// for it again when presenting only delays the echo of a key.
+#[cfg(target_os = "macos")]
+fn present_without_waiting(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // Windows in tests have no handle.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the handle is the view of a live window, and GPUI runs on the main thread.
+    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    let layer = view.layer();
+    match layer
+        .as_deref()
+        .and_then(|layer| layer.downcast_ref::<objc2_quartz_core::CAMetalLayer>())
+    {
+        Some(layer) => layer.setDisplaySyncEnabled(false),
+        None => eprintln!("the window has no Metal layer, so keys may echo late"),
+    }
+}
+
 impl Windows {
     async fn handle_event(&mut self, event: Option<Event>, cx: &mut AsyncApp) {
         if let Some(Event::LayoutChanged { tabs }) = event {
@@ -116,6 +140,8 @@ impl Windows {
         let client = self.client.clone();
         let titles = self.titles.clone();
         let opening = cx.open_window(options, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            present_without_waiting(window);
             cx.new(|cx| Workspace::new(client, id, tabs, &titles, window, cx))
         });
         match opening.await {
