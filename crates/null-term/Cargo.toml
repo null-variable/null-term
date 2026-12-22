@@ -19,5 +19,8 @@ terminal_view.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

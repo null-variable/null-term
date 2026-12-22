@@ -1,4 +1,6 @@
 mod gui;
+mod tabs;
+mod workspace;
 
 use anyhow::{Result, bail};
 use ipc::Listener;

@@ -5,10 +5,7 @@ mod input;
 mod selection;
 mod theme;
 
-use futures::{
-    StreamExt,
-    channel::{mpsc::UnboundedReceiver, oneshot},
-};
+use futures::channel::oneshot;
 use gpui::{
     App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EntityInputHandler,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
@@ -18,7 +15,7 @@ use gpui::{
 use grid::{Cell, Grid};
 use input::Mouse;
 use ipc::Client;
-use mux_protocol::{Event, GridSize, PaneId, Request, Response, ScrollTo};
+use mux_protocol::{GridSize, PaneId, Request, Response, ScrollTo};
 use selection::{Selection, Unit};
 use std::{ops::Range, sync::Arc};
 
@@ -57,7 +54,6 @@ pub struct TerminalView {
     reported: Option<(u16, u16)>,
     fetch: Fetch,
     scroll_remainder: f32,
-    disconnected: bool,
 }
 
 /// Who gets the mouse until the button is released.
@@ -78,25 +74,12 @@ enum Fetch {
 }
 
 impl TerminalView {
-    /// `events` yields what [`Client::connect`] reported, ending with `None`.
     pub fn new(
         client: Arc<Client>,
         pane: PaneId,
-        mut events: UnboundedReceiver<Option<Event>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn_in(window, async move |view, cx| {
-            while let Some(event) = events.next().await {
-                let handled = view.update_in(cx, |view, window, cx| {
-                    view.handle_event(event, window, cx);
-                });
-                if handled.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
         let mut view = Self {
@@ -111,32 +94,13 @@ impl TerminalView {
             reported: None,
             fetch: Fetch::Idle,
             scroll_remainder: 0.,
-            disconnected: false,
         };
         view.fetch_frame(window, cx);
         view
     }
 
-    fn handle_event(&mut self, event: Option<Event>, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            Some(Event::PaneDirty { pane }) if pane == self.pane => self.fetch_frame(window, cx),
-            Some(Event::TitleChanged { pane, title }) if pane == self.pane => {
-                window.set_window_title(&title);
-            }
-            Some(Event::Bell { pane }) if pane == self.pane => window.play_system_bell(),
-            Some(Event::ClipboardStore { pane, text }) if pane == self.pane => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            Some(Event::Exited { pane, .. }) if pane == self.pane => window.remove_window(),
-            Some(_) => {}
-            None => {
-                self.disconnected = true;
-                cx.notify();
-            }
-        }
-    }
-
-    fn fetch_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Call when the mux says the pane changed, and when the pane comes back into view.
+    pub fn fetch_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.fetch != Fetch::Idle {
             self.fetch = Fetch::Stale;
             return;
@@ -479,19 +443,6 @@ impl Render for TerminalView {
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(screen.size_full())
-            .children(self.disconnected.then(|| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .px(px(14.))
-                    .py(px(6.))
-                    .bg(theme::foreground())
-                    .text_color(theme::background())
-                    .text_size(px(12.))
-                    .child("Lost the connection to the mux. Restart null-term to continue.")
-            }))
     }
 }
 

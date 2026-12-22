@@ -1,14 +1,12 @@
+use crate::workspace::{self, Events, Workspace, spawn_shell};
 use anyhow::{Context, Result, bail};
-use futures::channel::{
-    mpsc::{self, UnboundedReceiver},
-    oneshot,
-};
+use futures::channel::{mpsc, oneshot};
 use gpui::{
-    App, AppContext, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, px, size,
+    App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, px,
+    size,
 };
 use ipc::Client;
-use mux_protocol::{ClientRole, Event, GridSize, PaneInfo, Request, Response, SpawnTarget};
+use mux_protocol::{ClientRole, PaneInfo, Request, Response, SpawnTarget, Tab};
 use std::{
     io::{self, ErrorKind},
     path::Path,
@@ -17,30 +15,27 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use terminal_view::TerminalView;
 
 actions!(app, [Quit]);
 
 const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
-/// Only until the first layout measures the window.
-const INITIAL_SIZE: GridSize = GridSize {
-    cols: 80,
-    rows: 24,
-    cell_px: (8, 16),
-};
-
-type Events = UnboundedReceiver<Option<Event>>;
 
 pub fn run() -> Result<()> {
     let (client, events) = connect_or_start_mux(&ipc::socket_path()?)?;
-    let pane = attach_pane(&client)?;
+    let state = attach(&client)?;
     let client = Arc::new(client);
-    gpui_platform::application().run(move |cx| open_window(client, pane, events, cx));
+    gpui_platform::application().run(move |cx| open_window(client, state, events, cx));
     Ok(())
 }
 
-fn open_window(client: Arc<Client>, pane: PaneInfo, events: Events, cx: &mut App) {
+fn open_window(
+    client: Arc<Client>,
+    (tabs, panes): (Vec<Tab>, Vec<PaneInfo>),
+    events: Events,
+    cx: &mut App,
+) {
     terminal_view::init(cx);
+    workspace::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
@@ -64,11 +59,6 @@ fn open_window(client: Arc<Client>, pane: PaneInfo, events: Events, cx: &mut App
     })
     .detach();
 
-    let title = if pane.title.is_empty() {
-        "null-term".into()
-    } else {
-        pane.title.into()
-    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -76,15 +66,13 @@ fn open_window(client: Arc<Client>, pane: PaneInfo, events: Events, cx: &mut App
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some(title),
+            title: Some("null-term".into()),
             ..Default::default()
         }),
         ..Default::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| TerminalView::new(client, pane.id, events, window, cx));
-        window.focus(&view.focus_handle(cx), cx);
-        view
+        cx.new(|cx| Workspace::new(client, tabs, panes, events, window, cx))
     });
     cx.spawn(async move |cx| {
         if let Err(error) = opening.await {
@@ -97,25 +85,20 @@ fn open_window(client: Arc<Client>, pane: PaneInfo, events: Events, cx: &mut App
 }
 
 /// Picks up the session a lost GUI left behind, or starts a shell.
-fn attach_pane(client: &Client) -> Result<PaneInfo> {
-    if let Response::State { panes, .. } = client.call(Request::GetState)?
-        && let Some(pane) = panes.into_iter().next()
-    {
-        return Ok(pane);
+pub fn attach(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
+    let state = get_state(client)?;
+    if !state.0.is_empty() {
+        return Ok(state);
     }
-    let request = Request::SpawnPane {
-        target: SpawnTarget::NewTab,
-        cmd: None,
-        cwd: None,
-        env: Vec::new(),
-        size: INITIAL_SIZE,
-    };
-    match client.call(request).context("could not start a shell")? {
-        Response::Pane(id) => Ok(PaneInfo {
-            id,
-            title: String::new(),
-            size: INITIAL_SIZE,
-        }),
+    client
+        .call(spawn_shell(SpawnTarget::NewTab))
+        .context("could not start a shell")?;
+    get_state(client)
+}
+
+fn get_state(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
+    match client.call(Request::GetState)? {
+        Response::State { tabs, panes } => Ok((tabs, panes)),
         other => bail!("unexpected answer from the mux: {other:?}"),
     }
 }
@@ -145,7 +128,7 @@ fn connect_or_start_mux(socket: &Path) -> Result<(Client, Events)> {
     }
 }
 
-fn connect(socket: &Path) -> io::Result<(Client, Events)> {
+pub fn connect(socket: &Path) -> io::Result<(Client, Events)> {
     let (sender, events) = mpsc::unbounded();
     let client = Client::connect(socket, ClientRole::Gui, move |event| {
         let _ = sender.unbounded_send(event);

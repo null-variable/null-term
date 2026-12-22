@@ -1,0 +1,579 @@
+//! The window's content: a tab bar and the active tab's panes.
+
+use crate::tabs::{OpenTab, Side, Tabs, neighbour, places};
+use futures::{
+    StreamExt,
+    channel::{mpsc::UnboundedReceiver, oneshot},
+};
+use gpui::{
+    Action, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window, actions, div, prelude::FluentBuilder, px, relative, rgb,
+};
+use ipc::Client;
+use mux_protocol::{
+    Event, GridSize, PaneId, PaneInfo, Request, Response, SpawnTarget, SplitDir, Tab,
+};
+use std::{collections::HashMap, sync::Arc};
+use terminal_view::TerminalView;
+
+actions!(
+    workspace,
+    [
+        NewTab,
+        ClosePane,
+        SplitRight,
+        SplitDown,
+        NextTab,
+        PreviousTab,
+        FocusLeft,
+        FocusRight,
+        FocusUp,
+        FocusDown
+    ]
+);
+
+/// Counts from zero.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct ActivateTab(usize);
+
+const KEY_CONTEXT: &str = "Workspace";
+const DEFAULT_TITLE: &str = "null-term";
+/// Only until the first layout measures the pane.
+const INITIAL_SIZE: GridSize = GridSize {
+    cols: 80,
+    rows: 24,
+    cell_px: (8, 16),
+};
+
+const BACKGROUND: u32 = 0x0f1117;
+const CHROME: u32 = 0x0b0d12;
+const BORDER: u32 = 0x1f2330;
+const FOREGROUND: u32 = 0xd8dee9;
+const MUTED: u32 = 0x7b8496;
+const ACCENT: u32 = 0x88c0d0;
+
+pub type Events = UnboundedReceiver<Option<Event>>;
+
+pub fn init(cx: &mut App) {
+    let mac = cfg!(target_os = "macos");
+    let key = |on_mac, elsewhere| if mac { on_mac } else { elsewhere };
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(key("cmd-t", "ctrl-shift-t"), NewTab, context),
+        KeyBinding::new(key("cmd-w", "ctrl-shift-w"), ClosePane, context),
+        KeyBinding::new(key("cmd-d", "ctrl-shift-d"), SplitRight, context),
+        KeyBinding::new(key("cmd-shift-d", "ctrl-shift-e"), SplitDown, context),
+        // GPUI reports Cmd+Shift+[ as the shifted character.
+        KeyBinding::new(key("cmd-{", "ctrl-shift-tab"), PreviousTab, context),
+        KeyBinding::new(key("cmd-}", "ctrl-tab"), NextTab, context),
+        KeyBinding::new(key("cmd-alt-left", "ctrl-alt-left"), FocusLeft, context),
+        KeyBinding::new(key("cmd-alt-right", "ctrl-alt-right"), FocusRight, context),
+        KeyBinding::new(key("cmd-alt-up", "ctrl-alt-up"), FocusUp, context),
+        KeyBinding::new(key("cmd-alt-down", "ctrl-alt-down"), FocusDown, context),
+    ]);
+    let numbers = if mac {
+        [
+            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+        ]
+    } else {
+        [
+            "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+        ]
+    };
+    cx.bind_keys(
+        numbers
+            .into_iter()
+            .enumerate()
+            .map(|(index, keys)| KeyBinding::new(keys, ActivateTab(index), context)),
+    );
+}
+
+/// Asks for the user's shell.
+pub fn spawn_shell(target: SpawnTarget) -> Request {
+    Request::SpawnPane {
+        target,
+        cmd: None,
+        cwd: None,
+        env: Vec::new(),
+        size: INITIAL_SIZE,
+    }
+}
+
+pub struct Workspace {
+    client: Arc<Client>,
+    tabs: Tabs,
+    panes: HashMap<PaneId, PaneView>,
+    /// A pane this window opened, whose layout has not arrived yet.
+    opening: Option<PaneId>,
+    disconnected: bool,
+}
+
+struct PaneView {
+    view: Entity<TerminalView>,
+    title: String,
+    _focus: Subscription,
+}
+
+impl Workspace {
+    /// `events` yields what [`Client::connect`] reported, ending with `None`.
+    pub fn new(
+        client: Arc<Client>,
+        tabs: Vec<Tab>,
+        panes: Vec<PaneInfo>,
+        mut events: Events,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let handled = this.update_in(cx, |this, window, cx| {
+                    this.handle_event(event, window, cx);
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut this = Self {
+            client,
+            tabs: Tabs::default(),
+            panes: HashMap::new(),
+            opening: None,
+            disconnected: false,
+        };
+        for pane in panes {
+            this.add_view(pane.id, pane.title, window, cx);
+        }
+        this.set_tabs(tabs, window, cx);
+        this
+    }
+
+    fn handle_event(&mut self, event: Option<Event>, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // The mux stays quiet about a hidden pane until its frame is fetched, on showing it.
+            Some(Event::PaneDirty { pane }) => {
+                let visible = self
+                    .tabs
+                    .active()
+                    .is_some_and(|tab| tab.layout.panes().contains(&pane));
+                if visible {
+                    self.fetch_frame(pane, window, cx);
+                }
+            }
+            Some(Event::TitleChanged { pane, title }) => {
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.title = title;
+                    self.show_title(window);
+                    cx.notify();
+                }
+            }
+            Some(Event::Bell { .. }) => window.play_system_bell(),
+            Some(Event::ClipboardStore { text, .. }) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Some(Event::LayoutChanged { tabs }) => {
+                if tabs.is_empty() {
+                    window.remove_window();
+                }
+                self.set_tabs(tabs, window, cx);
+            }
+            // The layout without the pane follows.
+            Some(Event::Exited { .. }) => {}
+            None => {
+                self.disconnected = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_tabs(&mut self, tabs: Vec<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        let open: Vec<_> = tabs.iter().flat_map(|tab| tab.layout.panes()).collect();
+        self.panes.retain(|pane, _| open.contains(pane));
+        for pane in open {
+            if !self.panes.contains_key(&pane) {
+                self.add_view(pane, String::new(), window, cx);
+            }
+        }
+        self.tabs.update(tabs);
+        if let Some(pane) = self.opening
+            && self.tabs.focus(pane)
+        {
+            self.opening = None;
+        }
+        self.show_active(window, cx);
+    }
+
+    fn add_view(
+        &mut self,
+        pane: PaneId,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        let view = cx.new(|cx| TerminalView::new(client, pane, window, cx));
+        // Clicking a pane focuses it without going through `show_active`.
+        let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_title(window);
+            cx.notify();
+        });
+        let view = PaneView {
+            view,
+            title,
+            _focus: focus,
+        };
+        self.panes.insert(pane, view);
+    }
+
+    /// Call after the active tab or its focused pane may have changed.
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.active() {
+            for pane in tab.layout.panes() {
+                self.fetch_frame(pane, window, cx);
+            }
+            if let Some(pane) = self.panes.get(&tab.focused) {
+                window.focus(&pane.view.focus_handle(cx), cx);
+            }
+        }
+        self.show_title(window);
+        cx.notify();
+    }
+
+    fn show_title(&self, window: &mut Window) {
+        if let Some(tab) = self.tabs.active() {
+            window.set_window_title(self.title(tab));
+        }
+    }
+
+    fn title(&self, tab: &OpenTab) -> &str {
+        self.panes
+            .get(&tab.focused)
+            .map(|pane| pane.title.as_str())
+            .filter(|title| !title.is_empty())
+            .unwrap_or(DEFAULT_TITLE)
+    }
+
+    fn fetch_frame(&self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.panes.get(&pane) {
+            pane.view
+                .update(cx, |view, cx| view.fetch_frame(window, cx));
+        }
+    }
+
+    fn open(&mut self, target: SpawnTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let (reply, response) = oneshot::channel();
+        self.client.request(spawn_shell(target), move |result| {
+            let _ = reply.send(result);
+        });
+        cx.spawn_in(window, async move |this, cx| match response.await {
+            Ok(Ok(Response::Pane(pane))) => {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.tabs.focus(pane) {
+                        this.show_active(window, cx);
+                    } else {
+                        this.opening = Some(pane);
+                    }
+                });
+            }
+            Ok(Err(error)) => eprintln!("could not open a pane: {error}"),
+            // The connection is gone, which arrives as an event.
+            _ => {}
+        })
+        .detach();
+    }
+
+    fn split(&mut self, dir: SplitDir, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.active() {
+            let target = SpawnTarget::Split {
+                pane: tab.focused,
+                dir,
+                ratio: 0.5,
+            };
+            self.open(target, window, cx);
+        }
+    }
+
+    // shortcut: ends the program without asking. The design wants a confirmation while something
+    // other than the shell runs, which needs the mux to know the foreground process.
+    fn close(&self, panes: &[PaneId]) {
+        for &pane in panes {
+            // Fails only when the pane is already gone.
+            self.client.request(Request::ClosePane { pane }, |_| {});
+        }
+    }
+
+    fn focus_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self
+            .tabs
+            .active()
+            .and_then(|tab| neighbour(&tab.layout, tab.focused, side));
+        if let Some(pane) = next {
+            self.tabs.focus(pane);
+            self.show_active(window, cx);
+        }
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.activate(index);
+        self.show_active(window, cx);
+    }
+
+    fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.cycle(step);
+        self.show_active(window, cx);
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let active = self.tabs.active().map(|tab| tab.id);
+        let tabs = self.tabs.list().iter().enumerate().map(|(index, tab)| {
+            let is_active = Some(tab.id) == active;
+            let panes = tab.layout.panes();
+            div()
+                .id(("tab", tab.id))
+                .flex()
+                .items_center()
+                .gap_2()
+                .h_full()
+                .min_w_0()
+                .max_w(px(220.))
+                .px_3()
+                .border_r_1()
+                .border_color(rgb(BORDER))
+                .when(is_active, |tab| {
+                    tab.bg(rgb(BACKGROUND)).text_color(rgb(FOREGROUND))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate(index, window, cx);
+                }))
+                .child(div().truncate().child(self.title(tab).to_owned()))
+                .child(
+                    div()
+                        .id(("close-tab", tab.id))
+                        .flex_none()
+                        .hover(|close| close.text_color(rgb(ACCENT)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close(&panes);
+                            cx.stop_propagation();
+                        }))
+                        .child("×"),
+                )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .h(px(32.))
+            .bg(rgb(CHROME))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .children(tabs)
+            .child(
+                div()
+                    .id("new-tab")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px_3()
+                    .hover(|button| button.text_color(rgb(ACCENT)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open(SpawnTarget::NewTab, window, cx);
+                    }))
+                    .child("+"),
+            )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let places = self.tabs.active().map(|tab| places(&tab.layout));
+        let panes = places.into_iter().flatten().filter_map(|(pane, at)| {
+            let view = self.panes.get(&pane)?.view.clone();
+            let pane = div()
+                .absolute()
+                .left(relative(at.x))
+                .top(relative(at.y))
+                .w(relative(at.width))
+                .h(relative(at.height))
+                .border_color(rgb(BORDER))
+                .when(at.x > 0., |pane| pane.border_l_1())
+                .when(at.y > 0., |pane| pane.border_t_1())
+                .child(view);
+            Some(pane)
+        });
+        let panes = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .children(panes);
+        let tab_bar = (self.tabs.list().len() > 1).then(|| self.tab_bar(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BACKGROUND))
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                this.open(SpawnTarget::NewTab, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClosePane, _, _| {
+                if let Some(tab) = this.tabs.active() {
+                    this.close(&[tab.focused]);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split(SplitDir::Right, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split(SplitDir::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.cycle(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, tab: &ActivateTab, window, cx| {
+                this.activate(tab.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusLeft, window, cx| {
+                this.focus_side(Side::Left, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusRight, window, cx| {
+                this.focus_side(Side::Right, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusUp, window, cx| {
+                this.focus_side(Side::Up, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusDown, window, cx| {
+                this.focus_side(Side::Down, window, cx);
+            }))
+            .children(tab_bar)
+            .child(panes)
+            .children(self.disconnected.then(|| {
+                div()
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .bg(rgb(FOREGROUND))
+                    .text_color(rgb(BACKGROUND))
+                    .text_size(px(12.))
+                    .child("Lost the connection to the mux. Restart null-term to continue.")
+            }))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::gui::{attach, connect};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    fn key(on_mac: &'static str, elsewhere: &'static str) -> &'static str {
+        if cfg!(target_os = "macos") {
+            on_mac
+        } else {
+            elsewhere
+        }
+    }
+
+    /// Waits until the tabs hold this many panes each, with `focused` (tab, pane) in front.
+    fn wait_for(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        counts: &[usize],
+        focused: (usize, usize),
+    ) {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let (shown, front) = cx.update(|window, cx| {
+                let this = workspace.read(cx);
+                let list = this.tabs.list();
+                let shown: Vec<_> = list.iter().map(|tab| tab.layout.panes().len()).collect();
+                let front = this.tabs.active().and_then(|active| {
+                    let tab = list.iter().position(|tab| tab.id == active.id)?;
+                    let panes = active.layout.panes();
+                    let pane = panes.iter().position(|pane| *pane == active.focused)?;
+                    let view = &this.panes.get(&active.focused)?.view;
+                    let has_keys = view.focus_handle(cx).is_focused(window);
+                    has_keys.then_some((tab, pane))
+                });
+                (shown, front)
+            });
+            if shown == counts && front == Some(focused) {
+                return;
+            }
+            assert!(
+                start.elapsed() < PATIENCE,
+                "wanted {counts:?} {focused:?}, got {shown:?} {front:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn keys_and_clicks_drive_tabs_and_splits(cx: &mut TestAppContext) {
+        // The mux answers from other threads.
+        cx.executor().allow_parking();
+        let socket = std::env::temp_dir().join(format!("nt-gui-{}.sock", std::process::id()));
+        let listener = ipc::Listener::bind(&socket).unwrap();
+        let path = socket.clone();
+        let mux = thread::spawn(move || mux::serve(listener, path, PATIENCE));
+        let (client, events) = connect(&socket).unwrap();
+        let client = Arc::new(client);
+        let (tabs, panes) = attach(&client).unwrap();
+        cx.update(|cx| {
+            terminal_view::init(cx);
+            init(cx);
+        });
+        let gui = client.clone();
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(gui, tabs, panes, events, window, cx));
+        cx.update(|window, _| window.activate_window());
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+        wait_for(&workspace, cx, &[2], (0, 1));
+        cx.simulate_keystrokes(key("cmd-shift-d", "ctrl-shift-e"));
+        wait_for(&workspace, cx, &[3], (0, 2));
+        cx.simulate_keystrokes(key("cmd-alt-up", "ctrl-alt-up"));
+        wait_for(&workspace, cx, &[3], (0, 1));
+        cx.simulate_click(point(px(30.), px(200.)), Modifiers::none());
+        wait_for(&workspace, cx, &[3], (0, 0));
+
+        cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&workspace, cx, &[3, 1], (1, 0));
+        cx.simulate_keystrokes(key("cmd-1", "alt-1"));
+        wait_for(&workspace, cx, &[3, 1], (0, 0));
+        cx.simulate_keystrokes(key("cmd-{", "ctrl-shift-tab"));
+        wait_for(&workspace, cx, &[3, 1], (1, 0));
+
+        cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
+        wait_for(&workspace, cx, &[3], (0, 0));
+        for left in [2, 1] {
+            cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
+            wait_for(&workspace, cx, &[left], (0, 0));
+        }
+        // Closing the last pane closes the window.
+        cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
+        let start = Instant::now();
+        while !cx.windows().is_empty() {
+            assert!(start.elapsed() < PATIENCE, "the window is still open");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+}
