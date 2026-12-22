@@ -8,7 +8,7 @@ use gpui::{
     actions, px, size,
 };
 use ipc::Client;
-use mux_protocol::{ClientRole, Event, GridSize, PaneInfo, Request, Response};
+use mux_protocol::{ClientRole, Event, GridSize, PaneInfo, Request, Response, SpawnTarget};
 use std::{
     io::{self, ErrorKind},
     path::Path,
@@ -98,12 +98,13 @@ fn open_window(client: Arc<Client>, pane: PaneInfo, events: Events, cx: &mut App
 
 /// Picks up the session a lost GUI left behind, or starts a shell.
 fn attach_pane(client: &Client) -> Result<PaneInfo> {
-    if let Response::State { panes } = client.call(Request::GetState)?
+    if let Response::State { panes, .. } = client.call(Request::GetState)?
         && let Some(pane) = panes.into_iter().next()
     {
         return Ok(pane);
     }
     let request = Request::SpawnPane {
+        target: SpawnTarget::NewTab,
         cmd: None,
         cwd: None,
         env: Vec::new(),

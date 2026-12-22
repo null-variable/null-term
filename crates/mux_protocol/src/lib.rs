@@ -2,14 +2,17 @@
 //!
 //! postcard encodes by field order, so any change to these types needs a `PROTOCOL` bump.
 
+mod layout;
+
+pub use layout::{SplitDir, SplitTree, Tab, TabId};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 2;
-pub const MIN_PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
+pub const MIN_PROTOCOL: u16 = 3;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -40,6 +43,7 @@ pub enum Request {
     },
     GetState,
     SpawnPane {
+        target: SpawnTarget,
         cmd: Option<Vec<String>>,
         cwd: Option<PathBuf>,
         env: Vec<(String, String)>,
@@ -84,6 +88,7 @@ pub enum Response {
     },
     Ok,
     State {
+        tabs: Vec<Tab>,
         panes: Vec<PaneInfo>,
     },
     Pane(PaneId),
@@ -111,6 +116,21 @@ pub enum Event {
     Exited {
         pane: PaneId,
         code: u32,
+    },
+    /// Every tab in order, sent whenever a pane opens or closes.
+    LayoutChanged {
+        tabs: Vec<Tab>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum SpawnTarget {
+    NewTab,
+    /// Takes space from `pane`, which keeps `ratio` of it.
+    Split {
+        pane: PaneId,
+        dir: SplitDir,
+        ratio: f32,
     },
 }
 

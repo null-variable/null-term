@@ -1,5 +1,5 @@
 use crate::Mux;
-use mux_protocol::{Event, GridSize, PaneId};
+use mux_protocol::{GridSize, PaneId, SpawnTarget};
 use pty::{Child, ChildKiller, MasterPty, Pty};
 use std::{
     fmt::Display,
@@ -28,7 +28,7 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn start(mux: &Arc<Mux>, id: PaneId, pty: Pty, size: GridSize) {
+    pub fn start(mux: &Arc<Mux>, id: PaneId, pty: Pty, size: GridSize, target: SpawnTarget) {
         let (input, queued) = mpsc::channel();
         let pane = Arc::new(Self {
             id,
@@ -38,7 +38,7 @@ impl Pane {
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),
         });
-        mux.state.lock().unwrap().panes.insert(id, pane.clone());
+        mux.state.lock().unwrap().add_pane(pane.clone(), target);
 
         // Threads hold weak references: the mux state alone decides how long a pane lives.
         let weak = Arc::downgrade(&pane);
@@ -200,9 +200,9 @@ fn end_sync_at(mux: &Mux, pane: &Weak<Pane>, mut deadline: Instant) {
 
 fn wait_for_exit(mux: &Mux, id: PaneId, mut child: Box<dyn Child + Send + Sync>) {
     let code = child.wait().map_or(1, |status| status.exit_code());
-    let pane = mux.state.lock().unwrap().panes.remove(&id);
+    let pane = mux.state.lock().unwrap().remove_pane(id, code);
+    // Dropped only now, after the state lock is released.
     drop(pane);
-    mux.broadcast(Event::Exited { pane: id, code });
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! Drawing is not included. Unix only: `cargo run --release -p mux --example latency`
 
 use ipc::{Client, Listener};
-use mux_protocol::{ClientRole, Event, GridSize, PaneId, Request, Response};
+use mux_protocol::{ClientRole, Event, GridSize, PaneId, Request, Response, SpawnTarget};
 use std::{
     io::{Read, Write},
     sync::mpsc::{self, Receiver},
@@ -100,6 +100,7 @@ fn in_flood(client: &Client, events: &Receiver<Option<Event>>) {
 
 fn spawn(client: &Client, script: &str) -> PaneId {
     let request = Request::SpawnPane {
+        target: SpawnTarget::NewTab,
         cmd: shell(script),
         cwd: None,
         env: Vec::new(),

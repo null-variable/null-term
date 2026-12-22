@@ -2,7 +2,8 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    ClientRole, Event, Frame, GridSize, PaneId, Request, Response, ScrollTo, TextPoint, TextRange,
+    ClientRole, Event, Frame, GridSize, PaneId, Request, Response, ScrollTo, SpawnTarget, SplitDir,
+    Tab, TextPoint, TextRange,
 };
 use std::{
     io,
@@ -39,14 +40,28 @@ fn attach(socket: &std::path::Path) -> (Client, Receiver<Option<Event>>) {
 }
 
 fn spawn(client: &Client, argv: &[&str]) -> PaneId {
-    let request = Request::SpawnPane {
+    match client
+        .call(spawn_request(SpawnTarget::NewTab, argv))
+        .unwrap()
+    {
+        Response::Pane(id) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn spawn_request(target: SpawnTarget, argv: &[&str]) -> Request {
+    Request::SpawnPane {
+        target,
         cmd: Some(argv.iter().map(|arg| arg.to_string()).collect()),
         cwd: None,
         env: vec![],
         size: SIZE,
-    };
-    match client.call(request).unwrap() {
-        Response::Pane(id) => id,
+    }
+}
+
+fn tabs(client: &Client) -> Vec<Tab> {
+    match client.call(Request::GetState).unwrap() {
+        Response::State { tabs, .. } => tabs,
         other => panic!("{other:?}"),
     }
 }
@@ -99,7 +114,7 @@ fn session_survives_a_lost_gui_and_ends_on_shutdown() {
     drop(client);
 
     let (client, events) = attach(&socket);
-    let Response::State { panes } = client.call(Request::GetState).unwrap() else {
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
         panic!("expected state");
     };
     assert_eq!(panes.iter().map(|pane| pane.id).collect::<Vec<_>>(), [pane]);
@@ -149,6 +164,52 @@ fn text_can_be_read_back_from_the_scrollback() {
     };
     let response = client.call(Request::GetText { pane, range }).unwrap();
     assert_eq!(response, Response::Text("한글 one\n2\n3".into()));
+}
+
+#[test]
+fn tabs_and_splits_follow_their_panes() {
+    let (socket, _mux) = start("tabs", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let split = |pane, ratio| {
+        let dir = SplitDir::Right;
+        let target = SpawnTarget::Split { pane, dir, ratio };
+        client.call(spawn_request(target, &["/bin/cat"]))
+    };
+    let first = spawn(&client, &["/bin/cat"]);
+    let Response::Pane(second) = split(first, 0.5).unwrap() else {
+        panic!("expected a pane");
+    };
+    let third = spawn(&client, &["/bin/cat"]);
+    assert!(split(999, 0.5).is_err());
+    assert!(split(first, f32::NAN).is_err());
+    let before = tabs(&client);
+    let panes: Vec<_> = before.iter().map(|tab| tab.layout.panes()).collect();
+    assert_eq!(panes, [vec![first, second], vec![third]]);
+
+    // Closes one side of a split, then a whole tab.
+    for (closed, left) in [
+        (first, vec![(before[0].id, vec![second])]),
+        (third, vec![(before[0].id, vec![second])]),
+    ] {
+        client.call(Request::ClosePane { pane: closed }).unwrap();
+        while !matches!(
+            events.recv_timeout(PATIENCE).unwrap(),
+            Some(Event::Exited { pane, .. }) if pane == closed
+        ) {}
+        let announced = loop {
+            if let Some(Event::LayoutChanged { tabs }) = events.recv_timeout(PATIENCE).unwrap() {
+                break tabs;
+            }
+        };
+        assert_eq!(announced, tabs(&client));
+        let announced: Vec<_> = announced
+            .iter()
+            .map(|tab| (tab.id, tab.layout.panes()))
+            .filter(|(_, panes)| *panes != [third])
+            .collect();
+        assert_eq!(announced, left);
+    }
+    assert_eq!(tabs(&client).len(), 1);
 }
 
 #[test]

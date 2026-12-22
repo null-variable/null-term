@@ -7,7 +7,7 @@ mod pane;
 use ipc::{Listener, Stream};
 use mux_protocol::{
     ClientRole, Envelope, Event, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneId, PaneInfo,
-    Request, Response, read_message, write_message,
+    Request, Response, SpawnTarget, SplitTree, Tab, read_message, write_message,
 };
 use pane::Pane;
 use std::{
@@ -37,6 +37,7 @@ struct Mux {
 struct State {
     next_id: u64,
     panes: BTreeMap<PaneId, Arc<Pane>>,
+    tabs: Vec<Tab>,
     clients: HashMap<u64, Client>,
     stopping: bool,
 }
@@ -45,6 +46,68 @@ impl State {
     fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// Changes to the layout are announced under the same lock, so clients see them in order.
+    fn add_pane(&mut self, pane: Arc<Pane>, target: SpawnTarget) {
+        let id = pane.id;
+        self.panes.insert(id, pane);
+        let placed = match target {
+            SpawnTarget::NewTab => false,
+            SpawnTarget::Split { pane, dir, ratio } => self
+                .tabs
+                .iter_mut()
+                .any(|tab| tab.layout.split(pane, id, dir, ratio)),
+        };
+        // The pane to split can close while the new program starts.
+        if !placed {
+            let tab = Tab {
+                id: self.next_id(),
+                layout: SplitTree::Pane(id),
+            };
+            self.tabs.push(tab);
+        }
+        self.announce_layout();
+    }
+
+    fn remove_pane(&mut self, id: PaneId, code: u32) -> Option<Arc<Pane>> {
+        let pane = self.panes.remove(&id);
+        self.tabs = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .filter_map(|tab| {
+                let layout = tab.layout.without(id)?;
+                Some(Tab { layout, ..tab })
+            })
+            .collect();
+        self.broadcast(Event::Exited { pane: id, code });
+        self.announce_layout();
+        pane
+    }
+
+    fn announce_layout(&mut self) {
+        let tabs = self.tabs.clone();
+        self.broadcast(Event::LayoutChanged { tabs });
+    }
+
+    fn broadcast(&mut self, event: Event) {
+        for client in self.clients.values_mut() {
+            if client.role != ClientRole::Gui {
+                continue;
+            }
+            let held = match event {
+                Event::PaneDirty { pane } => Some((pane, Held::Dirty)),
+                Event::Bell { pane } => Some((pane, Held::Bell)),
+                _ => None,
+            };
+            if held.is_some_and(|held| !client.held.insert(held)) {
+                continue;
+            }
+            client.seq += 1;
+            let _ = client.outgoing.send(Envelope::Event {
+                seq: client.seq,
+                body: event.clone(),
+            });
+        }
     }
 
     fn has_gui(&self) -> bool {
@@ -188,8 +251,13 @@ impl Mux {
                 reason: "only valid at the start or end of a connection".into(),
             }),
             Request::GetState => {
-                let panes: Vec<_> = self.state.lock().unwrap().panes.values().cloned().collect();
+                let (tabs, panes) = {
+                    let state = self.state.lock().unwrap();
+                    let panes: Vec<_> = state.panes.values().cloned().collect();
+                    (state.tabs.clone(), panes)
+                };
                 Ok(Response::State {
+                    tabs,
                     panes: panes
                         .iter()
                         .map(|pane| PaneInfo {
@@ -201,12 +269,22 @@ impl Mux {
                 })
             }
             Request::SpawnPane {
+                target,
                 cmd,
                 cwd,
                 mut env,
                 size,
             } => {
                 check_size(size)?;
+                if let SpawnTarget::Split { pane, ratio, .. } = target {
+                    self.pane(pane)?;
+                    if !(ratio > 0. && ratio < 1.) {
+                        return Err(MuxError::InvalidArgument {
+                            field: "ratio".into(),
+                            reason: "must be between 0 and 1".into(),
+                        });
+                    }
+                }
                 let id = self.state.lock().unwrap().next_id();
                 env.push(("NULL_TERM_PANE_ID".into(), id.to_string()));
                 env.push((
@@ -214,7 +292,7 @@ impl Mux {
                     self.socket.to_string_lossy().into_owned(),
                 ));
                 let pty = pty::spawn(cmd, cwd, &env, size).map_err(io_error)?;
-                Pane::start(self, id, pty, size);
+                Pane::start(self, id, pty, size, target);
                 Ok(Response::Pane(id))
             }
             Request::ClosePane { pane } => {
@@ -281,25 +359,7 @@ impl Mux {
     }
 
     fn broadcast(&self, event: Event) {
-        let mut state = self.state.lock().unwrap();
-        for client in state.clients.values_mut() {
-            if client.role != ClientRole::Gui {
-                continue;
-            }
-            let held = match event {
-                Event::PaneDirty { pane } => Some((pane, Held::Dirty)),
-                Event::Bell { pane } => Some((pane, Held::Bell)),
-                _ => None,
-            };
-            if held.is_some_and(|held| !client.held.insert(held)) {
-                continue;
-            }
-            client.seq += 1;
-            let _ = client.outgoing.send(Envelope::Event {
-                seq: client.seq,
-                body: event.clone(),
-            });
-        }
+        self.state.lock().unwrap().broadcast(event);
     }
 
     /// Publishes what a pane's terminal did after parsing output.
