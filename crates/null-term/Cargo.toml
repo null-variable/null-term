@@ -8,12 +8,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+config.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 ipc.workspace = true
 mux.workspace = true
 mux_protocol.workspace = true
+notify.workspace = true
 pty.workspace = true
 terminal_view.workspace = true
 

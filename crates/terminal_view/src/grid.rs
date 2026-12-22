@@ -4,26 +4,20 @@ use crate::{
     selection::{self, Selection, Span, Unit},
     theme,
 };
+use config::{Appearance, Config};
 use gpui::{
-    App, BorderStyle, Bounds, Font, FontFeatures, Hsla, Pixels, Point, ShapedLine, SharedString,
-    TextAlign, TextRun, Window, fill, font, outline, point, px, size,
+    App, BorderStyle, Bounds, Font, FontFallbacks, FontFeatures, Hsla, Pixels, Point, ShapedLine,
+    SharedString, TextAlign, TextRun, Window, fill, font, outline, point, px, rgb, size,
 };
 use mux_protocol::{
     Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style, TextPoint,
     TextRange,
 };
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use unicode_width::UnicodeWidthChar;
 
-const FONT_FAMILY: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(windows) {
-    "Consolas"
-} else {
-    "DejaVu Sans Mono"
-};
-const FONT_SIZE: Pixels = px(13.);
-const LINE_HEIGHT: Pixels = px(16.);
+/// Of the font size. Gives the default 13 px font 16 px lines.
+const LINE_HEIGHT: f32 = 1.23;
 /// Characters that end a word, besides blanks.
 const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
 
@@ -34,12 +28,13 @@ pub struct Cell {
 }
 
 impl Cell {
-    pub fn measure(window: &Window) -> Self {
+    pub fn measure(font: &config::Font, window: &Window) -> Self {
         let text = window.text_system();
-        let id = text.resolve_font(&terminal_font(&Style::default()));
+        let id = text.resolve_font(&terminal_font(&Style::default(), font));
+        let size = px(font.size);
         Self {
-            width: text.em_advance(id, FONT_SIZE).unwrap_or(FONT_SIZE * 0.6),
-            height: LINE_HEIGHT,
+            width: text.em_advance(id, size).unwrap_or(size * 0.6),
+            height: px((font.size * LINE_HEIGHT).round()),
         }
     }
 
@@ -63,7 +58,6 @@ impl Cell {
     }
 }
 
-#[derive(Default)]
 pub struct Grid {
     pub version: FrameVersion,
     pub cursor: Option<Cursor>,
@@ -76,6 +70,25 @@ pub struct Grid {
     pub current_match: usize,
     cols: u16,
     lines: Vec<Line>,
+    /// What the line layouts were made with.
+    appearance: Arc<Appearance>,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            version: FrameVersion::default(),
+            cursor: None,
+            modes: Modes::default(),
+            scroll: ScrollInfo::default(),
+            selection: None,
+            matches: Vec::new(),
+            current_match: 0,
+            cols: 0,
+            lines: Vec::new(),
+            appearance: Config::default().dark,
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -219,13 +232,21 @@ impl Grid {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let appearance = theme::appearance(cx);
+        if !Arc::ptr_eq(&appearance, &self.appearance) {
+            for line in &mut self.lines {
+                line.layout = None;
+            }
+            self.appearance = appearance.clone();
+        }
+        let colors = &appearance.colors;
         let scale = window.scale_factor();
         let layouts: Vec<_> = self
             .lines
             .iter_mut()
             .map(|line| {
                 line.layout
-                    .get_or_insert_with(|| Rc::new(shape_row(&line.row, cell, window)))
+                    .get_or_insert_with(|| Rc::new(shape_row(&line.row, cell, &appearance, window)))
                     .clone()
             })
             .collect();
@@ -236,11 +257,15 @@ impl Grid {
             }
         }
         for (index, range) in self.matches.iter().enumerate() {
-            let color = theme::search_match(index == self.current_match);
-            self.paint_range(range, color, origin, cell, window);
+            let color = if index == self.current_match {
+                colors.current_match
+            } else {
+                colors.search_match
+            };
+            self.paint_range(range, rgb(color).into(), origin, cell, window);
         }
         if let Some(range) = self.selected() {
-            self.paint_range(&range, theme::selection(), origin, cell, window);
+            self.paint_range(&range, rgb(colors.selection).into(), origin, cell, window);
         }
         for (row, layout) in layouts.iter().enumerate() {
             for (col, text) in &layout.texts {
@@ -275,7 +300,9 @@ impl Grid {
             .as_ref()
             .map_or((cursor.col, 1), |under| (under.col, under.cols));
         let bounds = cell.bounds(origin, (col, cursor.row), cols, window.scale_factor());
-        let color = theme::cursor();
+        let colors = &self.appearance.colors;
+        let color = Hsla::from(rgb(colors.cursor));
+        let background = rgb(colors.background).into();
         let shape = match cursor.shape {
             CursorShape::Hidden => return,
             _ if !focused => CursorShape::HollowBlock,
@@ -289,12 +316,13 @@ impl Grid {
                     let text = shape_text(
                         under.text,
                         &under.style,
-                        theme::background(),
+                        background,
                         Some(width),
+                        &self.appearance.font,
                         window,
                     );
                     paint_text(&text, origin, (col, cursor.row), cell, window, cx);
-                    paint_decorations(&under.style, theme::background(), bounds, window);
+                    paint_decorations(&under.style, background, bounds, window);
                 }
             }
             CursorShape::Beam => {
@@ -321,25 +349,27 @@ impl Grid {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let Appearance { font, colors } = &*self.appearance;
+        let foreground = rgb(colors.foreground).into();
         let characters = split_columns(text);
         let width = characters.iter().map(|(_, cols)| cols).sum();
         let mut col = cursor.col.min(self.cols.saturating_sub(width));
         let bounds = cell.bounds(origin, (col, cursor.row), width, window.scale_factor());
-        window.paint_quad(fill(bounds, theme::background()));
+        window.paint_quad(fill(bounds, rgb(colors.background)));
         let style = Style {
             underline: true,
             ..Style::default()
         };
-        paint_decorations(&style, theme::foreground(), bounds, window);
+        paint_decorations(&style, foreground, bounds, window);
         for (text, cols) in characters {
             let width = cell.width * cols as f32;
-            let text = shape_text(text, &style, theme::foreground(), Some(width), window);
+            let text = shape_text(text, &style, foreground, Some(width), font, window);
             paint_text(&text, origin, (col, cursor.row), cell, window, cx);
             col += cols;
         }
         let end = cell.bounds(origin, (col, cursor.row), 1, window.scale_factor());
         let bar = Bounds::new(end.origin, size(px(2.), end.size.height));
-        window.paint_quad(fill(bar, theme::cursor()));
+        window.paint_quad(fill(bar, rgb(colors.cursor)));
     }
 }
 
@@ -382,14 +412,14 @@ fn character_at(row: &Row, col: u16) -> Option<Character> {
     })
 }
 
-fn shape_row(row: &Row, cell: Cell, window: &Window) -> LineLayout {
+fn shape_row(row: &Row, cell: Cell, appearance: &Appearance, window: &Window) -> LineLayout {
     let mut layout = LineLayout {
         backgrounds: Vec::new(),
         texts: Vec::new(),
         decorations: Vec::new(),
     };
     for run in &row.runs {
-        let (color, background) = theme::colors(&run.style);
+        let (color, background) = theme::colors(&run.style, &appearance.colors);
         if let Some(background) = background {
             match layout.backgrounds.last_mut() {
                 Some((col, cols, last)) if *last == background && *col + *cols == run.col => {
@@ -414,7 +444,14 @@ fn shape_row(row: &Row, cell: Cell, window: &Window) -> LineLayout {
             RunKind::Wide => cell.width * 2.,
             RunKind::Cluster => cell.width * run.cols as f32,
         };
-        let text = shape_text(run.text.clone(), &run.style, color, Some(width), window);
+        let text = shape_text(
+            run.text.clone(),
+            &run.style,
+            color,
+            Some(width),
+            &appearance.font,
+            window,
+        );
         layout.texts.push((run.col, text));
     }
     layout
@@ -425,12 +462,13 @@ pub fn shape_text(
     style: &Style,
     color: Hsla,
     character_width: Option<Pixels>,
+    font: &config::Font,
     window: &Window,
 ) -> ShapedLine {
     let text = text.into();
     let run = TextRun {
         len: text.len(),
-        font: terminal_font(style),
+        font: terminal_font(style, font),
         color,
         background_color: None,
         underline: None,
@@ -438,7 +476,7 @@ pub fn shape_text(
     };
     window
         .text_system()
-        .shape_line(text, FONT_SIZE, &[run], character_width)
+        .shape_line(text, px(font.size), &[run], character_width)
 }
 
 /// Glyphs can be narrower than their cells, so text-based lines would leave gaps.
@@ -454,7 +492,7 @@ fn paint_decorations(style: &Style, color: Hsla, bounds: Bounds<Pixels>, window:
         line(bounds.bottom() - px(2.));
     }
     if style.strikeout {
-        line(bounds.top() + px(9.));
+        line(bounds.top() + (bounds.size.height * 0.56).round());
     }
 }
 
@@ -475,8 +513,11 @@ fn paint_text(
 }
 
 /// Ligatures would merge glyphs that have to stay in their own cells.
-fn terminal_font(style: &Style) -> Font {
-    let mut font = font(FONT_FAMILY);
+fn terminal_font(style: &Style, settings: &config::Font) -> Font {
+    let mut font = font(settings.family.clone());
+    if !settings.fallback.is_empty() {
+        font.fallbacks = Some(FontFallbacks::from_fonts(settings.fallback.clone()));
+    }
     font.features = FontFeatures::disable_ligatures();
     if style.bold {
         font = font.bold();

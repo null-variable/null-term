@@ -6,6 +6,9 @@ mod input;
 mod selection;
 mod theme;
 
+pub use theme::{appearance, set_appearance};
+
+use config::Config;
 use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
@@ -13,7 +16,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task,
-    UTF16Selection, Window, actions, canvas, div, px,
+    UTF16Selection, Window, actions, canvas, div, px, rgb,
 };
 use grid::{Cell, Grid};
 use input::Mouse;
@@ -32,6 +35,7 @@ const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_MATCHES: usize = 1000;
 
 pub fn init(cx: &mut App) {
+    set_appearance(Config::default().dark, cx);
     let (copy, find, paste): (_, _, &[&str]) = if cfg!(target_os = "macos") {
         ("cmd-c", "cmd-f", &["cmd-v"])
     } else {
@@ -586,7 +590,7 @@ impl Render for TerminalView {
         let (measured, painted) = (cx.entity(), cx.entity());
         let screen = canvas(
             move |bounds, window, cx| {
-                let cell = Cell::measure(window);
+                let cell = Cell::measure(&appearance(cx).font, window);
                 let scale = window.scale_factor();
                 measured.update(cx, |view, _| view.fit(bounds, cell, scale));
                 cell
@@ -621,7 +625,7 @@ impl Render for TerminalView {
             .relative()
             .px(px(14.))
             .py(px(12.))
-            .bg(theme::background())
+            .bg(rgb(appearance(cx).colors.background))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))

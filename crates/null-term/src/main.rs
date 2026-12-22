@@ -1,4 +1,5 @@
 mod gui;
+mod settings;
 mod tabs;
 mod windows;
 mod workspace;

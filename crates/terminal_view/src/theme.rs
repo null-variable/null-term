@@ -1,48 +1,29 @@
-//! The built-in `null-dark` theme.
+//! The appearance in use, and what the mux's symbolic colors look like in it.
 
-use gpui::{Hsla, rgb};
+use config::{Appearance, Colors};
+use gpui::{App, Global, Hsla, rgb};
 use mux_protocol::{Color, Style};
+use std::sync::Arc;
 
-const FOREGROUND: u32 = 0xd8dee9;
-const BACKGROUND: u32 = 0x0f1117;
-const CURSOR: u32 = 0x88c0d0;
-const SELECTION: u32 = 0x2e3440;
-const MATCH: u32 = 0x4a3f1f;
-const CURRENT_MATCH: u32 = 0x7a5a12;
-const MUTED: u32 = 0x7b8496;
-const PALETTE: [u32; 16] = [
-    0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0, 0x4c566a,
-    0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
-];
 const DIM_OPACITY: f32 = 0.6;
 
-pub fn foreground() -> Hsla {
-    rgb(FOREGROUND).into()
+struct Current(Arc<Appearance>);
+
+impl Global for Current {}
+
+pub fn appearance(cx: &App) -> Arc<Appearance> {
+    cx.global::<Current>().0.clone()
 }
 
-pub fn background() -> Hsla {
-    rgb(BACKGROUND).into()
-}
-
-pub fn cursor() -> Hsla {
-    rgb(CURSOR).into()
-}
-
-pub fn selection() -> Hsla {
-    rgb(SELECTION).into()
-}
-
-pub fn search_match(current: bool) -> Hsla {
-    rgb(if current { CURRENT_MATCH } else { MATCH }).into()
-}
-
-pub fn muted() -> Hsla {
-    rgb(MUTED).into()
+/// Redraws every window.
+pub fn set_appearance(appearance: Arc<Appearance>, cx: &mut App) {
+    cx.set_global(Current(appearance));
+    cx.refresh_windows();
 }
 
 /// Text color, and the background when it differs from the window's.
-pub fn colors(style: &Style) -> (Hsla, Option<Hsla>) {
-    let (mut fg, mut bg) = (hex(style.fg), hex(style.bg));
+pub fn colors(style: &Style, colors: &Colors) -> (Hsla, Option<Hsla>) {
+    let (mut fg, mut bg) = (hex(style.fg, colors), hex(style.bg, colors));
     if style.inverse {
         std::mem::swap(&mut fg, &mut bg);
     }
@@ -52,15 +33,15 @@ pub fn colors(style: &Style) -> (Hsla, Option<Hsla>) {
     } else {
         text
     };
-    (text, (bg != BACKGROUND).then(|| rgb(bg).into()))
+    (text, (bg != colors.background).then(|| rgb(bg).into()))
 }
 
-fn hex(color: Color) -> u32 {
+fn hex(color: Color, colors: &Colors) -> u32 {
     match color {
-        Color::Foreground => FOREGROUND,
-        Color::Background => BACKGROUND,
+        Color::Foreground => colors.foreground,
+        Color::Background => colors.background,
         Color::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
-        Color::Indexed(index @ 0..=15) => PALETTE[index as usize],
+        Color::Indexed(index @ 0..=15) => colors.palette[index as usize],
         Color::Indexed(index @ 16..=231) => {
             let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
             let cube = index - 16;
@@ -76,9 +57,11 @@ fn hex(color: Color) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config::Config;
 
     #[test]
     fn indexed_colors_follow_the_xterm_layout() {
+        let dark = &Config::default().dark.colors;
         for (index, expected) in [
             (1, 0xbf616a),
             (16, 0x000000),
@@ -88,7 +71,7 @@ mod tests {
             (232, 0x080808),
             (255, 0xeeeeee),
         ] {
-            assert_eq!(hex(Color::Indexed(index)), expected, "color {index}");
+            assert_eq!(hex(Color::Indexed(index), dark), expected, "color {index}");
         }
     }
 
@@ -98,7 +81,9 @@ mod tests {
             inverse: true,
             ..Style::default()
         };
-        assert_eq!(colors(&style), (background(), Some(foreground())));
-        assert_eq!(colors(&Style::default()), (foreground(), None));
+        let dark = &Config::default().dark.colors;
+        let (fg, bg) = (rgb(dark.foreground).into(), rgb(dark.background).into());
+        assert_eq!(colors(&style, dark), (bg, Some(fg)));
+        assert_eq!(colors(&Style::default(), dark), (fg, None));
     }
 }

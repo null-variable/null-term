@@ -1,6 +1,7 @@
 //! The window's content: a tab bar and the active tab's panes.
 
 use crate::{
+    settings,
     tabs::{OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::Titles,
 };
@@ -57,13 +58,6 @@ const INITIAL_SIZE: GridSize = GridSize {
     rows: 24,
     cell_px: (8, 16),
 };
-
-const BACKGROUND: u32 = 0x0f1117;
-const CHROME: u32 = 0x0b0d12;
-const BORDER: u32 = 0x1f2330;
-const FOREGROUND: u32 = 0xd8dee9;
-const MUTED: u32 = 0x7b8496;
-const ACCENT: u32 = 0x88c0d0;
 
 pub fn init(cx: &mut App) {
     let mac = cfg!(target_os = "macos");
@@ -136,6 +130,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_window_appearance(window, |_, _, cx| settings::apply(cx))
+            .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.should_close(window, cx))
@@ -427,6 +423,7 @@ impl Workspace {
     }
 
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = &terminal_view::appearance(cx).colors;
         let active = self.tabs.active().map(|tab| tab.id);
         let tabs = self.tabs.list().iter().enumerate().map(|(index, tab)| {
             let is_active = Some(tab.id) == active;
@@ -441,9 +438,10 @@ impl Workspace {
                 .max_w(px(220.))
                 .px_3()
                 .border_r_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(colors.border))
                 .when(is_active, |tab| {
-                    tab.bg(rgb(BACKGROUND)).text_color(rgb(FOREGROUND))
+                    tab.bg(rgb(colors.active_tab))
+                        .text_color(rgb(colors.foreground))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(index, window, cx);
@@ -453,7 +451,7 @@ impl Workspace {
                     div()
                         .id(("close-tab", tab.id))
                         .flex_none()
-                        .hover(|close| close.text_color(rgb(ACCENT)))
+                        .hover(|close| close.text_color(rgb(colors.accent)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close(panes.clone(), window, cx);
                             cx.stop_propagation();
@@ -465,11 +463,11 @@ impl Workspace {
             .flex()
             .flex_none()
             .h(px(32.))
-            .bg(rgb(CHROME))
+            .bg(rgb(colors.tab_bar))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(colors.muted))
             .children(tabs)
             .child(
                 div()
@@ -478,7 +476,7 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .px_3()
-                    .hover(|button| button.text_color(rgb(ACCENT)))
+                    .hover(|button| button.text_color(rgb(colors.accent)))
                     .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)))
                     .child("+"),
             )
@@ -487,6 +485,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = &terminal_view::appearance(cx).colors;
         let places = self.tabs.active().map(|tab| places(&tab.layout));
         let panes = places.into_iter().flatten().filter_map(|(pane, at)| {
             let view = self.panes.get(&pane)?.view.clone();
@@ -496,7 +495,7 @@ impl Render for Workspace {
                 .top(relative(at.y))
                 .w(relative(at.width))
                 .h(relative(at.height))
-                .border_color(rgb(BORDER))
+                .border_color(rgb(colors.border))
                 .when(at.x > 0., |pane| pane.border_l_1())
                 .when(at.y > 0., |pane| pane.border_t_1())
                 .child(view);
@@ -540,12 +539,17 @@ impl Render for Workspace {
             .overflow_hidden()
             .children(panes)
             .children(grips);
+        let disconnected = "Lost the connection to the mux. Restart null-term to continue.";
+        let notices = [
+            settings::problem(cx),
+            self.disconnected.then(|| disconnected.into()),
+        ];
         let tab_bar = (self.tabs.list().len() > 1).then(|| self.tab_bar(cx));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BACKGROUND))
+            .bg(rgb(colors.background))
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &NewWindow, _, _| this.open_window()))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
@@ -581,15 +585,15 @@ impl Render for Workspace {
             }))
             .children(tab_bar)
             .child(panes)
-            .children(self.disconnected.then(|| {
+            .children(notices.into_iter().flatten().map(|notice| {
                 div()
                     .flex_none()
                     .px(px(14.))
                     .py(px(6.))
-                    .bg(rgb(FOREGROUND))
-                    .text_color(rgb(BACKGROUND))
+                    .bg(rgb(colors.foreground))
+                    .text_color(rgb(colors.background))
                     .text_size(px(12.))
-                    .child("Lost the connection to the mux. Restart null-term to continue.")
+                    .child(notice)
             }))
     }
 }

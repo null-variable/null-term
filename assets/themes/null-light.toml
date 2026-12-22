@@ -1,0 +1,12 @@
+name = "Null Light"
+kind = "light"
+
+[terminal]
+foreground = "#2e3440"
+background = "#f7f8fa"
+cursor = "#5e81ac"
+selection_background = "#d5dce8"
+palette = [
+  "#3b4252", "#b3424d", "#4f7a3a", "#8f6a14", "#3f6aa1", "#8a5a86", "#2f7a8a", "#aeb5c2",
+  "#6b7489", "#b3424d", "#4f7a3a", "#8f6a14", "#3f6aa1", "#8a5a86", "#2f7a8a", "#d0d5de",
+]

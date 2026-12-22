@@ -1,0 +1,151 @@
+//! Applies the user's settings, again whenever their files change.
+
+use config::Config;
+use futures::{FutureExt, StreamExt, channel::mpsc};
+use gpui::{App, Global, SharedString, WindowAppearance};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Editors save in several steps, between which the file can be missing or empty.
+const SETTLE: Duration = Duration::from_millis(100);
+
+struct Settings {
+    /// The last settings without a mistake.
+    config: Config,
+    problem: Option<SharedString>,
+}
+
+impl Global for Settings {}
+
+pub fn init(dir: PathBuf, cx: &mut App) {
+    let (sender, mut changes) = mpsc::unbounded();
+    // Watching starts before the first read, so no change is missed.
+    let watcher = watch(&dir, move || {
+        let _ = sender.unbounded_send(());
+    });
+    cx.set_global(Settings {
+        config: Config::default(),
+        problem: None,
+    });
+    update(config::load(&dir), cx);
+    let watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            eprintln!("changed settings need a restart to apply: {error}");
+            return;
+        }
+    };
+    cx.spawn(async move |cx| {
+        let _watcher = watcher;
+        while changes.next().await.is_some() {
+            cx.background_executor().timer(SETTLE).await;
+            while let Some(Some(())) = changes.next().now_or_never() {}
+            let dir = dir.clone();
+            let loading = async move { config::load(&dir) };
+            let result = cx.background_executor().spawn(loading).await;
+            cx.update(|cx| update(result, cx));
+        }
+    })
+    .detach();
+}
+
+fn watch(dir: &Path, changed: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
+    // Only a directory that exists can be watched.
+    fs::create_dir_all(dir)?;
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // Reading the settings must not count as a change to them.
+        if !event.is_ok_and(|event| event.kind.is_access()) {
+            changed();
+        }
+    })?;
+    watcher.watch(&dir.canonicalize()?, RecursiveMode::Recursive)?;
+    Ok(watcher)
+}
+
+fn update(result: Result<Config, String>, cx: &mut App) {
+    let settings = cx.global_mut::<Settings>();
+    match result {
+        Ok(config) => {
+            settings.config = config;
+            settings.problem = None;
+        }
+        Err(problem) => settings.problem = Some(problem.into()),
+    }
+    apply(cx);
+}
+
+/// Call when the system switches between dark and light.
+pub fn apply(cx: &mut App) {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return;
+    };
+    let appearance = match cx.window_appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => &settings.config.dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => &settings.config.light,
+    };
+    terminal_view::set_appearance(appearance.clone(), cx);
+}
+
+/// What is wrong with the settings, until it is fixed.
+pub fn problem(cx: &App) -> Option<SharedString> {
+    cx.try_global::<Settings>()?.problem.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::{thread, time::Instant};
+
+    fn wait_until(cx: &mut TestAppContext, what: &str, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !cx.update(|cx| done(cx)) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(SETTLE);
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn changes_apply_and_mistakes_keep_the_last_settings(cx: &mut TestAppContext) {
+        // The watcher reports from another thread.
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("nt-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        cx.update(|cx| {
+            terminal_view::init(cx);
+            init(dir.clone(), cx);
+        });
+        let size = |cx: &App| terminal_view::appearance(cx).font.size;
+        let cursor = |cx: &App| terminal_view::appearance(cx).colors.cursor;
+        assert_eq!(cx.update(|cx| size(cx)), 13.);
+
+        let config = dir.join("config.toml");
+        let sized =
+            |size| format!("[appearance]\ntheme = \"mine\"\nprofiles.default.font.size = {size}\n");
+        fs::create_dir(dir.join("themes")).unwrap();
+        let theme = dir.join("themes/mine.toml");
+        fs::write(&theme, "terminal.cursor = \"#000001\"").unwrap();
+        fs::write(&config, sized("20")).unwrap();
+        wait_until(cx, "the settings did not apply", |cx| {
+            size(cx) == 20. && cursor(cx) == 1 && problem(cx).is_none()
+        });
+        fs::write(&config, sized("\"big\"")).unwrap();
+        wait_until(cx, "the mistake was not reported", |cx| {
+            problem(cx).is_some_and(|problem| problem.contains("line 3"))
+        });
+        assert_eq!(cx.update(|cx| size(cx)), 20.);
+        fs::write(&config, sized("9")).unwrap();
+        wait_until(cx, "the fix did not apply", |cx| {
+            size(cx) == 9. && problem(cx).is_none()
+        });
+        fs::write(&theme, "terminal.cursor = \"#000002\"").unwrap();
+        wait_until(cx, "the theme did not apply", |cx| cursor(cx) == 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

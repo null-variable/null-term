@@ -5,7 +5,7 @@ use gpui::{
     App, Bounds, ContentMask, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement, Styled, TextAlign, UTF16Selection,
-    Window, canvas, div, fill, point, px, relative, size,
+    Window, canvas, div, fill, point, px, relative, rgb, size,
 };
 use mux_protocol::{Style, TextPoint, TextRange};
 use std::ops::Range;
@@ -17,6 +17,9 @@ pub enum FindEvent {
     Newer,
     Close,
 }
+
+/// In pixels.
+const FONT_SIZE: f32 = 13.;
 
 pub struct FindBar {
     focus: FocusHandle,
@@ -86,14 +89,29 @@ impl FindBar {
         let focused = self.focus.is_focused(window) && window.is_window_active();
         let preedit = self.preedit.as_deref().unwrap_or_default();
         let empty = self.query.is_empty() && preedit.is_empty();
-        let shape =
-            |text: String, color| grid::shape_text(text, &Style::default(), color, None, window);
-        let query = if empty {
-            shape("Find".into(), theme::muted())
-        } else {
-            shape(self.query.clone(), theme::foreground())
+        let appearance = theme::appearance(cx);
+        let colors = &appearance.colors;
+        // The bar keeps its size, whatever the terminal's font size is.
+        let font = config::Font {
+            size: FONT_SIZE,
+            ..appearance.font.clone()
         };
-        let composing = shape(preedit.to_owned(), theme::foreground());
+        let shape = |text: String, color| {
+            grid::shape_text(
+                text,
+                &Style::default(),
+                rgb(color).into(),
+                None,
+                &font,
+                window,
+            )
+        };
+        let query = if empty {
+            shape("Find".into(), colors.muted)
+        } else {
+            shape(self.query.clone(), colors.foreground)
+        };
+        let composing = shape(preedit.to_owned(), colors.foreground);
         let typed = if empty { px(0.) } else { query.width };
         let caret_width = px(2.);
         // The end of a long query stays in view.
@@ -112,9 +130,9 @@ impl FindBar {
                 point(middle.x, bounds.bottom() - px(1.)),
                 size(composing.width, px(1.)),
             );
-            window.paint_quad(fill(line, theme::foreground()));
+            window.paint_quad(fill(line, rgb(colors.foreground)));
             if focused {
-                window.paint_quad(fill(caret, theme::cursor()));
+                window.paint_quad(fill(caret, rgb(colors.cursor)));
             }
         });
     }
@@ -126,7 +144,8 @@ impl FindBar {
         toggle: fn(&mut Self),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let color = if on { theme::cursor() } else { theme::muted() };
+        let colors = &theme::appearance(cx).colors;
+        let color = rgb(if on { colors.cursor } else { colors.muted });
         div()
             .id(label)
             .flex_none()
@@ -147,6 +166,7 @@ impl Focusable for FindBar {
 
 impl Render for FindBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = &theme::appearance(cx).colors;
         let painted = cx.entity();
         let query = canvas(
             |_, _, _| {},
@@ -174,10 +194,10 @@ impl Render for FindBar {
             .py_1()
             .rounded(px(4.))
             .border_1()
-            .border_color(theme::selection())
-            .bg(theme::background())
+            .border_color(rgb(colors.selection))
+            .bg(rgb(colors.background))
             .text_size(px(12.))
-            .text_color(theme::muted())
+            .text_color(rgb(colors.muted))
             .child(query.flex_1().min_w_0().h(px(16.)))
             .child(div().flex_none().child(self.status.clone()))
             .child(self.option("Aa", self.case, |this| this.case = !this.case, cx))

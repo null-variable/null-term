@@ -1,0 +1,174 @@
+use serde::Deserialize;
+use std::{fs, path::Path};
+
+pub const DARK: &str = "null-dark";
+pub const LIGHT: &str = "null-light";
+
+/// Colors as `0xrrggbb`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Colors {
+    pub foreground: u32,
+    pub background: u32,
+    pub cursor: u32,
+    pub selection: u32,
+    pub palette: [u32; 16],
+    pub search_match: u32,
+    pub current_match: u32,
+    pub accent: u32,
+    pub tab_bar: u32,
+    pub active_tab: u32,
+    pub border: u32,
+    /// Less important text.
+    pub muted: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    #[serde(rename = "name")]
+    _name: Option<String>,
+    #[serde(default)]
+    kind: Kind,
+    inherits: Option<String>,
+    #[serde(default)]
+    terminal: Terminal,
+    #[serde(default)]
+    ui: Ui,
+}
+
+/// Which built-in theme fills the gaps when a theme names none.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Terminal {
+    foreground: Option<Color>,
+    background: Option<Color>,
+    cursor: Option<Color>,
+    selection_background: Option<Color>,
+    palette: Option<[Color; 16]>,
+}
+
+/// Themes may also color parts of the UI that do not exist yet, so unknown keys are no error.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Ui {
+    accent: Option<Color>,
+    border: Option<Color>,
+    tab_bar: Surface,
+    tab: Tab,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Tab {
+    active: Surface,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Surface {
+    background: Option<Color>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "String")]
+struct Color(u32);
+
+impl TryFrom<String> for Color {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        text.strip_prefix('#')
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(Color)
+            .ok_or_else(|| format!("\"{text}\" is not a color like \"#1a2b3c\""))
+    }
+}
+
+pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {
+    // From the theme itself to the built-in one it builds on.
+    let mut names = Vec::new();
+    let mut chain = Vec::new();
+    let mut next = Some(name.to_owned());
+    while let Some(name) = next {
+        if names.contains(&name) {
+            return Err(format!("the theme \"{name}\" inherits itself"));
+        }
+        let file = format!("themes/{name}.toml");
+        let built_in = match name.as_str() {
+            DARK => Some(include_str!("../../../assets/themes/null-dark.toml")),
+            LIGHT => Some(include_str!("../../../assets/themes/null-light.toml")),
+            _ => None,
+        };
+        let theme: ThemeFile = match built_in {
+            Some(text) => crate::parse(text, &file)?,
+            None => {
+                let text = fs::read_to_string(dir.join(&file))
+                    .map_err(|error| format!("{file}: {error}"))?;
+                crate::parse(&text, &file)?
+            }
+        };
+        next = match (built_in, &theme.inherits, theme.kind) {
+            (Some(_), ..) => None,
+            (None, Some(parent), _) => Some(parent.clone()),
+            (None, None, Kind::Dark) => Some(DARK.into()),
+            (None, None, Kind::Light) => Some(LIGHT.into()),
+        };
+        names.push(name);
+        chain.push(theme);
+    }
+    Ok(colors(&chain))
+}
+
+fn colors(chain: &[ThemeFile]) -> Colors {
+    const COMPLETE: &str = "built-in themes set every terminal color";
+    let terminal = |get: fn(&Terminal) -> Option<Color>| {
+        let color = chain.iter().find_map(|theme| get(&theme.terminal));
+        color.expect(COMPLETE).0
+    };
+    let ui = |get: fn(&Ui) -> Option<Color>| {
+        let color = chain.iter().find_map(|theme| get(&theme.ui));
+        color.map(|color| color.0)
+    };
+    let palette = chain.iter().find_map(|theme| theme.terminal.palette);
+    let palette = palette.expect(COMPLETE).map(|color| color.0);
+    let foreground = terminal(|colors| colors.foreground);
+    let background = terminal(|colors| colors.background);
+    let is_light = luma(background) > luma(foreground);
+    let shade = if is_light { 0.06 } else { 0.25 };
+    Colors {
+        foreground,
+        background,
+        cursor: terminal(|colors| colors.cursor),
+        selection: terminal(|colors| colors.selection_background),
+        palette,
+        search_match: mix(background, palette[3], 0.25),
+        current_match: mix(background, palette[3], 0.5),
+        accent: ui(|ui| ui.accent).unwrap_or(palette[4]),
+        tab_bar: ui(|ui| ui.tab_bar.background).unwrap_or(mix(background, 0, shade)),
+        active_tab: ui(|ui| ui.tab.active.background).unwrap_or(background),
+        border: ui(|ui| ui.border).unwrap_or(mix(background, foreground, 0.08)),
+        muted: mix(background, foreground, 0.55),
+    }
+}
+
+/// `share` is how much of `b` the result has.
+fn mix(a: u32, b: u32, share: f32) -> u32 {
+    let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
+    u32::from_be_bytes(std::array::from_fn(|i| {
+        (a[i] as f32 + (b[i] as f32 - a[i] as f32) * share).round() as u8
+    }))
+}
+
+fn luma(color: u32) -> u32 {
+    let [_, r, g, b] = color.to_be_bytes().map(u32::from);
+    r * 3 + g * 6 + b
+}

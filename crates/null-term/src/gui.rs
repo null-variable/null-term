@@ -1,4 +1,5 @@
 use crate::{
+    settings,
     windows::{self, Events},
     workspace::{self, spawn_shell},
 };
@@ -33,6 +34,9 @@ pub fn run() -> Result<()> {
 fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, cx: &mut App) {
     terminal_view::init(cx);
     workspace::init(cx);
+    if let Some(dir) = config::dir() {
+        settings::init(dir, cx);
+    }
     cx.on_action(|_: &Quit, cx| cx.quit());
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
