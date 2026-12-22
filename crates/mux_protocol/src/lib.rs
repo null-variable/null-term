@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 4;
-pub const MIN_PROTOCOL: u16 = 4;
+pub const PROTOCOL: u16 = 5;
+pub const MIN_PROTOCOL: u16 = 5;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -51,8 +51,11 @@ pub enum Request {
         env: Vec<(String, String)>,
         size: GridSize,
     },
-    ClosePane {
-        pane: PaneId,
+    /// Closes all of the panes or, without `force`, none of them while one is busy: running
+    /// anything but a waiting shell. Panes that are already gone are skipped.
+    ClosePanes {
+        panes: Vec<PaneId>,
+        force: bool,
     },
     /// Rearranges a tab. The layout must hold the panes the tab has now.
     SetLayout {
@@ -149,6 +152,7 @@ pub enum SpawnTarget {
 pub enum MuxError {
     ProtocolMismatch { mux: u16, min: u16 },
     NotFound { pane: PaneId },
+    Busy { reason: String },
     InvalidArgument { field: String, reason: String },
     Io { message: String },
 }
@@ -160,6 +164,7 @@ impl std::fmt::Display for MuxError {
                 write!(f, "mux speaks protocol {min} to {mux}")
             }
             Self::NotFound { pane } => write!(f, "pane {pane} not found"),
+            Self::Busy { reason } => write!(f, "busy: {reason}"),
             Self::InvalidArgument { field, reason } => write!(f, "invalid {field}: {reason}"),
             Self::Io { message } => f.write_str(message),
         }

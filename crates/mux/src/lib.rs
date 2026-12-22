@@ -310,12 +310,24 @@ impl Mux {
                     ipc::SOCKET_ENV.into(),
                     self.socket.to_string_lossy().into_owned(),
                 ));
+                let is_shell = cmd.is_none();
                 let pty = pty::spawn(cmd, cwd, &env, size).map_err(io_error)?;
-                Pane::start(self, id, pty, size, target);
+                Pane::start(self, id, pty, size, target, is_shell);
                 Ok(Response::Pane(id))
             }
-            Request::ClosePane { pane } => {
-                self.pane(pane)?.kill();
+            Request::ClosePanes { panes, force } => {
+                let panes: Vec<_> = panes
+                    .into_iter()
+                    .filter_map(|pane| self.pane(pane).ok())
+                    .collect();
+                if !force && panes.iter().any(|pane| pane.is_busy()) {
+                    return Err(MuxError::Busy {
+                        reason: "a program is still running".into(),
+                    });
+                }
+                for pane in panes {
+                    pane.kill();
+                }
                 Ok(Response::Ok)
             }
             Request::SetLayout { tab, layout } => {

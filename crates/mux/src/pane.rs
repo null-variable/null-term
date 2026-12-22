@@ -25,10 +25,19 @@ pub struct Pane {
     input: Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// The user's shell, or `None` when the pane was opened for another program.
+    shell: Option<u32>,
 }
 
 impl Pane {
-    pub fn start(mux: &Arc<Mux>, id: PaneId, pty: Pty, size: GridSize, target: SpawnTarget) {
+    pub fn start(
+        mux: &Arc<Mux>,
+        id: PaneId,
+        pty: Pty,
+        size: GridSize,
+        target: SpawnTarget,
+        is_shell: bool,
+    ) {
         let (input, queued) = mpsc::channel();
         let pane = Arc::new(Self {
             id,
@@ -37,6 +46,7 @@ impl Pane {
             input,
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),
+            shell: pty.child.process_id().filter(|_| is_shell),
         });
         mux.state.lock().unwrap().add_pane(pane.clone(), target);
 
@@ -66,6 +76,12 @@ impl Pane {
     pub fn resize(&self, size: GridSize) -> Result<(), impl Display> {
         self.term.lock().resize(size);
         pty::resize(&**self.master.lock().unwrap(), size)
+    }
+
+    /// Whether closing the pane would end more than a waiting shell.
+    pub fn is_busy(&self) -> bool {
+        let Some(shell) = self.shell else { return true };
+        pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
     }
 
     pub fn kill(&self) {

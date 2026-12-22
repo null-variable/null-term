@@ -77,7 +77,10 @@ fn through_mux(client: &Client, events: &Receiver<Option<Event>>) {
             }
         }
     });
-    client.call(Request::ClosePane { pane }).unwrap();
+    let panes = vec![pane];
+    client
+        .call(Request::ClosePanes { panes, force: true })
+        .unwrap();
 }
 
 /// The echo is a title change, because text would be lost among the other output.
@@ -95,7 +98,10 @@ fn in_flood(client: &Client, events: &Receiver<Option<Event>>) {
         );
         (version, _) = frame(client, pane, version);
     });
-    client.call(Request::ClosePane { pane }).unwrap();
+    let panes = vec![pane];
+    client
+        .call(Request::ClosePanes { panes, force: true })
+        .unwrap();
 }
 
 fn spawn(client: &Client, script: &str) -> PaneId {

@@ -7,12 +7,14 @@ use futures::{
 };
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Subscription, Window, actions, div, prelude::FluentBuilder, px, relative, rgb,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, PromptLevel, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, prelude::FluentBuilder,
+    px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
-    Event, GridSize, PaneId, PaneInfo, Request, Response, SpawnTarget, SplitDir, Tab, TabId,
+    Event, GridSize, MuxError, PaneId, PaneInfo, Request, Response, SpawnTarget, SplitDir, Tab,
+    TabId,
 };
 use std::{collections::HashMap, sync::Arc};
 use terminal_view::TerminalView;
@@ -305,13 +307,39 @@ impl Workspace {
         }
     }
 
-    // shortcut: ends the program without asking. The design wants a confirmation while something
-    // other than the shell runs, which needs the mux to know the foreground process.
-    fn close(&self, panes: &[PaneId]) {
-        for &pane in panes {
-            // Fails only when the pane is already gone.
-            self.client.request(Request::ClosePane { pane }, |_| {});
-        }
+    /// Asks first when a program other than a waiting shell would end.
+    fn close(&self, panes: Vec<PaneId>, window: &mut Window, cx: &mut Context<Self>) {
+        let (reply, response) = oneshot::channel();
+        let request = Request::ClosePanes {
+            panes: panes.clone(),
+            force: false,
+        };
+        self.client.request(request, move |result| {
+            let _ = reply.send(result);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Err(MuxError::Busy { .. })) = response.await else {
+                return;
+            };
+            let answer = this.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    "A program is still running. Close anyway?",
+                    Some("Closing ends the program."),
+                    &["Close", "Cancel"],
+                    cx,
+                )
+            });
+            let Ok(answer) = answer else { return };
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, _| {
+                    let force = true;
+                    this.client
+                        .request(Request::ClosePanes { panes, force }, |_| {});
+                });
+            }
+        })
+        .detach();
     }
 
     fn focus_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,8 +417,8 @@ impl Workspace {
                         .id(("close-tab", tab.id))
                         .flex_none()
                         .hover(|close| close.text_color(rgb(ACCENT)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close(&panes);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close(panes.clone(), window, cx);
                             cx.stop_propagation();
                         }))
                         .child("×"),
@@ -487,9 +515,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 this.open(SpawnTarget::NewTab, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ClosePane, _, _| {
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(tab) = this.tabs.active() {
-                    this.close(&[tab.focused]);
+                    this.close(vec![tab.focused], window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
@@ -552,6 +580,13 @@ mod tests {
         }
     }
 
+    /// A shell that is still starting can count as busy.
+    fn confirm_closing(cx: &mut VisualTestContext) {
+        if cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("Close");
+        }
+    }
+
     /// Waits until the tabs hold this many panes each, with `focused` (tab, pane) in front.
     fn wait_for(
         workspace: &Entity<Workspace>,
@@ -562,6 +597,7 @@ mod tests {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
+            confirm_closing(cx);
             let (shown, front) = cx.update(|window, cx| {
                 let this = workspace.read(cx);
                 let list = this.tabs.list();
@@ -643,6 +679,27 @@ mod tests {
         cx.simulate_keystrokes(key("cmd-{", "ctrl-shift-tab"));
         wait_for(&workspace, cx, &[3, 1], (1, 0));
 
+        // A running program is only closed once the user agrees.
+        let mut running = spawn_shell(SpawnTarget::NewTab);
+        if let Request::SpawnPane { cmd, .. } = &mut running {
+            *cmd = Some(vec!["/bin/cat".into()]);
+        }
+        client.call(running).unwrap();
+        wait_for(&workspace, cx, &[3, 1, 1], (1, 0));
+        cx.simulate_keystrokes(key("cmd-3", "alt-3"));
+        wait_for(&workspace, cx, &[3, 1, 1], (2, 0));
+        cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
+        let start = Instant::now();
+        while !cx.has_pending_prompt() {
+            assert!(start.elapsed() < PATIENCE, "closing did not ask");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        cx.simulate_prompt_answer("Cancel");
+        wait_for(&workspace, cx, &[3, 1, 1], (2, 0));
+        cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
+        wait_for(&workspace, cx, &[3, 1], (1, 0));
+
         cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
         wait_for(&workspace, cx, &[3], (0, 0));
         for left in [2, 1] {
@@ -655,6 +712,7 @@ mod tests {
         while !cx.windows().is_empty() {
             assert!(start.elapsed() < PATIENCE, "the window is still open");
             cx.run_until_parked();
+            confirm_closing(cx);
             thread::sleep(Duration::from_millis(10));
         }
 

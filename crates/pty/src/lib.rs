@@ -68,6 +68,19 @@ pub fn resize(master: &dyn MasterPty, size: GridSize) -> Result<()> {
     master.resize(pty_size(size))
 }
 
+/// The process group that has the terminal. A shell takes it back when a command ends.
+#[cfg(unix)]
+pub fn foreground(master: &dyn MasterPty) -> Option<u32> {
+    master.process_group_leader()?.try_into().ok()
+}
+
+// shortcut: unknown on Windows, so commands started from a shell there close without asking.
+// Look for the shell's child processes when Windows support is finished (S3).
+#[cfg(not(unix))]
+pub fn foreground(_: &dyn MasterPty) -> Option<u32> {
+    None
+}
+
 fn pty_size(size: GridSize) -> PtySize {
     PtySize {
         rows: size.rows,

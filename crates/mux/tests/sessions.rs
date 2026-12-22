@@ -2,8 +2,8 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    ClientRole, Event, Frame, GridSize, PaneId, Request, Response, ScrollTo, SpawnTarget, SplitDir,
-    SplitTree, Tab, TextPoint, TextRange,
+    ClientRole, Event, Frame, GridSize, MuxError, PaneId, Request, Response, ScrollTo, SpawnTarget,
+    SplitDir, SplitTree, Tab, TextPoint, TextRange,
 };
 use std::{
     io,
@@ -191,7 +191,10 @@ fn tabs_and_splits_follow_their_panes() {
         (first, vec![(before[0].id, vec![second])]),
         (third, vec![(before[0].id, vec![second])]),
     ] {
-        client.call(Request::ClosePane { pane: closed }).unwrap();
+        let panes = vec![closed];
+        client
+            .call(Request::ClosePanes { panes, force: true })
+            .unwrap();
         while !matches!(
             events.recv_timeout(PATIENCE).unwrap(),
             Some(Event::Exited { pane, .. }) if pane == closed
@@ -210,6 +213,55 @@ fn tabs_and_splits_follow_their_panes() {
         assert_eq!(announced, left);
     }
     assert_eq!(tabs(&client).len(), 1);
+}
+
+#[test]
+fn only_a_waiting_shell_closes_without_force() {
+    let (socket, _mux) = start("busy", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let mut request = spawn_request(SpawnTarget::NewTab, &[]);
+    if let Request::SpawnPane { cmd, env, .. } = &mut request {
+        *cmd = None;
+        *env = vec![("SHELL".into(), "/bin/sh".into())];
+    }
+    let Response::Pane(shell) = client.call(request).unwrap() else {
+        panic!("expected a pane");
+    };
+    let input = |data: &str| {
+        let data = data.into();
+        client.call(Request::Input { pane: shell, data }).unwrap();
+    };
+    let close = |panes: &[PaneId]| {
+        let request = Request::ClosePanes {
+            panes: panes.to_vec(),
+            force: false,
+        };
+        client.call(request).map(drop).map_err(|error| {
+            let error = error.get_ref().and_then(|error| error.downcast_ref());
+            matches!(error, Some(MuxError::Busy { .. }))
+        })
+    };
+    // The quotes keep the echoed command from matching.
+    input("/bin/sh -c 'echo rea\"\"dy; exec cat'\r");
+    wait_for_text(&client, shell, "ready");
+    assert_eq!(close(&[shell]), Err(true));
+
+    let program = spawn(&client, &["/bin/cat"]);
+    input("\x04");
+    // Nothing closes while one of the panes is busy.
+    assert_eq!(close(&[shell, program]), Err(true));
+    assert_eq!(tabs(&client).len(), 2);
+
+    let start = Instant::now();
+    while close(&[shell]).is_err() {
+        assert!(start.elapsed() < PATIENCE, "the shell is still busy");
+        thread::sleep(Duration::from_millis(10));
+    }
+    while tabs(&client).len() != 1 {
+        assert!(start.elapsed() < PATIENCE, "the shell is still open");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(tabs(&client)[0].layout, SplitTree::Pane(program));
 }
 
 #[test]

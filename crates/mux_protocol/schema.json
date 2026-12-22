@@ -1,5 +1,5 @@
 {
-  "protocol": 4,
+  "protocol": 5,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -180,24 +180,32 @@
             "additionalProperties": false
           },
           {
+            "description": "Closes all of the panes or, without `force`, none of them while one is busy: running\nanything but a waiting shell. Panes that are already gone are skipped.",
             "type": "object",
             "properties": {
-              "ClosePane": {
+              "ClosePanes": {
                 "type": "object",
                 "properties": {
-                  "pane": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0
+                  "panes": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "uint64",
+                      "minimum": 0
+                    }
+                  },
+                  "force": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
-                  "pane"
+                  "panes",
+                  "force"
                 ]
               }
             },
             "required": [
-              "ClosePane"
+              "ClosePanes"
             ],
             "additionalProperties": false
           },
@@ -1163,6 +1171,26 @@
             },
             "required": [
               "NotFound"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Busy": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "required": [
+              "Busy"
             ],
             "additionalProperties": false
           },
