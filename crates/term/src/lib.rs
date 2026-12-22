@@ -25,7 +25,7 @@ use mux_protocol::{
 use packed::PackedRow;
 use search::SearchText;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
@@ -81,6 +81,10 @@ pub struct Terminal {
     osc: osc::Scanner,
     /// Numbers the prompts, to tell neighbouring ones apart.
     prompt: u64,
+    /// The prompt whose command runs now.
+    running: Option<u64>,
+    /// The prompts whose commands failed.
+    failed: BTreeSet<u64>,
     listener: Listener,
     size: GridSize,
     version: FrameVersion,
@@ -105,6 +109,8 @@ impl Terminal {
             parser: Processor::new(),
             osc: osc::Scanner::default(),
             prompt: 0,
+            running: None,
+            failed: BTreeSet::new(),
             listener,
             size,
             version: 1,
@@ -218,32 +224,56 @@ impl Terminal {
             cwd = osc::cwd(osc).or(cwd.take());
             marks.extend(osc::mark(osc).map(|mark| (mark, end)));
         });
-        let mut start = 0;
+        let (mut start, mut failed) = (0, false);
         for (mark, end) in marks {
             self.parser.advance(&mut self.term, &bytes[start..end]);
-            self.mark(mark);
+            failed |= self.mark(mark);
             start = end;
         }
         self.parser.advance(&mut self.term, &bytes[start..]);
         self.trim_packed();
         self.stamp_damage();
+        if failed {
+            // The prompt may be anywhere on the screen.
+            self.row_versions.fill(self.version);
+        }
         let mut events = self.drain_events();
         events.extend(cwd.map(TermEvent::Cwd));
         events
     }
 
-    /// Applies to what the program writes from here on.
-    fn mark(&mut self, mark: osc::Mark) {
-        let link = match mark {
+    /// Applies to what the program writes from here on. Returns whether a command failed.
+    fn mark(&mut self, mark: osc::Mark) -> bool {
+        let mut link = None;
+        let mut has_failed = false;
+        match mark {
             // Shells repeat this when they draw the same prompt again.
-            osc::Mark::Prompt => Some(osc::prompt(self.prompt)),
-            osc::Mark::Output => {
-                self.prompt += 1;
-                None
+            osc::Mark::Prompt => {
+                self.running = None;
+                link = Some(osc::prompt(self.prompt));
             }
-        };
+            osc::Mark::Output => {
+                self.running.get_or_insert(self.prompt);
+                self.prompt += 1;
+            }
+            osc::Mark::End { failed } => {
+                // Without a command, shells repeat the exit code of the last one.
+                if let Some(prompt) = self.running.take()
+                    && failed
+                {
+                    has_failed = true;
+                    self.failed.insert(prompt);
+                    // Every prompt takes a line, so older ones are gone.
+                    if self.failed.len() > self.scrollback + self.size.rows as usize {
+                        self.failed.pop_first();
+                    }
+                }
+                self.prompt += 1;
+            }
+        }
         let cursor = &mut self.term.grid_mut().cursor;
         cursor.template.set_hyperlink(link);
+        has_failed
     }
 
     /// The first and last line of each prompt, from old to new.
@@ -554,7 +584,11 @@ impl Terminal {
                 runs.pop();
             }
         }
-        Row { runs }
+        let failed = !self.failed.is_empty()
+            && osc::find_prompt(&line[..])
+                .and_then(|prompt| prompt.id().parse().ok())
+                .is_some_and(|prompt| self.failed.contains(&prompt));
+        Row { runs, failed }
     }
 
     fn stamp_damage(&mut self) {
@@ -915,6 +949,26 @@ mod tests {
             assert_eq!(go(on), last);
             assert_eq!(go(on).1, 0);
         }
+    }
+
+    #[test]
+    fn prompts_of_failed_commands_are_marked() {
+        let mut term = terminal(20, 8);
+        let failed = |term: &Terminal, since| -> Vec<String> {
+            let changed = term.frame(since).changed;
+            let failed = changed.iter().filter(|(_, row)| row.failed);
+            failed.map(|(_, row)| text(row)).collect()
+        };
+        let prompt = "\x1b]133;A\x07$ ";
+        let run = "\r\n\x1b]133;C\x07out\r\n";
+        term.advance(format!("{prompt}bad{run}").as_bytes());
+        let before = term.frame(0).version;
+        term.advance(b"\x1b]133;D;1\x07");
+        assert_eq!(failed(&term, before), ["$ bad"]);
+        // Nothing ran at the second prompt, and the last command has no exit code.
+        term.advance(format!("{prompt}\r\n\x1b]133;D;1\x07{prompt}good{run}").as_bytes());
+        term.advance(format!("\x1b]133;D;0\x07{prompt}odd{run}\x1b]133;D\x07").as_bytes());
+        assert_eq!(failed(&term, 0), ["$ bad"]);
     }
 
     #[test]

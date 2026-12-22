@@ -6,11 +6,15 @@ else
     set -e XDG_DATA_DIRS
 end
 
+function __null_term_postexec --on-event fish_postexec
+    printf '\e]133;D;%s\a' $status
+end
+
 function __null_term_prompt --on-event fish_prompt
     string match -qr '[[:cntrl:]]' -- "$PWD"
     or printf '\e]7;file://%s\a' (string replace -a % %25 -- "$PWD")
-    # The last command ended, and a prompt starts. Fish 4 says so too, which does no harm.
-    printf '\e]133;D\a\e]133;A\a'
+    # A prompt starts. Fish 4 sends these marks too, which does no harm.
+    printf '\e]133;A\a'
 end
 
 function __null_term_preexec --on-event fish_preexec

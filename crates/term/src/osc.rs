@@ -77,19 +77,26 @@ impl Scanner {
 #[derive(Clone, Copy)]
 pub(crate) enum Mark {
     Prompt,
-    /// Output of a command, or the end of it.
     Output,
+    /// The command ended.
+    End {
+        failed: bool,
+    },
 }
 
 pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
     // Parameters may follow.
-    match osc
-        .strip_prefix(b"133;")?
-        .split(|byte| *byte == b';')
-        .next()?
-    {
+    let mut parts = osc.strip_prefix(b"133;")?.split(|byte| *byte == b';');
+    match parts.next()? {
         b"A" => Some(Mark::Prompt),
-        b"C" | b"D" => Some(Mark::Output),
+        b"C" => Some(Mark::Output),
+        b"D" => {
+            let code = parts.next().and_then(|code| std::str::from_utf8(code).ok());
+            let code = code.and_then(|code| code.parse::<i64>().ok());
+            Some(Mark::End {
+                failed: code.is_some_and(|code| code != 0),
+            })
+        }
         _ => None,
     }
 }

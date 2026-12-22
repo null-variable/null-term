@@ -487,6 +487,21 @@ fn new_shells_start_where_another_one_is() {
 
             // Apple's bash is too old to tell when a command starts.
             if integrated && !(name == "bash" && cfg!(target_os = "macos")) {
+                enter(first, "sh -c 'exit 3'");
+                let start = Instant::now();
+                loop {
+                    let rows = frame(&client, first).changed;
+                    let failed = rows.iter().filter(|(_, row)| row.failed);
+                    let runs = failed.flat_map(|(_, row)| &row.runs);
+                    let failed: String = runs.map(|run| run.text.as_str()).collect();
+                    assert!(!failed.contains("ved"), "{failed:?} did not fail");
+                    if failed.contains("exit 3") {
+                        break;
+                    }
+                    assert!(start.elapsed() < PATIENCE, "no failed command");
+                    thread::sleep(Duration::from_millis(10));
+                }
+
                 enter(first, "seq 1 20");
                 wait_for_text(&client, first, "181920");
                 let to = ScrollTo::Prompt(SearchDir::Backward);

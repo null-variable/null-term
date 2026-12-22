@@ -1,7 +1,9 @@
 # Passed on the command line after the profile has run. Contains no double quotes, to survive that.
 $Global:__NullTermPrompt = $function:prompt
 function Global:prompt {
-    # First, as the user's prompt may show whether the last command failed.
+    $code = [int]!$?
+    # The user's prompt may show whether the last command failed, so make $? say so again.
+    if ($code) { Write-Error 'failed' -ErrorAction Ignore }
     $text = & $Global:__NullTermPrompt
     $location = $ExecutionContext.SessionState.Path.CurrentLocation
     if ($location.Provider.Name -eq 'FileSystem' -and $location.ProviderPath -notmatch '\p{Cc}') {
@@ -13,7 +15,7 @@ function Global:prompt {
     }
     if ($Global:__NullTermReadLine) {
         # The last command ended, and a prompt starts.
-        $Host.UI.Write([char]27 + ']133;D' + [char]7 + [char]27 + ']133;A' + [char]7)
+        $Host.UI.Write([char]27 + ']133;D;' + $code + [char]7 + [char]27 + ']133;A' + [char]7)
     }
     $text
 }

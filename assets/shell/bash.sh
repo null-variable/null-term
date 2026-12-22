@@ -15,7 +15,7 @@ _null_term_prompt() {
     local status=$?
     [[ $PWD == *[[:cntrl:]]* ]] || printf '\e]7;file://%s\a' "${PWD//\%/%25}"
     # The last command ended, and a prompt starts. Without PS0, where its output starts is unknown.
-    [[ $PS0 != '\e]133;C\a'* ]] || printf '\e]133;D\a\e]133;A\a'
+    [[ $PS0 != '\e]133;C\a'* ]] || printf '\e]133;D;%s\a\e]133;A\a' $status
     return $status
 }
 # Shown before a command runs, since bash 4.4.

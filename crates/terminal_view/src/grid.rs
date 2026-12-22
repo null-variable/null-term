@@ -138,7 +138,7 @@ impl Grid {
         let changed = selected.iter().any(|(line, old)| {
             line.checked_sub(top)
                 .and_then(|row| self.lines.get(row as usize))
-                .is_some_and(|new| new.row != *old)
+                .is_some_and(|new| new.row.runs != old.runs)
         });
         if renumbered || changed {
             self.selection = None;
@@ -294,6 +294,18 @@ impl Grid {
                 let bounds = cell.bounds(origin, (*col, row as u16), *cols, scale);
                 window.paint_quad(fill(bounds, *color));
             }
+        }
+        // In the padding next to the prompts of failed commands.
+        for (row, _) in self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.row.failed)
+        {
+            let row = cell.bounds(origin, (0, row as u16), 1, scale);
+            let start = point(row.left() - px(8.), row.top());
+            let bar = Bounds::new(start, size(px(3.), row.size.height));
+            window.paint_quad(fill(bar, rgb(colors.palette[1])));
         }
         for (index, range) in self.matches.iter().enumerate() {
             let color = if index == self.current_match {
@@ -590,6 +602,7 @@ mod tests {
                 run(2, 4, "한글", RunKind::Wide),
                 run(6, 1, "e\u{301}", RunKind::Cluster),
             ],
+            ..Row::default()
         };
         let at = |col| character_at(&row, col).map(|c| (c.text, c.col, c.cols));
         assert_eq!(at(1), Some(("b".into(), 1, 1)));
@@ -621,6 +634,7 @@ mod tests {
     fn line(text: &str) -> Row {
         Row {
             runs: vec![run(0, text.len() as u16, text, RunKind::Narrow)],
+            ..Row::default()
         }
     }
 
@@ -633,6 +647,7 @@ mod tests {
                 run(4, 4, "한글", RunKind::Wide),
                 run(8, 1, ")", RunKind::Narrow),
             ],
+            ..Row::default()
         };
         grid.apply(screen(5, 2, vec![line("x"), mixed]));
         let span = |x, unit| {
@@ -684,6 +699,7 @@ mod tests {
     fn frames_update_only_their_rows() {
         let row = |text: &str| Row {
             runs: vec![run(0, text.len() as u16, text, RunKind::Narrow)],
+            ..Row::default()
         };
         let frame = |rows, changed| Frame {
             version: 1,

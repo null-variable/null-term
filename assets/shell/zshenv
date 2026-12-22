@@ -8,9 +8,10 @@ else
 fi
 
 _null_term_precmd() {
+    local code=$?
     [[ $PWD == *[[:cntrl:]]* ]] || printf '\e]7;file://%s\a' "${PWD//\%/%25}"
     # The last command ended, and a prompt starts.
-    printf '\e]133;D\a\e]133;A\a'
+    printf '\e]133;D;%s\a\e]133;A\a' $code
 }
 _null_term_preexec() {
     printf '\e]133;C\a'

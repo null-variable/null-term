@@ -1,5 +1,5 @@
 {
-  "protocol": 14,
+  "protocol": 15,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1187,10 +1187,15 @@
             "items": {
               "$ref": "#/$defs/Run"
             }
+          },
+          "failed": {
+            "description": "Belongs to the prompt of a shell command that failed.",
+            "type": "boolean"
           }
         },
         "required": [
-          "runs"
+          "runs",
+          "failed"
         ]
       },
       "Run": {

@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 14;
-pub const MIN_PROTOCOL: u16 = 14;
+pub const PROTOCOL: u16 = 15;
+pub const MIN_PROTOCOL: u16 = 15;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -368,6 +368,8 @@ pub struct Frame {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Row {
     pub runs: Vec<Run>,
+    /// Belongs to the prompt of a shell command that failed.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
