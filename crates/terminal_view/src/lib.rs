@@ -2,6 +2,7 @@
 
 mod grid;
 mod input;
+mod selection;
 mod theme;
 
 use futures::{
@@ -9,29 +10,33 @@ use futures::{
     channel::{mpsc::UnboundedReceiver, oneshot},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, Styled, UTF16Selection, Window, actions, canvas, div,
-    px,
+    App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EntityInputHandler,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, Styled, UTF16Selection, Window, actions, canvas, div, px,
 };
 use grid::{Cell, Grid};
+use input::Mouse;
 use ipc::Client;
 use mux_protocol::{Event, GridSize, PaneId, Request, Response, ScrollTo};
+use selection::{Selection, Unit};
 use std::{ops::Range, sync::Arc};
 
-actions!(terminal, [Paste]);
+actions!(terminal, [Copy, Paste]);
 
 const KEY_CONTEXT: &str = "Terminal";
 const LINES_PER_WHEEL_NOTCH: f32 = 3.;
 
 pub fn init(cx: &mut App) {
-    let keys: &[&str] = if cfg!(target_os = "macos") {
-        &["cmd-v"]
+    let (copy, paste): (_, &[&str]) = if cfg!(target_os = "macos") {
+        ("cmd-c", &["cmd-v"])
     } else {
-        &["ctrl-shift-v", "shift-insert"]
+        ("ctrl-shift-c", &["ctrl-shift-v", "shift-insert"])
     };
+    cx.bind_keys([KeyBinding::new(copy, Copy, Some(KEY_CONTEXT))]);
     cx.bind_keys(
-        keys.iter()
+        paste
+            .iter()
             .map(|key| KeyBinding::new(key, Paste, Some(KEY_CONTEXT))),
     );
 }
@@ -47,9 +52,19 @@ pub struct TerminalView {
     layout: Option<(Bounds<Pixels>, Cell)>,
     /// Text an input method is still composing. Never sent to the program.
     preedit: Option<String>,
+    drag: Option<Drag>,
+    /// Cell last reported to a program that follows the mouse.
+    reported: Option<(u16, u16)>,
     fetch: Fetch,
     scroll_remainder: f32,
     disconnected: bool,
+}
+
+/// Who gets the mouse until the button is released.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Select,
+    Program(MouseButton),
 }
 
 /// At most one frame is fetched per frame drawn, however fast the program prints.
@@ -92,6 +107,8 @@ impl TerminalView {
             size: None,
             layout: None,
             preedit: None,
+            drag: None,
+            reported: None,
             fetch: Fetch::Idle,
             scroll_remainder: 0.,
             disconnected: false,
@@ -158,8 +175,11 @@ impl TerminalView {
         self.client.request(request, |_| {});
     }
 
-    fn send_input(&self, data: Vec<u8>) {
+    fn send_input(&mut self, data: Vec<u8>, cx: &mut Context<Self>) {
         let pane = self.pane;
+        if self.grid.selection.take().is_some() {
+            cx.notify();
+        }
         if self.grid.scroll.offset > 0 {
             let to = ScrollTo::Bottom;
             self.send(Request::Scroll { pane, to });
@@ -183,9 +203,17 @@ impl TerminalView {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
+        let ctrl_c = keystroke.key == "c" && mods == Modifiers::control();
+        if ctrl_c && !cfg!(target_os = "macos") && self.grid.selected().is_some() {
+            self.copy_selection(&Copy, window, cx);
+            self.grid.selection = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let data = input::key(keystroke, self.grid.modes).or_else(|| {
             // macOS would open its accent menu instead of repeating the key.
             let repeats = event.is_held && !mods.control && !mods.platform;
@@ -193,9 +221,170 @@ impl TerminalView {
             Some(text.clone().into_bytes())
         });
         if let Some(data) = data {
-            self.send_input(data);
+            self.send_input(data, cx);
             cx.stop_propagation();
         }
+    }
+
+    /// Distance from the top left corner of the grid, in cells.
+    fn cells_at(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let (bounds, cell) = self.layout?;
+        let position = position - bounds.origin;
+        Some((position.x / cell.width, position.y / cell.height))
+    }
+
+    /// Sends a mouse event if the program asked for it.
+    fn report_mouse(
+        &mut self,
+        event: Mouse,
+        button: Option<MouseButton>,
+        position: Point<Pixels>,
+        mods: Modifiers,
+    ) {
+        let (Some((x, y)), Some(size)) = (self.cells_at(position), self.size) else {
+            return;
+        };
+        let cell = (
+            (x.max(0.) as u16).min(size.cols - 1),
+            (y.max(0.) as u16).min(size.rows - 1),
+        );
+        if event == Mouse::Move && self.reported == Some(cell) {
+            return;
+        }
+        self.reported = Some(cell);
+        if let Some(data) = input::mouse(event, button, cell, mods, self.grid.modes) {
+            let pane = self.pane;
+            self.send(Request::Input { pane, data });
+        }
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        let mods = event.modifiers;
+        if input::reports_mouse(self.grid.modes) && !mods.shift {
+            self.drag = Some(Drag::Program(event.button));
+            self.report_mouse(Mouse::Press, Some(event.button), event.position, mods);
+            return;
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if event.button == MouseButton::Middle
+            && let Some(text) = cx.read_from_primary().and_then(|item| item.text())
+        {
+            self.send_input(input::paste(&text, self.grid.modes), cx);
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(at) = self.cells_at(event.position) else {
+            return;
+        };
+        let unit = match event.click_count {
+            0 | 1 if mods.alt => Unit::Block,
+            0 | 1 => Unit::Cell,
+            2 => Unit::Word,
+            _ => Unit::Line,
+        };
+        let span = self.grid.span_at(at, unit);
+        self.grid.selection = Some(Selection {
+            unit,
+            anchor: span,
+            head: span,
+        });
+        self.drag = Some(Drag::Select);
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((bounds, _)) = self.layout else {
+            return;
+        };
+        match self.drag {
+            Some(Drag::Program(button)) => {
+                self.report_mouse(Mouse::Move, Some(button), event.position, event.modifiers);
+            }
+            None => {
+                if bounds.contains(&event.position) && !event.modifiers.shift {
+                    self.report_mouse(Mouse::Move, None, event.position, event.modifiers);
+                }
+            }
+            Some(Drag::Select) => {
+                let (Some(at), Some(mut selection)) =
+                    (self.cells_at(event.position), self.grid.selection)
+                else {
+                    return;
+                };
+                let head = self.grid.span_at(at, selection.unit);
+                if selection.head != head {
+                    selection.head = head;
+                    self.grid.selection = Some(selection);
+                    cx.notify();
+                }
+                // shortcut: scrolls only while the pointer moves. A timer would keep going while
+                // it rests outside the window.
+                let lines = if event.position.y < bounds.top() {
+                    1
+                } else if event.position.y > bounds.bottom() {
+                    -1
+                } else {
+                    return;
+                };
+                self.send(Request::Scroll {
+                    pane: self.pane,
+                    to: ScrollTo::Delta(lines),
+                });
+            }
+        }
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        match self.drag {
+            Some(Drag::Program(button)) if button == event.button => {
+                self.drag = None;
+                let button = Some(button);
+                self.report_mouse(Mouse::Release, button, event.position, event.modifiers);
+            }
+            Some(Drag::Select) if event.button == MouseButton::Left => {
+                self.drag = None;
+                if self.grid.selected().is_none() {
+                    self.grid.selection = None;
+                }
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                self.take_selected(cx, |text, cx| {
+                    cx.write_to_primary(ClipboardItem::new_string(text));
+                });
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks the mux for the selected text, which may reach into the scrollback.
+    fn take_selected(&self, cx: &mut Context<Self>, take: impl FnOnce(String, &mut App) + 'static) {
+        let Some(range) = self.grid.selected() else {
+            return;
+        };
+        let (reply, response) = oneshot::channel();
+        let request = Request::GetText {
+            pane: self.pane,
+            range,
+        };
+        self.client.request(request, move |result| {
+            let _ = reply.send(result);
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Response::Text(text))) = response.await {
+                cx.update(|cx| take(text, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.take_selected(cx, |text, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        });
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -230,7 +419,7 @@ impl TerminalView {
 
     fn paste_clipboard(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.send_input(input::paste(&text, self.grid.modes));
+            self.send_input(input::paste(&text, self.grid.modes), cx);
         }
     }
 }
@@ -256,6 +445,19 @@ impl Render for TerminalView {
                 let handler = ElementInputHandler::new(bounds, painted.clone());
                 window.handle_input(&focus, handler, cx);
                 let focused = focus.is_focused(window) && window.is_window_active();
+                // Unlike listeners on the element, these also hear drags that leave the window.
+                let view = painted.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        view.update(cx, |view, cx| view.on_mouse_move(event, cx));
+                    }
+                });
+                let view = painted.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        view.update(cx, |view, cx| view.on_mouse_up(event, cx));
+                    }
+                });
                 painted.update(cx, |view, cx| {
                     let preedit = view.preedit.as_deref();
                     view.grid
@@ -272,7 +474,9 @@ impl Render for TerminalView {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::paste_clipboard))
+            .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(screen.size_full())
             .children(self.disconnected.then(|| {
@@ -337,7 +541,7 @@ impl EntityInputHandler for TerminalView {
             cx.notify();
         }
         if !text.is_empty() {
-            self.send_input(text.replace('\n', "\r").into_bytes());
+            self.send_input(text.replace('\n', "\r").into_bytes(), cx);
         }
     }
 

@@ -1,12 +1,16 @@
 //! The client's copy of the screen and how it is drawn.
 
-use crate::theme;
+use crate::{
+    selection::{self, Selection, Span, Unit},
+    theme,
+};
 use gpui::{
     App, BorderStyle, Bounds, Font, FontFeatures, Hsla, Pixels, Point, ShapedLine, SharedString,
     TextAlign, TextRun, Window, fill, font, outline, point, px, size,
 };
 use mux_protocol::{
-    Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style,
+    Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style, TextPoint,
+    TextRange,
 };
 use std::rc::Rc;
 use unicode_width::UnicodeWidthChar;
@@ -20,6 +24,8 @@ const FONT_FAMILY: &str = if cfg!(target_os = "macos") {
 };
 const FONT_SIZE: Pixels = px(13.);
 const LINE_HEIGHT: Pixels = px(16.);
+/// Characters that end a word, besides blanks.
+const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
 
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -63,6 +69,7 @@ pub struct Grid {
     pub cursor: Option<Cursor>,
     pub modes: Modes,
     pub scroll: ScrollInfo,
+    pub selection: Option<Selection>,
     cols: u16,
     lines: Vec<Line>,
 }
@@ -82,7 +89,21 @@ struct LineLayout {
 }
 
 impl Grid {
+    /// Drops the selection when the text under it changes.
     pub fn apply(&mut self, frame: Frame) {
+        let selected: Vec<_> = self.selected().map_or(Vec::new(), |range| {
+            let top = self.top_line();
+            (top..)
+                .zip(&self.lines)
+                .filter(|(line, _)| selection::columns(&range, *line, self.cols).is_some())
+                .map(|(line, old)| (line, old.row.clone()))
+                .collect()
+        });
+        // Line numbers mean something else on another screen, at another width, or once the
+        // scrollback was cleared.
+        let renumbered = frame.cols != self.cols
+            || frame.modes.alt_screen != self.modes.alt_screen
+            || frame.scroll.history < self.scroll.history;
         self.version = frame.version;
         self.cursor = frame.cursor;
         self.modes = frame.modes;
@@ -96,6 +117,63 @@ impl Grid {
                 *line = Line { row, layout: None };
             }
         }
+        let top = self.top_line();
+        let changed = selected.iter().any(|(line, old)| {
+            line.checked_sub(top)
+                .and_then(|row| self.lines.get(row as usize))
+                .is_some_and(|new| new.row != *old)
+        });
+        if renumbered || changed {
+            self.selection = None;
+        }
+    }
+
+    pub fn selected(&self) -> Option<TextRange> {
+        self.selection?.range(self.cols)
+    }
+
+    /// Number of the first visible line, counted from the oldest one in the scrollback.
+    fn top_line(&self) -> u32 {
+        self.scroll.history.saturating_sub(self.scroll.offset)
+    }
+
+    /// What a click at `(x, y)`, measured in cells from the top left corner, covers.
+    pub fn span_at(&self, (x, y): (f32, f32), unit: Unit) -> Span {
+        let row = (y.max(0.) as usize).min(self.lines.len().saturating_sub(1));
+        let line = self.top_line() + row as u32;
+        let x = x.clamp(0., self.cols as f32);
+        let col = (x as u16).min(self.cols.saturating_sub(1));
+        let character = |col| character_at(&self.lines.get(row)?.row, col);
+        let (first, last) = match unit {
+            Unit::Line => (0, self.cols),
+            Unit::Cell | Unit::Block => {
+                let (start, cols) = character(col).map_or((col, 1), |c| (c.col, c.cols));
+                let past_middle = x - start as f32 >= cols as f32 / 2.;
+                let edge = if past_middle { start + cols } else { start };
+                (edge, edge)
+            }
+            // shortcut: stops at the edge of the screen, even where the terminal wrapped the line.
+            Unit::Word => {
+                let word = |col| {
+                    character(col)
+                        .filter(|c| !c.text.starts_with(char::is_whitespace))
+                        .filter(|c| !c.text.starts_with(|c| WORD_SEPARATORS.contains(c)))
+                };
+                let (mut first, mut last) =
+                    character(col).map_or((col, col + 1), |c| (c.col, c.col + c.cols));
+                if word(col).is_some() {
+                    while let Some(c) = first.checked_sub(1).and_then(word) {
+                        first = c.col;
+                    }
+                    while let Some(c) = word(last) {
+                        last = c.col + c.cols;
+                    }
+                }
+                (first, last)
+            }
+        };
+        let at = |col| TextPoint { line, col };
+        (at(first), at(last))
     }
 
     pub fn paint(
@@ -121,6 +199,15 @@ impl Grid {
             for (col, cols, color) in &layout.backgrounds {
                 let bounds = cell.bounds(origin, (*col, row as u16), *cols, scale);
                 window.paint_quad(fill(bounds, *color));
+            }
+        }
+        if let Some(range) = self.selected() {
+            for row in 0..self.lines.len() as u16 {
+                let line = self.top_line() + row as u32;
+                if let Some((first, last)) = selection::columns(&range, line, self.cols) {
+                    let bounds = cell.bounds(origin, (first, row), last - first + 1, scale);
+                    window.paint_quad(fill(bounds, theme::selection()));
+                }
             }
         }
         for (row, layout) in layouts.iter().enumerate() {
@@ -405,6 +492,80 @@ mod tests {
         let columns = split_columns("ㅎ하ne\u{301}");
         let widths: Vec<_> = columns.iter().map(|(_, cols)| *cols).collect();
         assert_eq!(widths, [2, 2, 1, 1]);
+    }
+
+    fn screen(history: u32, offset: u32, rows: Vec<Row>) -> Frame {
+        Frame {
+            version: 1,
+            cols: 12,
+            rows: rows.len() as u16,
+            changed: (0..).zip(rows).collect(),
+            cursor: None,
+            modes: Modes::default(),
+            scroll: ScrollInfo { offset, history },
+        }
+    }
+
+    fn line(text: &str) -> Row {
+        Row {
+            runs: vec![run(0, text.len() as u16, text, RunKind::Narrow)],
+        }
+    }
+
+    #[test]
+    fn clicks_cover_characters_words_and_lines() {
+        let mut grid = Grid::default();
+        let mixed = Row {
+            runs: vec![
+                run(0, 4, "a (b", RunKind::Narrow),
+                run(4, 4, "한글", RunKind::Wide),
+                run(8, 1, ")", RunKind::Narrow),
+            ],
+        };
+        grid.apply(screen(5, 2, vec![line("x"), mixed]));
+        let span = |x, unit| {
+            let (start, end) = grid.span_at((x, 1.5), unit);
+            assert_eq!((start.line, end.line), (4, 4));
+            (start.col, end.col)
+        };
+        assert_eq!(span(0.4, Unit::Cell), (0, 0));
+        assert_eq!(span(0.6, Unit::Cell), (1, 1));
+        // The edge of a double-width character is never in its middle.
+        assert_eq!(span(4.9, Unit::Cell), (4, 4));
+        assert_eq!(span(5.1, Unit::Cell), (6, 6));
+        assert_eq!(span(99., Unit::Cell), (12, 12));
+        assert_eq!(span(7.5, Unit::Word), (3, 8));
+        assert_eq!(span(2.5, Unit::Word), (2, 3));
+        assert_eq!(span(10.5, Unit::Word), (10, 11));
+        assert_eq!(span(3., Unit::Line), (0, 12));
+    }
+
+    #[test]
+    fn selection_lasts_until_its_text_changes() {
+        let mut grid = Grid::default();
+        grid.apply(screen(0, 0, vec![line("a"), line("b")]));
+        let select = |grid: &mut Grid| {
+            let span = grid.span_at((0., 1.), Unit::Line);
+            grid.selection = Some(Selection {
+                unit: Unit::Line,
+                anchor: span,
+                head: span,
+            });
+        };
+        select(&mut grid);
+        // The selected line moves up as output is added below it.
+        grid.apply(screen(1, 0, vec![line("b"), line("c")]));
+        assert!(grid.selection.is_some());
+        grid.apply(screen(1, 0, vec![line("b"), line("d")]));
+        assert!(grid.selection.is_some());
+        grid.apply(screen(1, 0, vec![line("x"), line("d")]));
+        assert!(grid.selection.is_none());
+
+        select(&mut grid);
+        let mut other = screen(1, 0, vec![line("x"), line("d")]);
+        other.modes.alt_screen = true;
+        grid.apply(other);
+        assert!(grid.selection.is_none());
     }
 
     #[test]

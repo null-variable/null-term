@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
 use ipc::{Client, Listener};
-use mux_protocol::{ClientRole, Event, Frame, GridSize, PaneId, Request, Response, ScrollTo};
+use mux_protocol::{
+    ClientRole, Event, Frame, GridSize, PaneId, Request, Response, ScrollTo, TextPoint, TextRange,
+};
 use std::{
     io,
     path::PathBuf,
@@ -130,6 +132,23 @@ fn dirty_is_announced_once_until_the_next_frame() {
     scroll();
     scroll();
     assert_eq!(dirty(), 1);
+}
+
+#[test]
+fn text_can_be_read_back_from_the_scrollback() {
+    let (socket, _mux) = start("text", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let script = "printf '한글 one\\n2\\n3\\n4\\n5\\n6\\nend'; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, pane, "end");
+    assert_eq!(frame(&client, pane).scroll.history, 2);
+    let range = TextRange {
+        start: TextPoint { line: 0, col: 0 },
+        end: TextPoint { line: 2, col: 0 },
+        block: false,
+    };
+    let response = client.call(Request::GetText { pane, range }).unwrap();
+    assert_eq!(response, Response::Text("한글 one\n2\n3".into()));
 }
 
 #[test]

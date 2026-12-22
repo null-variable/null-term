@@ -5,13 +5,13 @@ use alacritty_terminal::{
     Term,
     event::{Event as VtEvent, EventListener, WindowSize},
     grid::{Dimensions, Scroll},
-    index::{Column, Line},
+    index::{Column, Line, Point},
     term::{Config, TermDamage, TermMode, cell::Flags, color::Colors},
     vte::ansi::{Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor},
 };
 use mux_protocol::{
     Color, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run, RunKind,
-    ScrollInfo, ScrollTo, Style,
+    ScrollInfo, ScrollTo, Style, TextPoint, TextRange,
 };
 use std::{
     sync::{Arc, Mutex},
@@ -114,6 +114,39 @@ impl Terminal {
             ScrollTo::Delta(lines) => Scroll::Delta(lines),
         });
         self.stamp_damage();
+    }
+
+    /// Lines the terminal wrapped itself are joined again.
+    pub fn text(&self, range: TextRange) -> String {
+        let history = self.term.grid().history_size();
+        let last_line = history + self.size.rows as usize - 1;
+        if range.start.line as usize > last_line {
+            return String::new();
+        }
+        let point = |at: TextPoint| {
+            let line = (at.line as usize).min(last_line) as i32 - history as i32;
+            Point::new(Line(line), Column(at.col.min(self.size.cols - 1) as usize))
+        };
+        let (start, end) = (point(range.start), point(range.end));
+        let text = |start: Point, mut end: Point| {
+            // For the blank left when a double-width character wraps, `bounds_to_string` would add
+            // a character from the line above.
+            let last = &self.term.grid()[end];
+            if last.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                end.column -= 1;
+            }
+            self.term.bounds_to_string(start, end)
+        };
+        if !range.block {
+            return text(start, end);
+        }
+        let lines: Vec<_> = (start.line.0..=end.line.0)
+            .map(|line| {
+                let at = |column| Point::new(Line(line), column);
+                text(at(start.column), at(end.column)).trim_end().to_owned()
+            })
+            .collect();
+        lines.join("\n")
     }
 
     /// `since` 0 returns every row.
@@ -401,6 +434,36 @@ mod tests {
         });
         assert_eq!(term.frame(frame.version).changed.len(), 3);
         assert_eq!(term.size().cols, 2);
+    }
+
+    #[test]
+    fn text_spans_scrollback_and_joins_wrapped_lines() {
+        let mut term = terminal(4, 2);
+        term.advance("abcdef\r\n한글x".as_bytes());
+        let text = |start: (u32, u16), end: (u32, u16), block| {
+            let point = |(line, col)| TextPoint { line, col };
+            term.text(TextRange {
+                start: point(start),
+                end: point(end),
+                block,
+            })
+        };
+        assert_eq!(text((0, 0), (3, 3), false), "abcdef\n한글x");
+        assert_eq!(text((0, 2), (1, 0), false), "cde");
+        assert_eq!(text((0, 1), (1, 2), true), "bc\nf");
+        // Either half of a double-width character selects all of it.
+        assert_eq!(text((2, 1), (2, 1), false), "한");
+        assert_eq!(text((3, 0), (u32::MAX, u16::MAX), false), "x");
+        assert_eq!(text((9, 0), (9, 0), false), "");
+
+        let mut term = terminal(4, 3);
+        term.advance("zzzzabc한".as_bytes());
+        let range = TextRange {
+            start: TextPoint { line: 1, col: 0 },
+            end: TextPoint { line: 1, col: 3 },
+            block: false,
+        };
+        assert_eq!(term.text(range), "abc");
     }
 
     #[test]

@@ -8,8 +8,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 1;
-pub const MIN_PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
+pub const MIN_PROTOCOL: u16 = 2;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -64,6 +64,10 @@ pub enum Request {
         pane: PaneId,
         to: ScrollTo,
     },
+    GetText {
+        pane: PaneId,
+        range: TextRange,
+    },
     /// Asks the mux to close this connection. There is no response.
     Detach,
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
@@ -84,6 +88,7 @@ pub enum Response {
     },
     Pane(PaneId),
     Frame(Frame),
+    Text(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,6 +164,23 @@ pub enum ScrollTo {
     Bottom,
     /// Positive values move towards older output.
     Delta(i32),
+}
+
+/// A cell, with lines counted from the oldest one in the scrollback. Output leaves it in place
+/// until the scrollback is full and drops its oldest lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TextPoint {
+    pub line: u32,
+    pub col: u16,
+}
+
+/// Both ends are included, and `start` comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRange {
+    pub start: TextPoint,
+    pub end: TextPoint,
+    /// Takes the same columns from every line instead of whole lines in between.
+    pub block: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 //! Turns keys, pastes and wheel steps into the bytes xterm would send.
 
-use gpui::{Keystroke, Modifiers};
+use gpui::{Keystroke, Modifiers, MouseButton};
 use mux_protocol::Modes;
 
 /// `None` leaves the key to the input method, which reports typed text separately.
@@ -112,20 +112,64 @@ pub fn paste(text: &str, modes: Modes) -> Vec<u8> {
     }
 }
 
+pub fn reports_mouse(modes: Modes) -> bool {
+    modes.mouse_click || modes.mouse_drag || modes.mouse_motion
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mouse {
+    Press,
+    Release,
+    Move,
+}
+
+/// `None` when the program did not ask for this event. `cell` is the zero-based column and row.
+pub fn mouse(
+    event: Mouse,
+    button: Option<MouseButton>,
+    cell: (u16, u16),
+    mods: Modifiers,
+    modes: Modes,
+) -> Option<Vec<u8>> {
+    let wanted = match (event, button) {
+        (Mouse::Move, None) => modes.mouse_motion,
+        (Mouse::Move, Some(_)) => modes.mouse_drag || modes.mouse_motion,
+        _ => reports_mouse(modes),
+    };
+    if !wanted {
+        return None;
+    }
+    let button = match button {
+        Some(MouseButton::Left) => 0,
+        Some(MouseButton::Middle) => 1,
+        Some(MouseButton::Right) => 2,
+        Some(MouseButton::Navigate(_)) => return None,
+        None => 3,
+    };
+    let motion = if event == Mouse::Move { 32 } else { 0 };
+    let held = 4 * mods.shift as u8 + 8 * mods.alt as u8 + 16 * mods.control as u8;
+    let released = event == Mouse::Release;
+    Some(mouse_report(button + motion + held, released, cell, modes))
+}
+
+fn mouse_report(code: u8, released: bool, (col, row): (u16, u16), modes: Modes) -> Vec<u8> {
+    if modes.mouse_sgr {
+        let end = if released { 'm' } else { 'M' };
+        return format!("\x1b[<{code};{};{}{end}", col + 1, row + 1).into_bytes();
+    }
+    // The old encoding does not tell which button was released, has one byte per coordinate and
+    // cannot go past 222.
+    let code = if released { code | 3 } else { code };
+    let position = |n: u16| 33 + n.min(222) as u8;
+    vec![0x1b, b'[', b'M', 32 + code, position(col), position(row)]
+}
+
 /// Wheel steps for programs that read them. `None` means the scrollback should move instead.
 /// Positive `lines` move towards older output, and `cell` is the zero-based column and row.
 pub fn wheel(lines: i32, cell: (u16, u16), modes: Modes) -> Option<Vec<u8>> {
     let up = lines > 0;
-    let step = if modes.mouse_click || modes.mouse_drag || modes.mouse_motion {
-        let button = if up { 64 } else { 65 };
-        let (col, row) = cell;
-        if modes.mouse_sgr {
-            format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes()
-        } else {
-            // The old encoding has one byte per coordinate and cannot go past 222.
-            let position = |n: u16| 33 + n.min(222) as u8;
-            vec![0x1b, b'[', b'M', 32 + button, position(col), position(row)]
-        }
+    let step = if reports_mouse(modes) {
+        mouse_report(if up { 64 } else { 65 }, false, cell, modes)
     } else if modes.alt_screen && modes.alternate_scroll {
         let letter = if up { 'A' } else { 'B' };
         cursor_key(letter, Modifiers::default(), modes.app_cursor)
@@ -191,6 +235,50 @@ mod tests {
             b"\x1b[200~a[201~\nb\x1b[201~"
         );
         assert_eq!(paste("a\r\nb\nc", Modes::default()), b"a\rb\rc");
+    }
+
+    #[test]
+    fn mouse_events_follow_the_requested_mode() {
+        let click = Modes {
+            mouse_click: true,
+            mouse_sgr: true,
+            ..Modes::default()
+        };
+        let drag = Modes {
+            mouse_drag: true,
+            ..click
+        };
+        let motion = Modes {
+            mouse_motion: true,
+            ..click
+        };
+        let old = Modes {
+            mouse_sgr: false,
+            ..click
+        };
+        let left = Some(MouseButton::Left);
+        let right = Some(MouseButton::Right);
+        let none = Modifiers::default();
+        for (event, button, mods, modes, expected) in [
+            (Mouse::Press, left, none, Modes::default(), None),
+            (Mouse::Press, left, none, click, Some("\x1b[<0;5;10M")),
+            (Mouse::Release, left, none, click, Some("\x1b[<0;5;10m")),
+            (Mouse::Move, left, none, click, None),
+            (
+                Mouse::Press,
+                right,
+                Modifiers::control(),
+                click,
+                Some("\x1b[<18;5;10M"),
+            ),
+            (Mouse::Move, left, none, drag, Some("\x1b[<32;5;10M")),
+            (Mouse::Move, None, none, drag, None),
+            (Mouse::Move, None, none, motion, Some("\x1b[<35;5;10M")),
+            (Mouse::Release, left, none, old, Some("\x1b[M#%*")),
+        ] {
+            let sent = mouse(event, button, (4, 9), mods, modes);
+            assert_eq!(sent.as_deref(), expected.map(str::as_bytes), "{expected:?}");
+        }
     }
 
     #[test]

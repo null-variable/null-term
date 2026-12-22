@@ -245,6 +245,17 @@ impl Mux {
                 self.broadcast(Event::PaneDirty { pane });
                 Ok(Response::Ok)
             }
+            Request::GetText { pane, range } => {
+                let text = self.pane(pane)?.term.lock().text(range);
+                // Leaves room for the rest of the message.
+                if text.len() > mux_protocol::MAX_FRAME_BYTES - 64 {
+                    return Err(MuxError::InvalidArgument {
+                        field: "range".into(),
+                        reason: "the text is too large to send".into(),
+                    });
+                }
+                Ok(Response::Text(text))
+            }
             Request::Shutdown => {
                 let mut state = self.state.lock().unwrap();
                 let other_gui = state
