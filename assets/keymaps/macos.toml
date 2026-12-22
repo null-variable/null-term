@@ -108,3 +108,7 @@ action = "terminal::decrease_font_size"
 [[keybindings]]
 key = "cmd-0"
 action = "terminal::reset_font_size"
+
+[[keybindings]]
+key = "cmd-shift-p"
+action = "palette::toggle"

@@ -4,8 +4,10 @@ mod find;
 mod grid;
 mod input;
 mod selection;
+mod text_input;
 mod theme;
 
+pub use text_input::{TextChanged, TextInput};
 pub use theme::{appearance, set_appearance};
 
 use config::{Appearance, Config, FONT_SIZES};
@@ -226,7 +228,7 @@ impl TerminalView {
             return;
         };
         search.stale = false;
-        if search.bar.read(cx).query.is_empty() {
+        if search.bar.read(cx).query(cx).is_empty() {
             search.running = None;
             self.show_matches(Ok(Vec::new()), false, cx);
             return;
@@ -244,7 +246,7 @@ impl TerminalView {
                 let bar = search.bar.read(cx);
                 let request = Request::Search {
                     pane: view.pane,
-                    pattern: bar.query.clone(),
+                    pattern: bar.query(cx).to_owned(),
                     regex: bar.regex,
                     case: bar.case,
                     from: None,
@@ -302,7 +304,7 @@ impl TerminalView {
         let current = self.grid.current_match + 1;
         search.bar.update(cx, |bar, cx| {
             bar.status = match count {
-                _ if bar.query.is_empty() => "".into(),
+                _ if bar.query(cx).is_empty() => "".into(),
                 _ if failed => "Invalid pattern".into(),
                 0 => "No matches".into(),
                 MAX_MATCHES => format!("{current}/{count}+").into(),

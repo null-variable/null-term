@@ -26,6 +26,43 @@ const NAMED_KEYS: [&str; 15] = [
     "down",
 ];
 
+/// The actions in the command palette, by name, with their titles.
+const COMMANDS: [(&str, &str); 27] = [
+    ("window::new", "Window: New"),
+    ("tab::new", "Tab: New"),
+    ("tab::next", "Tab: Next"),
+    ("tab::previous", "Tab: Previous"),
+    ("tab::activate_1", "Tab: Go to Tab 1"),
+    ("tab::activate_2", "Tab: Go to Tab 2"),
+    ("tab::activate_3", "Tab: Go to Tab 3"),
+    ("tab::activate_4", "Tab: Go to Tab 4"),
+    ("tab::activate_5", "Tab: Go to Tab 5"),
+    ("tab::activate_6", "Tab: Go to Tab 6"),
+    ("tab::activate_7", "Tab: Go to Tab 7"),
+    ("tab::activate_8", "Tab: Go to Tab 8"),
+    ("tab::activate_9", "Tab: Go to Tab 9"),
+    ("pane::split_right", "Pane: Split Right"),
+    ("pane::split_down", "Pane: Split Down"),
+    ("pane::close", "Pane: Close"),
+    ("pane::focus_left", "Pane: Focus Left"),
+    ("pane::focus_right", "Pane: Focus Right"),
+    ("pane::focus_up", "Pane: Focus Up"),
+    ("pane::focus_down", "Pane: Focus Down"),
+    ("terminal::copy", "Terminal: Copy"),
+    ("terminal::paste", "Terminal: Paste"),
+    ("terminal::find", "Terminal: Find"),
+    (
+        "terminal::increase_font_size",
+        "Terminal: Increase Font Size",
+    ),
+    (
+        "terminal::decrease_font_size",
+        "Terminal: Decrease Font Size",
+    ),
+    ("terminal::reset_font_size", "Terminal: Reset Font Size"),
+    ("app::quit", "App: Quit"),
+];
+
 /// Binds the default keys.
 pub fn init(cx: &mut App) {
     let keys = load(&Config::default().keybindings, cx).expect("the default keymap is valid");
@@ -84,11 +121,19 @@ fn check(keystroke: &Keystroke) -> Result<(), &'static str> {
     }
 }
 
+/// The titles and actions for the command palette.
+pub fn commands() -> impl Iterator<Item = (&'static str, Box<dyn Action>)> {
+    COMMANDS
+        .iter()
+        .filter_map(|(name, title)| Some((*title, action(name)?)))
+}
+
 fn action(name: &str) -> Option<Box<dyn Action>> {
     Some(match name {
         // Leaves the key to the program.
         "none" => Box::new(NoAction {}),
         "app::quit" => Box::new(Quit),
+        "palette::toggle" => Box::new(TogglePalette),
         "window::new" => Box::new(NewWindow),
         "tab::new" => Box::new(NewTab),
         "tab::next" => Box::new(NextTab),
@@ -120,6 +165,18 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn the_palette_has_every_default_action() {
+        assert_eq!(commands().count(), COMMANDS.len(), "a name has no action");
+        for binding in Config::default().keybindings {
+            let Command::Action(name) = binding.command else {
+                continue;
+            };
+            let listed = COMMANDS.iter().any(|(command, _)| *command == name);
+            assert!(listed || name == "palette::toggle", "{name} has no title");
+        }
+    }
 
     #[gpui::test]
     fn mistakes_are_explained(cx: &mut TestAppContext) {

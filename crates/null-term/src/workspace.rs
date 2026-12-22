@@ -1,14 +1,15 @@
 //! The window's content: a tab bar and the active tab's panes.
 
 use crate::{
+    palette::{Palette, PaletteEvent},
     settings,
     tabs::{OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::Titles,
 };
 use futures::channel::oneshot;
 use gpui::{
-    Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Focusable,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
+    Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, div, prelude::FluentBuilder,
     px, relative, rgb,
 };
@@ -33,7 +34,8 @@ actions!(
         FocusLeft,
         FocusRight,
         FocusUp,
-        FocusDown
+        FocusDown,
+        TogglePalette
     ]
 );
 
@@ -77,6 +79,14 @@ pub struct Workspace {
     /// A pane this window opened, whose layout has not arrived yet.
     opening: Option<PaneId>,
     disconnected: bool,
+    palette: Option<OpenPalette>,
+}
+
+struct OpenPalette {
+    view: Entity<Palette>,
+    /// What had the keyboard before.
+    previous: Option<FocusHandle>,
+    _events: Subscription,
 }
 
 struct PaneView {
@@ -108,6 +118,7 @@ impl Workspace {
             panes: HashMap::new(),
             opening: None,
             disconnected: false,
+            palette: None,
         };
         this.set_tabs(tabs, titles, window, cx);
         this
@@ -213,8 +224,8 @@ impl Workspace {
             }
             if let Some(pane) = self.panes.get(&tab.focused) {
                 let focus = pane.view.focus_handle(cx);
-                // The pane's find bar may have the keyboard.
-                if !focus.contains_focused(window, cx) {
+                // The palette or the pane's find bar may have the keyboard.
+                if self.palette.is_none() && !focus.contains_focused(window, cx) {
                     window.focus(&focus, cx);
                 }
             }
@@ -386,6 +397,37 @@ impl Workspace {
         self.show_active(window, cx);
     }
 
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let previous = window.focused(cx);
+        let view = cx.new(Palette::new);
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.close_palette(window, cx);
+            if let PaletteEvent::Run(action) = event {
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        self.palette = Some(OpenPalette {
+            view,
+            previous,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.palette.take().and_then(|palette| palette.previous);
+        if let Some(previous) = previous {
+            window.focus(&previous, cx);
+        }
+        // The pane that had the keyboard may be gone or hidden by now.
+        self.show_active(window, cx);
+    }
+
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = &terminal_view::appearance(cx).colors;
         let active = self.tabs.active().map(|tab| tab.id);
@@ -546,6 +588,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusDown, window, cx| {
                 this.focus_side(Side::Down, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
+                this.toggle_palette(window, cx);
+            }))
             .children(tab_bar)
             .child(panes)
             .children(notices.into_iter().flatten().map(|notice| {
@@ -558,6 +603,7 @@ impl Render for Workspace {
                     .text_size(px(12.))
                     .child(notice)
             }))
+            .children(self.palette.as_ref().map(|palette| palette.view.clone()))
     }
 }
 
@@ -566,11 +612,13 @@ mod tests {
     use super::*;
     use crate::{
         gui::{attach, connect},
-        keymap, windows,
+        keymap,
+        palette::shortcut,
+        windows,
     };
     use config::{Command, Config};
     use gpui::{AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
-    use mux_protocol::{TextPoint, TextRange};
+    use mux_protocol::{SplitTree, TextPoint, TextRange};
     use std::{
         thread,
         time::{Duration, Instant},
@@ -784,6 +832,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_palette_runs_commands(cx: &mut TestAppContext) {
+        let (client, mux) = start("palette", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let toggle = key("cmd-shift-p", "ctrl-shift-p");
+        let is_open =
+            |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.palette.is_some());
+
+        // The second match is "Split Down".
+        cx.simulate_keystrokes(toggle);
+        cx.simulate_input("split");
+        cx.simulate_keystrokes("down enter");
+        wait_for(&workspace, cx, &[2], (0, 1));
+        assert!(!is_open(cx));
+        workspace.read_with(cx, |this, _| {
+            let layout = &this.tabs.active().unwrap().layout;
+            let SplitTree::Split { dir, .. } = layout else {
+                panic!("{layout:?}");
+            };
+            assert_eq!(*dir, SplitDir::Down);
+        });
+
+        // The palette keeps the keyboard when the layout changes, and then gives it back.
+        cx.simulate_keystrokes(toggle);
+        workspace.update_in(cx, |this, window, cx| this.show_active(window, cx));
+        cx.simulate_input("focus up");
+        cx.simulate_keystrokes("enter");
+        wait_for(&workspace, cx, &[2], (0, 0));
+        for close in ["escape", toggle] {
+            cx.simulate_keystrokes(toggle);
+            assert!(is_open(cx));
+            cx.simulate_keystrokes(close);
+            assert!(!is_open(cx));
+            wait_for(&workspace, cx, &[2], (0, 0));
+        }
+
+        // A click outside closes it without reaching the pane below.
+        cx.simulate_keystrokes(toggle);
+        let size = cx.update(|window, _| window.viewport_size());
+        cx.simulate_click(point(px(5.), size.height - px(20.)), Modifiers::none());
+        assert!(!is_open(cx));
+        wait_for(&workspace, cx, &[2], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn the_font_size_changes_in_one_pane(cx: &mut TestAppContext) {
         let (client, mux) = start("zoom", cx);
         let window = wait_for_windows(cx, 1)[0];
@@ -852,6 +950,10 @@ mod tests {
         cx.simulate_keystrokes("f5");
         wait_for_text(&client, pane, "sent", cx);
         wait_for(&workspace, cx, &[1], (0, 0));
+        cx.update(|window, cx| {
+            assert_eq!(shortcut(&SplitRight, window, cx), None);
+            assert!(shortcut(&SplitDown, window, cx).is_some());
+        });
 
         // The find bar keeps the keyboard to itself.
         cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
