@@ -332,11 +332,13 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.preedit = None;
+        // Drawing before the echo arrives would use up this refresh and delay the echo to a later one.
+        if self.preedit.take().is_some() {
+            cx.notify();
+        }
         if !text.is_empty() {
             self.send_input(text.replace('\n', "\r").into_bytes());
         }
-        cx.notify();
     }
 
     fn replace_and_mark_text_in_range(
