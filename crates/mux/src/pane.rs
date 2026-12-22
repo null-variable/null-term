@@ -14,8 +14,9 @@ use std::{
 use term::{FairMutex, Terminal};
 
 const READ_BUFFER: usize = 64 * 1024;
-/// Output read ahead of the parser. Small enough that an interrupted program stops at once.
-const MAX_PENDING: usize = 256 * 1024;
+/// Output read ahead of the parser. A typed key's echo waits behind it, so larger values add input
+/// latency while a program floods the terminal. See `examples/latency.rs`.
+const MAX_PENDING: usize = 16 * 1024;
 
 pub struct Pane {
     pub id: PaneId,
