@@ -1,5 +1,5 @@
 {
-  "protocol": 10,
+  "protocol": 11,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -512,6 +512,33 @@
             "additionalProperties": false
           },
           {
+            "description": "Finds the web or mail link at a cell.",
+            "type": "object",
+            "properties": {
+              "GetLink": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "at": {
+                    "$ref": "#/$defs/TextPoint"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "at"
+                ]
+              }
+            },
+            "required": [
+              "GetLink"
+            ],
+            "additionalProperties": false
+          },
+          {
             "description": "Asks the mux to close this connection. There is no response.",
             "type": "string",
             "const": "Detach"
@@ -967,6 +994,25 @@
               "Matches"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Link": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Link"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "Link"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -1354,6 +1400,22 @@
         "required": [
           "offset",
           "history"
+        ]
+      },
+      "Link": {
+        "type": "object",
+        "properties": {
+          "uri": {
+            "type": "string"
+          },
+          "range": {
+            "description": "The cells that show it.",
+            "$ref": "#/$defs/TextRange"
+          }
+        },
+        "required": [
+          "uri",
+          "range"
         ]
       },
       "MuxError": {

@@ -520,6 +520,9 @@ impl Mux {
                 }
                 Ok(Response::Text(text))
             }
+            Request::GetLink { pane, at } => {
+                Ok(Response::Link(self.pane(pane)?.term.lock().link(at)))
+            }
             Request::Search {
                 pane,
                 pattern,

@@ -1,5 +1,6 @@
 //! The only crate that touches `alacritty_terminal`.
 
+mod link;
 mod packed;
 pub mod search;
 
@@ -11,7 +12,7 @@ use alacritty_terminal::{
     index::{Column, Line, Point},
     term::{
         Config, TermDamage, TermMode,
-        cell::{CellExtra, Flags},
+        cell::{Cell, CellExtra, Flags},
         color::Colors,
     },
     vte::ansi::{Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor},
@@ -269,6 +270,40 @@ impl Terminal {
             text.push_row(line, grid[Line(row)][..].iter().cloned());
         }
         text
+    }
+
+    /// The web or mail link at a cell.
+    pub fn link(&self, at: TextPoint) -> Option<mux_protocol::Link> {
+        let grid = self.term.grid();
+        let packed = self.history() - grid.history_size();
+        let row = |line: usize| -> Vec<Cell> {
+            match line.checked_sub(packed) {
+                Some(line) => grid[Line(line as i32 - grid.history_size() as i32)][..].to_vec(),
+                None => self.packed[line].cells().collect(),
+            }
+        };
+        let end = self.history() + self.size.rows as usize;
+        let line = at.line as usize;
+        if line >= end {
+            return None;
+        }
+        // Far enough for the longest link.
+        let reach = link::MAX_LEN / self.size.cols as usize + 2;
+        let mut rows = VecDeque::from([(at.line, row(line))]);
+        for line in (line.saturating_sub(reach)..line).rev() {
+            let row = row(line);
+            if !link::wraps(&row) {
+                break;
+            }
+            rows.push_front((line as u32, row));
+        }
+        for line in line + 1..end.min(line + reach) {
+            if !rows.back().is_some_and(|(_, row)| link::wraps(row)) {
+                break;
+            }
+            rows.push_back((line as u32, row(line)));
+        }
+        link::find(rows.into(), at)
     }
 
     /// Lines the terminal wrapped itself are joined again.
@@ -685,6 +720,39 @@ mod tests {
         assert_eq!(starts(Some((5, 1)), SearchDir::Forward), [(5, 2), (6, 0)]);
         assert_eq!(starts(None, SearchDir::Backward), [(999, 2), (999, 0)]);
         assert_eq!(starts(Some((5, 2)), SearchDir::Backward), [(5, 0), (4, 2)]);
+    }
+
+    #[test]
+    fn links_are_found_where_they_are_in_the_grid() {
+        let mut term = terminal(10, 3);
+        let marked = "\x1b]8;;https://b.io/x\x1b\\한글 text\x1b]8;;\x1b\\ no\r\n";
+        let unsafe_link = "\x1b]8;;file:///bin/sh\x1b\\run\x1b]8;;\x1b\\\r\n";
+        let output = format!("(see https://a.io/b_(c)?d=1).\r\n{marked}{unsafe_link}end");
+        term.advance(output.as_bytes());
+        for packed in [false, true] {
+            if packed {
+                term.pack();
+            }
+            let link = |line, col| {
+                let link = term.link(TextPoint { line, col })?;
+                let point = |at: TextPoint| (at.line, at.col);
+                Some((link.uri, point(link.range.start), point(link.range.end)))
+            };
+            // Wrapped over three rows, without the punctuation around it.
+            let plain = Some(("https://a.io/b_(c)?d=1".to_owned(), (0, 5), (2, 6)));
+            for at in [(0, 5), (1, 3), (2, 6)] {
+                assert_eq!(link(at.0, at.1), plain, "{at:?}");
+            }
+            assert_eq!(link(0, 4), None);
+            assert_eq!(link(2, 7), None);
+            let marked = Some(("https://b.io/x".to_owned(), (3, 0), (3, 8)));
+            assert_eq!(link(3, 1), marked);
+            assert_eq!(link(3, 8), marked);
+            assert_eq!(link(3, 9), None);
+            assert_eq!(link(5, 0), None, "only web and mail links");
+            assert_eq!(link(u32::MAX, 0), None);
+            assert_eq!(link(0, u16::MAX), None);
+        }
     }
 
     #[test]

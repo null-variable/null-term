@@ -882,6 +882,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn links_open_with_the_modifier_held(cx: &mut TestAppContext) {
+        let (client, mux) = start("links", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let script = "printf '\\033[H\\033[Jhttps://exam''ple.com/a\\n'; exec cat\r";
+        let data = script.into();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "https://example.com/a", cx);
+
+        let at = point(px(60.), px(20.));
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(cx.opened_url(), None);
+        let held = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_modifiers_change(held);
+        let start = Instant::now();
+        while cx.opened_url().is_none() {
+            assert!(start.elapsed() < PATIENCE, "the link did not open");
+            cx.run_until_parked();
+            cx.simulate_click(at, held);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(cx.opened_url().unwrap(), "https://example.com/a");
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn the_font_size_changes_in_one_pane(cx: &mut TestAppContext) {
         let (client, mux) = start("zoom", cx);
         let window = wait_for_windows(cx, 1)[0];

@@ -17,6 +17,7 @@ enum Step {
     Scroll(i32),
     ScrollToLine(u32),
     Search(String),
+    Link(u32, u16),
     Text {
         from: (u32, u16),
         to: (u32, u16),
@@ -48,6 +49,12 @@ fuzz_target!(|steps: Vec<Step>| {
                 let (from, to) = (point(from), point(to));
                 let (start, end) = (from.min(to), from.max(to));
                 term.text(TextRange { start, end, block });
+            }
+            Step::Link(line, col) => {
+                let at = TextPoint { line, col };
+                if let Some(link) = term.link(at) {
+                    assert!((link.range.start..=link.range.end).contains(&at));
+                }
             }
             Step::ScrollToLine(line) => term.scroll(ScrollTo::Line(line)),
             Step::Search(pattern) => {

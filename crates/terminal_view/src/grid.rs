@@ -165,6 +165,23 @@ impl Grid {
         }
     }
 
+    /// Where the visible lines of `range` are.
+    fn bounds_of(
+        &self,
+        range: &TextRange,
+        origin: Point<Pixels>,
+        cell: Cell,
+        scale: f32,
+    ) -> impl Iterator<Item = Bounds<Pixels>> {
+        let top = self.top_line();
+        let lines = range.start.line.max(top)..=range.end.line.min(self.end().line);
+        lines.filter_map(move |line| {
+            let (first, last) = selection::columns(range, line, self.cols)?;
+            let at = (first, (line - top) as u16);
+            Some(cell.bounds(origin, at, last - first + 1, scale))
+        })
+    }
+
     fn paint_range(
         &self,
         range: &TextRange,
@@ -173,14 +190,32 @@ impl Grid {
         cell: Cell,
         window: &mut Window,
     ) {
-        let top = self.top_line();
-        let first_line = range.start.line.max(top);
-        for line in first_line..=range.end.line.min(self.end().line) {
-            if let Some((first, last)) = selection::columns(range, line, self.cols) {
-                let at = (first, (line - top) as u16);
-                let bounds = cell.bounds(origin, at, last - first + 1, window.scale_factor());
-                window.paint_quad(fill(bounds, color));
-            }
+        for bounds in self.bounds_of(range, origin, cell, window.scale_factor()) {
+            window.paint_quad(fill(bounds, color));
+        }
+    }
+
+    pub fn paint_link(
+        &self,
+        range: &TextRange,
+        origin: Point<Pixels>,
+        cell: Cell,
+        window: &mut Window,
+    ) {
+        let color = rgb(self.appearance.colors.accent);
+        for bounds in self.bounds_of(range, origin, cell, window.scale_factor()) {
+            let start = point(bounds.left(), bounds.bottom() - px(1.));
+            let line = Bounds::new(start, size(bounds.size.width, px(1.)));
+            window.paint_quad(fill(line, color));
+        }
+    }
+
+    /// The cell at `(x, y)`, measured in cells from the top left corner.
+    pub fn point_at(&self, (x, y): (f32, f32)) -> TextPoint {
+        let end = self.end();
+        TextPoint {
+            line: (self.top_line() + y.max(0.) as u32).min(end.line),
+            col: (x.max(0.) as u16).min(end.col),
         }
     }
 

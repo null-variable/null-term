@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 10;
-pub const MIN_PROTOCOL: u16 = 10;
+pub const PROTOCOL: u16 = 11;
+pub const MIN_PROTOCOL: u16 = 11;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -113,6 +113,11 @@ pub enum Request {
         from: Option<TextPoint>,
         dir: SearchDir,
     },
+    /// Finds the web or mail link at a cell.
+    GetLink {
+        pane: PaneId,
+        at: TextPoint,
+    },
     /// Asks the mux to close this connection. There is no response.
     Detach,
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
@@ -137,6 +142,7 @@ pub enum Response {
     Frame(Frame),
     Text(String),
     Matches(Vec<TextRange>),
+    Link(Option<Link>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,6 +326,14 @@ pub struct TextRange {
     pub end: TextPoint,
     /// Takes the same columns from every line instead of whole lines in between.
     pub block: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Link {
+    pub uri: String,
+    /// The cells that show it.
+    pub range: TextRange,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

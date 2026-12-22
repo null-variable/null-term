@@ -17,7 +17,7 @@ pub fn pattern(pattern: &str, regex: bool, case: bool) -> Result<Regex, String> 
 /// The text of a terminal, with the lines it wrapped itself joined again.
 #[derive(Default)]
 pub struct SearchText {
-    text: String,
+    pub(crate) text: String,
     /// Where characters are in the grid. Those after an anchor follow it column by column.
     anchors: Vec<(usize, TextPoint)>,
     /// Offsets of double-width characters and what combines with them.
@@ -118,7 +118,7 @@ impl SearchText {
     }
 
     /// `end` is exclusive here.
-    fn range(&self, start: usize, end: usize) -> TextRange {
+    pub(crate) fn range(&self, start: usize, end: usize) -> TextRange {
         let last = self.text[..end].char_indices().next_back();
         let last = last.map_or(start, |(offset, _)| offset);
         let mut end = self.point(last);

@@ -14,16 +14,18 @@ use config::{Appearance, Config, FONT_SIZES};
 use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
-    Action, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task,
-    UTF16Selection, Window, actions, canvas, div, px, rgb,
+    Action, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    Styled, Subscription, Task, UTF16Selection, Window, actions, canvas, div, px, rgb,
 };
 use grid::{Cell, Grid};
 use input::Mouse;
 use ipc::Client;
-use mux_protocol::{GridSize, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextRange};
+use mux_protocol::{
+    GridSize, Link, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextPoint, TextRange,
+};
 use selection::{Selection, Unit};
 use std::{ops::Range, sync::Arc, time::Duration};
 
@@ -82,6 +84,7 @@ pub struct TerminalView {
     fetch: Fetch,
     scroll_remainder: f32,
     search: Option<Search>,
+    hover: Option<Hover>,
     /// Added to the font size in the settings.
     zoom: f32,
     /// The appearance in the settings, and what `zoom` makes of it.
@@ -96,6 +99,14 @@ struct Search {
     /// The screen changed after the running search was sent.
     stale: bool,
     _events: Subscription,
+}
+
+/// Lasts while the pointer is over the grid with the key for opening links held.
+struct Hover {
+    at: TextPoint,
+    link: Option<Link>,
+    /// Replacing it drops its answer.
+    _asking: Task<()>,
 }
 
 /// Who gets the mouse until the button is released.
@@ -122,8 +133,12 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe_window_activation(window, |view, _, cx| {
+            // Another window hears it when the key is released.
+            view.hover = None;
+            cx.notify();
+        })
+        .detach();
         let mut view = Self {
             client,
             pane,
@@ -137,6 +152,7 @@ impl TerminalView {
             fetch: Fetch::Idle,
             scroll_remainder: 0.,
             search: None,
+            hover: None,
             zoom: 0.,
             zoomed: None,
         };
@@ -169,6 +185,13 @@ impl TerminalView {
                 view.grid.apply(frame);
                 if changed {
                     view.refresh_search(cx);
+                }
+                // The text under the pointer may be different now.
+                if view.hover.is_some() {
+                    match view.link_point(window.mouse_position(), window.modifiers(), cx) {
+                        Some(at) => view.ask_for_link(at, cx),
+                        None => view.hover = None,
+                    }
                 }
                 cx.notify();
                 cx.on_next_frame(window, |view, window, cx| {
@@ -404,6 +427,88 @@ impl TerminalView {
         Some((position.x / cell.width, position.y / cell.height))
     }
 
+    /// The cell to look for a link at. As with selecting, Shift takes the mouse from a program.
+    fn link_point(&self, position: Point<Pixels>, mods: Modifiers, cx: &App) -> Option<TextPoint> {
+        let (bounds, _) = self.layout?;
+        let ours = mods.shift || !input::reports_mouse(self.grid.modes);
+        let wanted = mods.secondary(cx) && ours && self.drag.is_none();
+        (wanted && bounds.contains(&position))
+            .then(|| self.cells_at(position))?
+            .map(|at| self.grid.point_at(at))
+    }
+
+    fn hover_link(&mut self, position: Point<Pixels>, mods: Modifiers, cx: &mut Context<Self>) {
+        let at = self.link_point(position, mods, cx);
+        if at == self.hover.as_ref().map(|hover| hover.at) {
+            return;
+        }
+        match at {
+            Some(at) => self.ask_for_link(at, cx),
+            None => self.hover = None,
+        }
+        cx.notify();
+    }
+
+    fn ask_for_link(&mut self, at: TextPoint, cx: &mut Context<Self>) {
+        // Stays until the answer arrives, so that it does not flicker.
+        let link = self.link_at(at).cloned();
+        let (reply, response) = oneshot::channel();
+        let pane = self.pane;
+        self.client
+            .request(Request::GetLink { pane, at }, move |result| {
+                let _ = reply.send(result);
+            });
+        let asking = cx.spawn(async move |view, cx| {
+            let link = match response.await {
+                Ok(Ok(Response::Link(link))) => link,
+                _ => None,
+            };
+            let _ = view.update(cx, |view, cx| {
+                if let Some(hover) = &mut view.hover {
+                    hover.link = link;
+                    cx.notify();
+                }
+            });
+        });
+        self.hover = Some(Hover {
+            at,
+            link,
+            _asking: asking,
+        });
+    }
+
+    /// The link shown now, if it covers `at`.
+    fn link_at(&self, at: TextPoint) -> Option<&Link> {
+        let link = self.hover.as_ref()?.link.as_ref()?;
+        (link.range.start..=link.range.end)
+            .contains(&at)
+            .then_some(link)
+    }
+
+    /// Shows where the link really goes, whatever its text says.
+    fn link_target(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let link = self.hover.as_ref()?.link.as_ref()?;
+        let colors = &appearance(cx).colors;
+        let label = div()
+            .absolute()
+            .left_0()
+            .max_w_full()
+            .px_2()
+            .py_1()
+            .bg(rgb(colors.tab_bar))
+            .text_color(rgb(colors.foreground))
+            .text_size(px(12.))
+            .truncate()
+            .child(link.uri.clone());
+        // Keeps clear of the link itself.
+        let at_bottom = link.range.end.line + 2 > self.grid.end().line;
+        Some(if at_bottom {
+            label.top_0()
+        } else {
+            label.bottom_0()
+        })
+    }
+
     /// Sends a mouse event if the program asked for it.
     fn report_mouse(
         &mut self,
@@ -434,6 +539,13 @@ impl TerminalView {
             return;
         }
         let mods = event.modifiers;
+        if event.button == MouseButton::Left
+            && let Some(at) = self.link_point(event.position, mods, cx)
+            && let Some(link) = self.link_at(at)
+        {
+            cx.open_url(&link.uri);
+            return;
+        }
         if input::reports_mouse(self.grid.modes) && !mods.shift {
             self.drag = Some(Drag::Program(event.button));
             self.report_mouse(Mouse::Press, Some(event.button), event.position, mods);
@@ -468,6 +580,7 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.hover_link(event.position, event.modifiers, cx);
         let Some((bounds, _)) = self.layout else {
             return;
         };
@@ -678,6 +791,11 @@ impl Render for TerminalView {
                     let preedit = view.preedit.as_deref();
                     view.grid
                         .paint(bounds.origin, cell, focused, preedit, window, cx);
+                    if let Some(link) = view.hover.as_ref().and_then(|hover| hover.link.as_ref()) {
+                        view.grid
+                            .paint_link(&link.range, bounds.origin, cell, window);
+                        window.set_window_cursor_style(CursorStyle::PointingHand);
+                    }
                 });
             },
         );
@@ -697,8 +815,14 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &DecreaseFontSize, _, cx| this.zoom(-1., cx)))
             .on_action(cx.listener(|this, _: &ResetFontSize, _, cx| this.set_zoom(0., cx)))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    this.hover_link(window.mouse_position(), event.modifiers, cx);
+                }),
+            )
             .on_scroll(cx.listener(Self::on_scroll))
             .child(screen.size_full())
+            .children(self.link_target(cx))
             .children(self.search.as_ref().map(|search| search.bar.clone()))
     }
 }
