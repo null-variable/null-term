@@ -70,6 +70,10 @@ pub struct Grid {
     pub modes: Modes,
     pub scroll: ScrollInfo,
     pub selection: Option<Selection>,
+    /// What the search found, from new to old.
+    pub matches: Vec<TextRange>,
+    /// Index of the match the user is at.
+    pub current_match: usize,
     cols: u16,
     lines: Vec<Line>,
 }
@@ -126,6 +130,9 @@ impl Grid {
         if renumbered || changed {
             self.selection = None;
         }
+        if renumbered {
+            self.matches.clear();
+        }
     }
 
     pub fn selected(&self) -> Option<TextRange> {
@@ -135,6 +142,33 @@ impl Grid {
     /// Number of the first visible line, counted from the oldest one in the scrollback.
     fn top_line(&self) -> u32 {
         self.scroll.history.saturating_sub(self.scroll.offset)
+    }
+
+    /// The bottom right corner of the screen.
+    pub fn end(&self) -> TextPoint {
+        TextPoint {
+            line: self.top_line() + (self.lines.len() as u32).saturating_sub(1),
+            col: self.cols.saturating_sub(1),
+        }
+    }
+
+    fn paint_range(
+        &self,
+        range: &TextRange,
+        color: Hsla,
+        origin: Point<Pixels>,
+        cell: Cell,
+        window: &mut Window,
+    ) {
+        let top = self.top_line();
+        let first_line = range.start.line.max(top);
+        for line in first_line..=range.end.line.min(self.end().line) {
+            if let Some((first, last)) = selection::columns(range, line, self.cols) {
+                let at = (first, (line - top) as u16);
+                let bounds = cell.bounds(origin, at, last - first + 1, window.scale_factor());
+                window.paint_quad(fill(bounds, color));
+            }
+        }
     }
 
     /// What a click at `(x, y)`, measured in cells from the top left corner, covers.
@@ -201,14 +235,12 @@ impl Grid {
                 window.paint_quad(fill(bounds, *color));
             }
         }
+        for (index, range) in self.matches.iter().enumerate() {
+            let color = theme::search_match(index == self.current_match);
+            self.paint_range(range, color, origin, cell, window);
+        }
         if let Some(range) = self.selected() {
-            for row in 0..self.lines.len() as u16 {
-                let line = self.top_line() + row as u32;
-                if let Some((first, last)) = selection::columns(&range, line, self.cols) {
-                    let bounds = cell.bounds(origin, (first, row), last - first + 1, scale);
-                    window.paint_quad(fill(bounds, theme::selection()));
-                }
-            }
+            self.paint_range(&range, theme::selection(), origin, cell, window);
         }
         for (row, layout) in layouts.iter().enumerate() {
             for (col, text) in &layout.texts {
@@ -388,7 +420,7 @@ fn shape_row(row: &Row, cell: Cell, window: &Window) -> LineLayout {
     layout
 }
 
-fn shape_text(
+pub fn shape_text(
     text: impl Into<SharedString>,
     style: &Style,
     color: Hsla,

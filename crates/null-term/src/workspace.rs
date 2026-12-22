@@ -252,7 +252,11 @@ impl Workspace {
                 self.fetch_frame(pane, window, cx);
             }
             if let Some(pane) = self.panes.get(&tab.focused) {
-                window.focus(&pane.view.focus_handle(cx), cx);
+                let focus = pane.view.focus_handle(cx);
+                // The pane's find bar may have the keyboard.
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
             }
         }
         self.show_title(window);
@@ -745,6 +749,67 @@ mod tests {
         // The close button ends the window's programs, which the mux then reports.
         assert!(!in_second.simulate_close());
         wait_for_windows(cx, 0);
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    /// Waits until the screen of `pane` shows `text`, and returns how far up it is scrolled.
+    fn wait_for_text(client: &Client, pane: PaneId, text: &str, cx: &mut VisualTestContext) -> u32 {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let request = Request::GetFrame { pane, since: 0 };
+            let Ok(Response::Frame(frame)) = client.call(request) else {
+                panic!("the pane is gone");
+            };
+            let shown = frame.changed.iter().any(|(_, row)| {
+                let row: String = row.runs.iter().map(|run| run.text.as_str()).collect();
+                row.contains(text)
+            });
+            if shown {
+                return frame.scroll.offset;
+            }
+            assert!(start.elapsed() < PATIENCE, "{text} is not on screen");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn the_find_bar_moves_between_matches(cx: &mut TestAppContext) {
+        let (client, mux) = start("find", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = b"i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo row-$i-; done\n".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        assert_eq!(wait_for_text(&client, pane, "row-300-", cx), 0);
+
+        cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
+        cx.simulate_input("ROW-30-");
+        assert!(wait_for_text(&client, pane, "row-30-", cx) > 0);
+        // "row-30" is also found in "row-300-", which is newer.
+        cx.simulate_keystrokes("backspace");
+        thread::sleep(Duration::from_millis(200));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-enter");
+        wait_for_text(&client, pane, "row-300-", cx);
+        cx.simulate_keystrokes("enter");
+        assert!(wait_for_text(&client, pane, "row-30-", cx) > 0);
+
+        // A new layout leaves the keyboard with the bar, and closing the bar gives it back.
+        let focused = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let view = &workspace.read(cx).panes[&pane].view;
+                view.focus_handle(cx).is_focused(window)
+            })
+        };
+        workspace.update_in(cx, |this, window, cx| this.show_active(window, cx));
+        assert!(!focused(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(focused(cx));
+
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
     }

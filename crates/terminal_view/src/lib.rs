@@ -1,36 +1,50 @@
 //! Shows one mux pane: mirrors its screen, draws it, and sends input back.
 
+mod find;
 mod grid;
 mod input;
 mod selection;
 mod theme;
 
+use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EntityInputHandler,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, Styled, UTF16Selection, Window, actions, canvas, div, px,
+    App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task,
+    UTF16Selection, Window, actions, canvas, div, px,
 };
 use grid::{Cell, Grid};
 use input::Mouse;
 use ipc::Client;
-use mux_protocol::{GridSize, PaneId, Request, Response, ScrollTo};
+use mux_protocol::{GridSize, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextRange};
 use selection::{Selection, Unit};
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc, time::Duration};
 
-actions!(terminal, [Copy, Paste]);
+actions!(terminal, [Copy, Paste, Find]);
 
 const KEY_CONTEXT: &str = "Terminal";
 const LINES_PER_WHEEL_NOTCH: f32 = 3.;
+/// Pause before searching again while the program prints.
+const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
+/// The most matches the mux sends.
+const MAX_MATCHES: usize = 1000;
 
 pub fn init(cx: &mut App) {
-    let (copy, paste): (_, &[&str]) = if cfg!(target_os = "macos") {
-        ("cmd-c", &["cmd-v"])
+    let (copy, find, paste): (_, _, &[&str]) = if cfg!(target_os = "macos") {
+        ("cmd-c", "cmd-f", &["cmd-v"])
     } else {
-        ("ctrl-shift-c", &["ctrl-shift-v", "shift-insert"])
+        (
+            "ctrl-shift-c",
+            "ctrl-shift-f",
+            &["ctrl-shift-v", "shift-insert"],
+        )
     };
-    cx.bind_keys([KeyBinding::new(copy, Copy, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new(copy, Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new(find, Find, Some(KEY_CONTEXT)),
+    ]);
     cx.bind_keys(
         paste
             .iter()
@@ -54,6 +68,17 @@ pub struct TerminalView {
     reported: Option<(u16, u16)>,
     fetch: Fetch,
     scroll_remainder: f32,
+    search: Option<Search>,
+}
+
+/// Lasts while the find bar is open.
+struct Search {
+    bar: Entity<FindBar>,
+    /// The search under way. Replacing it drops its answer.
+    running: Option<Task<()>>,
+    /// The screen changed after the running search was sent.
+    stale: bool,
+    _events: Subscription,
 }
 
 /// Who gets the mouse until the button is released.
@@ -94,6 +119,7 @@ impl TerminalView {
             reported: None,
             fetch: Fetch::Idle,
             scroll_remainder: 0.,
+            search: None,
         };
         view.fetch_frame(window, cx);
         view
@@ -120,7 +146,11 @@ impl TerminalView {
                 return;
             };
             let _ = view.update_in(cx, |view, window, cx| {
+                let changed = !frame.changed.is_empty();
                 view.grid.apply(frame);
+                if changed {
+                    view.refresh_search(cx);
+                }
                 cx.notify();
                 cx.on_next_frame(window, |view, window, cx| {
                     let stale = view.fetch == Fetch::Stale;
@@ -132,6 +162,159 @@ impl TerminalView {
             });
         })
         .detach();
+    }
+
+    fn open_search(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search.get_or_insert_with(|| {
+            let bar = cx.new(FindBar::new);
+            let events = cx.subscribe_in(&bar, window, |view, _, event, window, cx| match event {
+                FindEvent::Changed => view.start_search(None, cx),
+                FindEvent::Older => view.step_match(1, cx),
+                FindEvent::Newer => view.step_match(-1, cx),
+                FindEvent::Close => {
+                    view.search = None;
+                    view.grid.matches.clear();
+                    window.focus(&view.focus, cx);
+                    cx.notify();
+                }
+            });
+            Search {
+                bar,
+                running: None,
+                stale: false,
+                _events: events,
+            }
+        });
+        window.focus(&search.bar.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Finds the matches again after the screen changed, without moving to one.
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        if search.running.is_some() {
+            search.stale = true;
+        } else {
+            self.start_search(Some(SEARCH_INTERVAL), cx);
+        }
+    }
+
+    /// With a delay this is a refresh. Without one the user asked, so the nearest match is shown.
+    // shortcut: knows only the newest `MAX_MATCHES` matches. Going past them needs more searches
+    // that start from the oldest known one.
+    fn start_search(&mut self, delay: Option<Duration>, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        search.stale = false;
+        if search.bar.read(cx).query.is_empty() {
+            search.running = None;
+            self.show_matches(Ok(Vec::new()), false, cx);
+            return;
+        }
+        search.running = Some(cx.spawn(async move |view, cx| {
+            if let Some(delay) = delay {
+                cx.background_executor().timer(delay).await;
+            }
+            let (reply, response) = oneshot::channel();
+            let sent = view.update(cx, |view, cx| {
+                let Some(search) = &mut view.search else {
+                    return;
+                };
+                search.stale = false;
+                let bar = search.bar.read(cx);
+                let request = Request::Search {
+                    pane: view.pane,
+                    pattern: bar.query.clone(),
+                    regex: bar.regex,
+                    case: bar.case,
+                    from: None,
+                    dir: SearchDir::Backward,
+                };
+                view.client.request(request, move |result| {
+                    let _ = reply.send(result);
+                });
+            });
+            // Without an answer the pane or the mux is gone, which arrives as an event.
+            let (Ok(()), Ok(result)) = (sent, response.await) else {
+                return;
+            };
+            let _ = view.update(cx, |view, cx| {
+                let Some(search) = &mut view.search else {
+                    return;
+                };
+                search.running = None;
+                let stale = search.stale;
+                let result = result.map(|response| match response {
+                    Response::Matches(matches) => matches,
+                    _ => Vec::new(),
+                });
+                view.show_matches(result, delay.is_none(), cx);
+                if stale {
+                    view.refresh_search(cx);
+                }
+            });
+        }));
+    }
+
+    fn show_matches(
+        &mut self,
+        result: Result<Vec<TextRange>, MuxError>,
+        go: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let near = self.grid.matches.get(self.grid.current_match);
+        let near = near.map_or(self.grid.end(), |found| found.start);
+        let failed = result.is_err();
+        self.grid.matches = result.unwrap_or_default();
+        self.grid.current_match = find::nearest(&self.grid.matches, near);
+        self.show_status(failed, cx);
+        if go {
+            self.show_current_match();
+        }
+        cx.notify();
+    }
+
+    fn show_status(&self, failed: bool, cx: &mut Context<Self>) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let count = self.grid.matches.len();
+        let current = self.grid.current_match + 1;
+        search.bar.update(cx, |bar, cx| {
+            bar.status = match count {
+                _ if bar.query.is_empty() => "".into(),
+                _ if failed => "Invalid pattern".into(),
+                0 => "No matches".into(),
+                MAX_MATCHES => format!("{current}/{count}+").into(),
+                _ => format!("{current}/{count}").into(),
+            };
+            cx.notify();
+        });
+    }
+
+    fn show_current_match(&self) {
+        if let Some(found) = self.grid.matches.get(self.grid.current_match) {
+            self.send(Request::Scroll {
+                pane: self.pane,
+                to: ScrollTo::Line(found.start.line),
+            });
+        }
+    }
+
+    /// Positive steps go to older matches. Wraps around at both ends.
+    fn step_match(&mut self, step: isize, cx: &mut Context<Self>) {
+        let count = self.grid.matches.len() as isize;
+        if count == 0 {
+            return;
+        }
+        let next = (self.grid.current_match as isize + step).rem_euclid(count);
+        self.grid.current_match = next as usize;
+        self.show_status(false, cx);
+        self.show_current_match();
+        cx.notify();
     }
 
     fn send(&self, request: Request) {
@@ -168,6 +351,10 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed into the find bar pass through here too.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
         let ctrl_c = keystroke.key == "c" && mods == Modifiers::control();
@@ -440,9 +627,11 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::paste_clipboard))
+            .on_action(cx.listener(Self::open_search))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(screen.size_full())
+            .children(self.search.as_ref().map(|search| search.bar.clone()))
     }
 }
 

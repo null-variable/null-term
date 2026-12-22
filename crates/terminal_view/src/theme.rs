@@ -7,6 +7,9 @@ const FOREGROUND: u32 = 0xd8dee9;
 const BACKGROUND: u32 = 0x0f1117;
 const CURSOR: u32 = 0x88c0d0;
 const SELECTION: u32 = 0x2e3440;
+const MATCH: u32 = 0x4a3f1f;
+const CURRENT_MATCH: u32 = 0x7a5a12;
+const MUTED: u32 = 0x7b8496;
 const PALETTE: [u32; 16] = [
     0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0, 0x4c566a,
     0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
@@ -27,6 +30,14 @@ pub fn cursor() -> Hsla {
 
 pub fn selection() -> Hsla {
     rgb(SELECTION).into()
+}
+
+pub fn search_match(current: bool) -> Hsla {
+    rgb(if current { CURRENT_MATCH } else { MATCH }).into()
+}
+
+pub fn muted() -> Hsla {
+    rgb(MUTED).into()
 }
 
 /// Text color, and the background when it differs from the window's.
