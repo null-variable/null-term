@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icons/null-term.svg" width="160" alt="null-term icon"></p>
+
 # null-term
 
 A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.

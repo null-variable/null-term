@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1024" height="1024">
+  <title>null-term</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141416"/>
+      <stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <linearGradient id="backFace" x1="355" y1="400" x2="700" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3a3d44"/>
+      <stop offset="0.55" stop-color="#2a2c31"/>
+      <stop offset="1" stop-color="#16171a"/>
+    </linearGradient>
+    <linearGradient id="backEdgeLeft" x1="0" y1="420" x2="0" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4aa8ff"/>
+      <stop offset="0.6" stop-color="#4a74c8"/>
+      <stop offset="1" stop-color="#5a6274"/>
+    </linearGradient>
+    <linearGradient id="backEdgeTop" x1="330" y1="0" x2="780" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4aa8ff"/>
+      <stop offset="0.4" stop-color="#5f9fe8"/>
+      <stop offset="0.6" stop-color="#5a5f6a"/>
+      <stop offset="1" stop-color="#1c1d21"/>
+    </linearGradient>
+    <linearGradient id="frontFace" x1="515" y1="470" x2="778" y2="910" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0a0a0c"/>
+      <stop offset="1" stop-color="#030304"/>
+    </linearGradient>
+    <linearGradient id="topFace" x1="520" y1="445" x2="920" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8e8f95"/>
+      <stop offset="1" stop-color="#c4c5ca"/>
+    </linearGradient>
+    <linearGradient id="sideFace" x1="780" y1="600" x2="930" y2="910" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b9babf"/>
+      <stop offset="0.6" stop-color="#7b7c82"/>
+      <stop offset="1" stop-color="#55575c"/>
+    </linearGradient>
+    <linearGradient id="greenEdge" x1="930" y1="760" x2="800" y2="915" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c8f58c" stop-opacity="0"/>
+      <stop offset="0.35" stop-color="#c8f58c"/>
+      <stop offset="1" stop-color="#9fd8a0" stop-opacity="0.6"/>
+    </linearGradient>
+    <filter id="glow" x="-100%" y="-50%" width="300%" height="200%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+  </defs>
+
+  <!-- Squircle background -->
+  <rect x="145" y="142" width="963" height="956" rx="215" fill="url(#bg)"/>
+
+  <!-- Back slab -->
+  <g stroke-linejoin="round">
+    <polygon points="355,432 525,346 778,462 778,640 355,796" fill="url(#backFace)" stroke="url(#backFace)" stroke-width="8"/>
+    <polygon points="333,428 515,334 530,334 778,456 778,464 525,348 355,434" fill="url(#backEdgeTop)" stroke="url(#backEdgeTop)" stroke-width="10" filter="url(#softGlow)"/>
+    <polygon points="333,428 355,434 355,796 340,800 333,792" fill="url(#backEdgeLeft)" stroke="url(#backEdgeLeft)" stroke-width="10" filter="url(#softGlow)"/>
+  </g>
+
+  <!-- Box shadow on back slab -->
+  <polygon points="505,480 778,600 778,900 505,790" fill="#000" opacity="0.75" filter="url(#shadow)"/>
+
+  <!-- Front box -->
+  <g stroke-linejoin="round" stroke-width="14">
+    <polygon points="520,468 545,450 905,592 922,604 782,600" fill="url(#topFace)" stroke="url(#topFace)"/>
+    <polygon points="782,600 922,604 924,846 806,906 782,898" fill="url(#sideFace)" stroke="url(#sideFace)"/>
+    <polygon points="520,476 778,598 778,904 520,782" fill="url(#frontFace)" stroke="url(#frontFace)"/>
+  </g>
+  <polyline points="929,760 929,850 806,912" fill="none" stroke="url(#greenEdge)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)"/>
+
+  <!-- Cursor -->
+  <polygon points="597,606 633,622 633,716 597,700" fill="#1ee8f2" filter="url(#glow)"/>
+</svg>
