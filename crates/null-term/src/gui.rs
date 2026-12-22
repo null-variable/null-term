@@ -129,6 +129,10 @@ fn start_mux() -> io::Result<std::process::Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Packing the scrollback frees memory that the default allocator mostly keeps: about 12 MiB for
+    // each full tab instead of 4 (`bench/panes.py`). It reads this only when a process starts.
+    #[cfg(target_os = "macos")]
+    command.env(pty::SPACE_EFFICIENT_MALLOC, "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

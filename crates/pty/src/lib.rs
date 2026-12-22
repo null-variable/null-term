@@ -9,6 +9,10 @@ use std::{
     path::PathBuf,
 };
 
+/// Makes the macOS allocator give freed memory back. Set for the mux, and kept from the programs it
+/// runs.
+pub const SPACE_EFFICIENT_MALLOC: &str = "MallocSpaceEfficient";
+
 pub struct Pty {
     pub master: Box<dyn MasterPty + Send>,
     pub reader: Box<dyn Read + Send>,
@@ -33,6 +37,7 @@ pub fn spawn(
     if let Some(cwd) = cwd {
         command.cwd(cwd);
     }
+    command.env_remove(SPACE_EFFICIENT_MALLOC);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "null-term");

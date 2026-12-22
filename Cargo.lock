@@ -3495,6 +3495,7 @@ dependencies = [
  "mux_protocol",
  "objc2-app-kit 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "pty",
  "raw-window-handle",
  "rustix",
  "terminal_view",
