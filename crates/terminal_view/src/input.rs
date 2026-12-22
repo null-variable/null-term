@@ -1,0 +1,221 @@
+//! Turns keys, pastes and wheel steps into the bytes xterm would send.
+
+use gpui::{Keystroke, Modifiers};
+use mux_protocol::Modes;
+
+/// `None` leaves the key to the input method, which reports typed text separately.
+pub fn key(keystroke: &Keystroke, modes: Modes) -> Option<Vec<u8>> {
+    let mods = keystroke.modifiers;
+    if mods.platform {
+        return None;
+    }
+    let bytes = match keystroke.key.as_str() {
+        "enter" => with_alt(mods, b"\r"),
+        "escape" => with_alt(mods, b"\x1b"),
+        "tab" if mods.shift => b"\x1b[Z".to_vec(),
+        "tab" => with_alt(mods, b"\t"),
+        "backspace" if mods.control => with_alt(mods, b"\x08"),
+        "backspace" => with_alt(mods, b"\x7f"),
+        "up" => cursor_key('A', mods, modes.app_cursor),
+        "down" => cursor_key('B', mods, modes.app_cursor),
+        "right" => cursor_key('C', mods, modes.app_cursor),
+        "left" => cursor_key('D', mods, modes.app_cursor),
+        "home" => cursor_key('H', mods, modes.app_cursor),
+        "end" => cursor_key('F', mods, modes.app_cursor),
+        "insert" => tilde_key(2, mods),
+        "delete" => tilde_key(3, mods),
+        "pageup" => tilde_key(5, mods),
+        "pagedown" => tilde_key(6, mods),
+        "f1" => cursor_key('P', mods, true),
+        "f2" => cursor_key('Q', mods, true),
+        "f3" => cursor_key('R', mods, true),
+        "f4" => cursor_key('S', mods, true),
+        "f5" => tilde_key(15, mods),
+        "f6" => tilde_key(17, mods),
+        "f7" => tilde_key(18, mods),
+        "f8" => tilde_key(19, mods),
+        "f9" => tilde_key(20, mods),
+        "f10" => tilde_key(21, mods),
+        "f11" => tilde_key(23, mods),
+        "f12" => tilde_key(24, mods),
+        name => return character(name, keystroke),
+    };
+    Some(bytes)
+}
+
+fn character(name: &str, keystroke: &Keystroke) -> Option<Vec<u8>> {
+    let mods = keystroke.modifiers;
+    let mut chars = if name == "space" { " " } else { name }.chars();
+    let (c, None) = (chars.next()?, chars.next()) else {
+        return None;
+    };
+    // AltGr arrives as Ctrl+Alt together with the character it types.
+    if mods.control && !(mods.alt && keystroke.key_char.is_some()) {
+        return Some(with_alt(mods, &[control(c)?]));
+    }
+    // Option types special characters on macOS.
+    if mods.alt && !mods.control && !cfg!(target_os = "macos") {
+        let c = if mods.shift {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        };
+        return Some(with_alt(mods, c.encode_utf8(&mut [0; 4]).as_bytes()));
+    }
+    None
+}
+
+fn control(c: char) -> Option<u8> {
+    Some(match c.to_ascii_lowercase() {
+        c @ ('a'..='z' | '[' | '\\' | ']' | '^' | '_') => c as u8 & 0x1f,
+        ' ' | '@' | '2' => 0,
+        c @ '3'..='7' => c as u8 - b'3' + 0x1b,
+        '/' => 0x1f,
+        '?' | '8' => 0x7f,
+        _ => return None,
+    })
+}
+
+fn with_alt(mods: Modifiers, bytes: &[u8]) -> Vec<u8> {
+    let prefix: &[u8] = if mods.alt { b"\x1b" } else { b"" };
+    [prefix, bytes].concat()
+}
+
+/// xterm's modifier parameter, where 1 means none.
+fn modifier_code(mods: Modifiers) -> u8 {
+    1 + mods.shift as u8 + 2 * mods.alt as u8 + 4 * mods.control as u8
+}
+
+fn cursor_key(letter: char, mods: Modifiers, application: bool) -> Vec<u8> {
+    match (modifier_code(mods), application) {
+        (1, true) => format!("\x1bO{letter}"),
+        (1, false) => format!("\x1b[{letter}"),
+        (code, _) => format!("\x1b[1;{code}{letter}"),
+    }
+    .into_bytes()
+}
+
+fn tilde_key(number: u8, mods: Modifiers) -> Vec<u8> {
+    match modifier_code(mods) {
+        1 => format!("\x1b[{number}~"),
+        code => format!("\x1b[{number};{code}~"),
+    }
+    .into_bytes()
+}
+
+pub fn paste(text: &str, modes: Modes) -> Vec<u8> {
+    if modes.bracketed_paste {
+        // Without escapes the text cannot end the bracket early.
+        format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
+    } else {
+        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    }
+}
+
+/// Wheel steps for programs that read them. `None` means the scrollback should move instead.
+/// Positive `lines` move towards older output, and `cell` is the zero-based column and row.
+pub fn wheel(lines: i32, cell: (u16, u16), modes: Modes) -> Option<Vec<u8>> {
+    let up = lines > 0;
+    let step = if modes.mouse_click || modes.mouse_drag || modes.mouse_motion {
+        let button = if up { 64 } else { 65 };
+        let (col, row) = cell;
+        if modes.mouse_sgr {
+            format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes()
+        } else {
+            // The old encoding has one byte per coordinate and cannot go past 222.
+            let position = |n: u16| 33 + n.min(222) as u8;
+            vec![0x1b, b'[', b'M', 32 + button, position(col), position(row)]
+        }
+    } else if modes.alt_screen && modes.alternate_scroll {
+        let letter = if up { 'A' } else { 'B' };
+        cursor_key(letter, Modifiers::default(), modes.app_cursor)
+    } else {
+        return None;
+    };
+    Some(step.repeat(lines.unsigned_abs() as usize))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(source: &'static str, modes: Modes) -> Option<String> {
+        key(&Keystroke::parse(source).unwrap(), modes)
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+    }
+
+    #[test]
+    fn keys_are_encoded_like_xterm() {
+        for (source, expected) in [
+            ("enter", "\r"),
+            ("backspace", "\x7f"),
+            ("shift-tab", "\x1b[Z"),
+            ("ctrl-c", "\x03"),
+            ("ctrl-space", "\0"),
+            ("ctrl-[", "\x1b"),
+            ("ctrl-alt-a", "\x1b\x01"),
+            ("up", "\x1b[A"),
+            ("ctrl-right", "\x1b[1;5C"),
+            ("delete", "\x1b[3~"),
+            ("shift-pageup", "\x1b[5;2~"),
+            ("f1", "\x1bOP"),
+            ("shift-f1", "\x1b[1;2P"),
+            ("f12", "\x1b[24~"),
+        ] {
+            let sent = press(source, Modes::default());
+            assert_eq!(sent.as_deref(), Some(expected), "{source}");
+        }
+        let app_cursor = Modes {
+            app_cursor: true,
+            ..Modes::default()
+        };
+        assert_eq!(press("up", app_cursor).as_deref(), Some("\x1bOA"));
+        assert_eq!(press("shift-up", app_cursor).as_deref(), Some("\x1b[1;2A"));
+    }
+
+    #[test]
+    fn text_and_app_shortcuts_are_left_alone() {
+        for source in ["a", "shift-a", "space", "cmd-v", "cmd-enter"] {
+            assert_eq!(press(source, Modes::default()), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn pasted_text_cannot_leave_the_bracket() {
+        let bracketed = Modes {
+            bracketed_paste: true,
+            ..Modes::default()
+        };
+        assert_eq!(
+            paste("a\x1b[201~\nb", bracketed),
+            b"\x1b[200~a[201~\nb\x1b[201~"
+        );
+        assert_eq!(paste("a\r\nb\nc", Modes::default()), b"a\rb\rc");
+    }
+
+    #[test]
+    fn wheel_goes_to_whoever_handles_it() {
+        let modes = Modes::default();
+        assert_eq!(wheel(3, (0, 0), modes), None);
+        let pager = Modes {
+            alt_screen: true,
+            alternate_scroll: true,
+            ..modes
+        };
+        assert_eq!(wheel(-2, (0, 0), pager).unwrap(), b"\x1b[B\x1b[B");
+        let mouse = Modes {
+            mouse_click: true,
+            mouse_sgr: true,
+            ..pager
+        };
+        assert_eq!(wheel(1, (4, 9), mouse).unwrap(), b"\x1b[<64;5;10M");
+        let old_mouse = Modes {
+            mouse_sgr: false,
+            ..mouse
+        };
+        assert_eq!(
+            wheel(1, (0, 500), old_mouse).unwrap(),
+            b"\x1b[M\x60\x21\xff"
+        );
+    }
+}

@@ -1,0 +1,30 @@
+mod gui;
+
+use anyhow::{Result, bail};
+use ipc::Listener;
+use std::io::ErrorKind;
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => gui::run(),
+        ["mux"] => run_mux(),
+        _ => bail!("usage: null-term [mux]"),
+    }
+}
+
+fn run_mux() -> Result<()> {
+    // Leave the session of the terminal that started the GUI, so closing it does not end the mux.
+    // Fails when run directly from a shell, where staying attached is what the user wants.
+    #[cfg(unix)]
+    let _ = rustix::process::setsid();
+
+    let socket = ipc::socket_path()?;
+    match Listener::bind(&socket) {
+        Ok(listener) => mux::serve(listener, socket, mux::REATTACH_GRACE),
+        // Another GUI started one at the same moment. Both can use it.
+        Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}

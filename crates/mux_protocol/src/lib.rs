@@ -1,0 +1,352 @@
+//! Messages exchanged between the mux process and its clients.
+//!
+//! postcard encodes by field order, so any change to these types needs a `PROTOCOL` bump.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{self, Read, Write},
+    path::PathBuf,
+};
+
+pub const PROTOCOL: u16 = 1;
+pub const MIN_PROTOCOL: u16 = 1;
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+pub type PaneId = u64;
+pub type FrameVersion = u64;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Envelope {
+    Request {
+        id: u64,
+        body: Request,
+    },
+    Response {
+        id: u64,
+        body: Result<Response, MuxError>,
+    },
+    Event {
+        seq: u64,
+        body: Event,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    Hello {
+        protocol: u16,
+        app_version: String,
+        role: ClientRole,
+    },
+    GetState,
+    SpawnPane {
+        cmd: Option<Vec<String>>,
+        cwd: Option<PathBuf>,
+        env: Vec<(String, String)>,
+        size: GridSize,
+    },
+    ClosePane {
+        pane: PaneId,
+    },
+    Resize {
+        pane: PaneId,
+        size: GridSize,
+    },
+    Input {
+        pane: PaneId,
+        data: Vec<u8>,
+    },
+    GetFrame {
+        pane: PaneId,
+        since: FrameVersion,
+    },
+    Scroll {
+        pane: PaneId,
+        to: ScrollTo,
+    },
+    /// Asks the mux to close this connection. There is no response.
+    Detach,
+    /// Ends every session, unless another GUI is still attached. A client that just disconnects
+    /// leaves the mux running for a grace period.
+    Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Response {
+    Hello {
+        protocol: u16,
+        min_protocol: u16,
+        app_version: String,
+    },
+    Ok,
+    State {
+        panes: Vec<PaneInfo>,
+    },
+    Pane(PaneId),
+    Frame(Frame),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// Sent once, then held back until the client asks for the next frame.
+    PaneDirty {
+        pane: PaneId,
+    },
+    TitleChanged {
+        pane: PaneId,
+        title: String,
+    },
+    Bell {
+        pane: PaneId,
+    },
+    ClipboardStore {
+        pane: PaneId,
+        text: String,
+    },
+    Exited {
+        pane: PaneId,
+        code: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum MuxError {
+    ProtocolMismatch { mux: u16, min: u16 },
+    NotFound { pane: PaneId },
+    InvalidArgument { field: String, reason: String },
+    Io { message: String },
+}
+
+impl std::fmt::Display for MuxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProtocolMismatch { mux, min } => {
+                write!(f, "mux speaks protocol {min} to {mux}")
+            }
+            Self::NotFound { pane } => write!(f, "pane {pane} not found"),
+            Self::InvalidArgument { field, reason } => write!(f, "invalid {field}: {reason}"),
+            Self::Io { message } => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MuxError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientRole {
+    Gui,
+    McpBridge,
+    Cli,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneInfo {
+    pub id: PaneId,
+    pub title: String,
+    pub size: GridSize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSize {
+    pub cols: u16,
+    pub rows: u16,
+    /// Cell width and height in device pixels.
+    pub cell_px: (u16, u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrollTo {
+    Bottom,
+    /// Positive values move towards older output.
+    Delta(i32),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub version: FrameVersion,
+    pub cols: u16,
+    pub rows: u16,
+    /// Rows changed since the requested version, keyed by viewport index.
+    pub changed: Vec<(u16, Row)>,
+    /// `None` when scrolled out of view.
+    pub cursor: Option<Cursor>,
+    pub modes: Modes,
+    pub scroll: ScrollInfo,
+}
+
+/// Runs in column order. Trailing blank cells are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Row {
+    pub runs: Vec<Run>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Run {
+    pub col: u16,
+    /// Grid columns covered, so a double-width character counts as two.
+    pub cols: u16,
+    pub text: String,
+    pub kind: RunKind,
+    pub style: Style,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunKind {
+    /// One `char` per column.
+    Narrow,
+    /// One `char` per two columns.
+    Wide,
+    /// A single cell holding a base character plus combining characters.
+    Cluster,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Style {
+    pub fg: Color,
+    pub bg: Color,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
+    pub inverse: bool,
+    pub hidden: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            fg: Color::Foreground,
+            bg: Color::Background,
+            bold: false,
+            dim: false,
+            italic: false,
+            underline: false,
+            strikeout: false,
+            inverse: false,
+            hidden: false,
+        }
+    }
+}
+
+/// Theme colors stay symbolic. The client resolves them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Color {
+    Foreground,
+    Background,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub row: u16,
+    pub col: u16,
+    pub shape: CursorShape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorShape {
+    Block,
+    Underline,
+    Beam,
+    HollowBlock,
+    /// Not drawn, but input methods still compose at its position.
+    Hidden,
+}
+
+/// Terminal modes the client needs to encode input.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Modes {
+    pub app_cursor: bool,
+    pub bracketed_paste: bool,
+    pub alt_screen: bool,
+    pub alternate_scroll: bool,
+    pub mouse_click: bool,
+    pub mouse_drag: bool,
+    pub mouse_motion: bool,
+    pub mouse_sgr: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrollInfo {
+    /// Lines scrolled up from the bottom.
+    pub offset: u32,
+    pub history: u32,
+}
+
+pub fn write_message(writer: &mut impl Write, message: &Envelope) -> io::Result<()> {
+    let body = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    if body.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "message exceeds the frame limit",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(4 + body.len());
+    bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&body);
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+pub fn read_message(reader: &mut impl Read) -> io::Result<Envelope> {
+    let mut len = [0; 4];
+    reader.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message exceeds the frame limit",
+        ));
+    }
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body)?;
+    postcard::from_bytes(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip_back_to_back() {
+        let messages = [
+            Envelope::Request {
+                id: 7,
+                body: Request::Input {
+                    pane: 1,
+                    data: "한글\r".into(),
+                },
+            },
+            Envelope::Response {
+                id: 7,
+                body: Err(MuxError::NotFound { pane: 1 }),
+            },
+        ];
+        let mut bytes = Vec::new();
+        for message in &messages {
+            write_message(&mut bytes, message).unwrap();
+        }
+        let mut reader = bytes.as_slice();
+        for message in &messages {
+            assert_eq!(&read_message(&mut reader).unwrap(), message);
+        }
+        assert_eq!(
+            read_message(&mut reader).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn oversized_and_malformed_frames_are_rejected() {
+        let oversized = (MAX_FRAME_BYTES as u32 + 1).to_le_bytes();
+        let malformed = [1, 0, 0, 0, 0xff];
+        for bytes in [&oversized[..], &malformed[..]] {
+            assert_eq!(
+                read_message(&mut &bytes[..]).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+}
