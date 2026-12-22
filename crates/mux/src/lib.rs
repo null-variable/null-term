@@ -7,7 +7,7 @@ mod pane;
 use ipc::{Listener, Stream};
 use mux_protocol::{
     ClientRole, Envelope, Event, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneId, PaneInfo,
-    Request, Response, SpawnTarget, SplitTree, Tab, read_message, write_message,
+    Request, Response, SpawnTarget, SplitTree, Tab, TabId, read_message, write_message,
 };
 use pane::Pane;
 use std::{
@@ -82,6 +82,30 @@ impl State {
         self.broadcast(Event::Exited { pane: id, code });
         self.announce_layout();
         pane
+    }
+
+    fn set_layout(&mut self, id: TabId, layout: SplitTree) -> Result<(), MuxError> {
+        let invalid = |field: &str, reason: &str| MuxError::InvalidArgument {
+            field: field.into(),
+            reason: reason.into(),
+        };
+        let sorted = |layout: &SplitTree| {
+            let mut panes = layout.panes();
+            panes.sort_unstable();
+            panes
+        };
+        let tab = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == id)
+            .ok_or_else(|| invalid("tab", "not found"))?;
+        // A pane can open or close while the client rearranges the old layout.
+        if sorted(&tab.layout) != sorted(&layout) {
+            return Err(invalid("layout", "must hold the tab's panes"));
+        }
+        tab.layout = layout;
+        self.announce_layout();
+        Ok(())
     }
 
     fn announce_layout(&mut self) {
@@ -278,12 +302,7 @@ impl Mux {
                 check_size(size)?;
                 if let SpawnTarget::Split { pane, ratio, .. } = target {
                     self.pane(pane)?;
-                    if !(ratio > 0. && ratio < 1.) {
-                        return Err(MuxError::InvalidArgument {
-                            field: "ratio".into(),
-                            reason: "must be between 0 and 1".into(),
-                        });
-                    }
+                    check_ratio(ratio)?;
                 }
                 let id = self.state.lock().unwrap().next_id();
                 env.push(("NULL_TERM_PANE_ID".into(), id.to_string()));
@@ -297,6 +316,11 @@ impl Mux {
             }
             Request::ClosePane { pane } => {
                 self.pane(pane)?.kill();
+                Ok(Response::Ok)
+            }
+            Request::SetLayout { tab, layout } => {
+                layout.ratios().into_iter().try_for_each(check_ratio)?;
+                self.state.lock().unwrap().set_layout(tab, layout)?;
                 Ok(Response::Ok)
             }
             Request::Resize { pane, size } => {
@@ -382,6 +406,16 @@ impl Mux {
         }
         self.broadcast(Event::PaneDirty { pane: id });
     }
+}
+
+fn check_ratio(ratio: f32) -> Result<(), MuxError> {
+    if ratio > 0. && ratio < 1. {
+        return Ok(());
+    }
+    Err(MuxError::InvalidArgument {
+        field: "ratio".into(),
+        reason: "must be between 0 and 1".into(),
+    })
 }
 
 fn check_size(size: GridSize) -> Result<(), MuxError> {

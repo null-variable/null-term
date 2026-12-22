@@ -1,18 +1,18 @@
 //! The window's content: a tab bar and the active tab's panes.
 
-use crate::tabs::{OpenTab, Side, Tabs, neighbour, places};
+use crate::tabs::{OpenTab, Side, Tabs, dividers, neighbour, places};
 use futures::{
     StreamExt,
     channel::{mpsc::UnboundedReceiver, oneshot},
 };
 use gpui::{
-    Action, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Window, actions, div, prelude::FluentBuilder, px, relative, rgb,
+    Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Focusable,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Subscription, Window, actions, div, prelude::FluentBuilder, px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
-    Event, GridSize, PaneId, PaneInfo, Request, Response, SpawnTarget, SplitDir, Tab,
+    Event, GridSize, PaneId, PaneInfo, Request, Response, SpawnTarget, SplitDir, Tab, TabId,
 };
 use std::{collections::HashMap, sync::Arc};
 use terminal_view::TerminalView;
@@ -38,6 +38,14 @@ actions!(
 #[action(namespace = workspace, no_json)]
 struct ActivateTab(usize);
 
+/// Drags one of the tab's dividers.
+struct DividerDrag {
+    tab: TabId,
+    index: usize,
+}
+
+/// How wide the area around a divider that takes the mouse is.
+const DIVIDER_GRIP: f32 = 7.;
 const KEY_CONTEXT: &str = "Workspace";
 const DEFAULT_TITLE: &str = "null-term";
 /// Only until the first layout measures the pane.
@@ -317,6 +325,32 @@ impl Workspace {
         }
     }
 
+    /// The panes move when the mux announces the new layout.
+    fn drag_divider(&self, event: &DragMoveEvent<DividerDrag>, cx: &App) {
+        let &DividerDrag { tab, index } = event.drag(cx);
+        let Some(tab) = self.tabs.active().filter(|active| active.id == tab) else {
+            return;
+        };
+        let Some(divider) = dividers(&tab.layout).get(index).copied() else {
+            return;
+        };
+        let at = event.event.position - event.bounds.origin;
+        let size = event.bounds.size;
+        let ratio = divider.ratio_at(at.x / size.width, at.y / size.height);
+        if ratio.is_finite() && ratio != divider.ratio {
+            let mut layout = tab.layout.clone();
+            layout.set_ratio(index, ratio);
+            // Fails only when a pane opened or closed meanwhile, and the next move tries again.
+            self.client.request(
+                Request::SetLayout {
+                    tab: tab.id,
+                    layout,
+                },
+                |_| {},
+            );
+        }
+    }
+
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.activate(index);
         self.show_active(window, cx);
@@ -405,12 +439,44 @@ impl Render for Workspace {
                 .child(view);
             Some(pane)
         });
+        let grips = self.tabs.active().into_iter().flat_map(|tab| {
+            let id = tab.id;
+            let dividers = dividers(&tab.layout).into_iter().enumerate();
+            dividers.map(move |(index, divider)| {
+                let area = divider.area;
+                let grip = div()
+                    .id(("divider", index))
+                    .absolute()
+                    .occlude()
+                    .on_drag(DividerDrag { tab: id, index }, |_, _, _, cx| {
+                        cx.new(|_| Empty)
+                    });
+                match divider.dir {
+                    SplitDir::Right => grip
+                        .left(relative(area.x + area.width * divider.ratio))
+                        .ml(px(-DIVIDER_GRIP / 2.))
+                        .w(px(DIVIDER_GRIP))
+                        .top(relative(area.y))
+                        .h(relative(area.height))
+                        .cursor_col_resize(),
+                    SplitDir::Down => grip
+                        .top(relative(area.y + area.height * divider.ratio))
+                        .mt(px(-DIVIDER_GRIP / 2.))
+                        .h(px(DIVIDER_GRIP))
+                        .left(relative(area.x))
+                        .w(relative(area.width))
+                        .cursor_row_resize(),
+                }
+            })
+        });
         let panes = div()
+            .on_drag_move(cx.listener(|this, event, _, cx| this.drag_divider(event, cx)))
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .children(panes);
+            .children(panes)
+            .children(grips);
         let tab_bar = (self.tabs.list().len() > 1).then(|| self.tab_bar(cx));
         div()
             .size_full()
@@ -470,7 +536,7 @@ impl Render for Workspace {
 mod tests {
     use super::*;
     use crate::gui::{attach, connect};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
     use std::{
         thread,
         time::{Duration, Instant},
@@ -544,6 +610,25 @@ mod tests {
 
         cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
         wait_for(&workspace, cx, &[2], (0, 1));
+
+        let size = cx.update(|window, _| window.viewport_size());
+        let at = |share: f32| point(size.width * share, size.height * 0.5);
+        cx.simulate_mouse_down(at(0.5), MouseButton::Left, Modifiers::none());
+        for share in [0.4, 0.25] {
+            cx.simulate_mouse_move(at(share), MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(at(0.25), MouseButton::Left, Modifiers::none());
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let ratios =
+                workspace.read_with(cx, |this, _| this.tabs.active().unwrap().layout.ratios());
+            if (ratios[0] - 0.25).abs() < 0.01 {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "the divider is at {ratios:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
         cx.simulate_keystrokes(key("cmd-shift-d", "ctrl-shift-e"));
         wait_for(&workspace, cx, &[3], (0, 2));
         cx.simulate_keystrokes(key("cmd-alt-up", "ctrl-alt-up"));

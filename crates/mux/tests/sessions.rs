@@ -3,7 +3,7 @@
 use ipc::{Client, Listener};
 use mux_protocol::{
     ClientRole, Event, Frame, GridSize, PaneId, Request, Response, ScrollTo, SpawnTarget, SplitDir,
-    Tab, TextPoint, TextRange,
+    SplitTree, Tab, TextPoint, TextRange,
 };
 use std::{
     io,
@@ -210,6 +210,43 @@ fn tabs_and_splits_follow_their_panes() {
         assert_eq!(announced, left);
     }
     assert_eq!(tabs(&client).len(), 1);
+}
+
+#[test]
+fn a_tab_is_rearranged_only_with_its_own_panes() {
+    let (socket, _mux) = start("layout", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let first = spawn(&client, &["/bin/cat"]);
+    let dir = SplitDir::Right;
+    let target = SpawnTarget::Split {
+        pane: first,
+        dir,
+        ratio: 0.5,
+    };
+    let response = client.call(spawn_request(target, &["/bin/cat"])).unwrap();
+    let Response::Pane(second) = response else {
+        panic!("expected a pane");
+    };
+    let tab = tabs(&client)[0].id;
+    let layout = |a, b, ratio| {
+        let mut tree = SplitTree::Pane(a);
+        assert!(tree.split(a, b, SplitDir::Down, ratio));
+        tree
+    };
+    let set = |tab, layout| client.call(Request::SetLayout { tab, layout });
+
+    let wanted = layout(second, first, 0.3);
+    assert_eq!(set(tab, wanted.clone()).unwrap(), Response::Ok);
+    for (tab, layout) in [
+        (tab, layout(first, second, 1.)),
+        (tab, layout(first, first, 0.5)),
+        (tab, layout(first, 999, 0.5)),
+        (tab, SplitTree::Pane(first)),
+        (999, layout(first, second, 0.5)),
+    ] {
+        assert!(set(tab, layout).is_err());
+    }
+    assert_eq!(tabs(&client)[0].layout, wanted);
 }
 
 #[test]

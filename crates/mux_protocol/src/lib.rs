@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 3;
-pub const MIN_PROTOCOL: u16 = 3;
+pub const PROTOCOL: u16 = 4;
+pub const MIN_PROTOCOL: u16 = 4;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -51,6 +51,11 @@ pub enum Request {
     },
     ClosePane {
         pane: PaneId,
+    },
+    /// Rearranges a tab. The layout must hold the panes the tab has now.
+    SetLayout {
+        tab: TabId,
+        layout: SplitTree,
     },
     Resize {
         pane: PaneId,
@@ -117,7 +122,7 @@ pub enum Event {
         pane: PaneId,
         code: u32,
     },
-    /// Every tab in order, sent whenever a pane opens or closes.
+    /// Every tab in order, sent whenever a pane opens or closes or a tab is rearranged.
     LayoutChanged {
         tabs: Vec<Tab>,
     },

@@ -103,8 +103,42 @@ pub enum Side {
     Down,
 }
 
+/// The line between the two sides of a split.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Divider {
+    pub dir: SplitDir,
+    pub ratio: f32,
+    /// What the split divides.
+    pub area: Area,
+}
+
+impl Divider {
+    /// The ratio that puts the line at this point of the pane area, keeping both sides visible.
+    pub fn ratio_at(&self, x: f32, y: f32) -> f32 {
+        let ratio = match self.dir {
+            SplitDir::Right => (x - self.area.x) / self.area.width,
+            SplitDir::Down => (y - self.area.y) / self.area.height,
+        };
+        ratio.clamp(0.05, 0.95)
+    }
+}
+
 pub fn places(layout: &SplitTree) -> Vec<(PaneId, Area)> {
-    fn place(tree: &SplitTree, area: Area, places: &mut Vec<(PaneId, Area)>) {
+    arrange(layout).0
+}
+
+/// In the order of [`SplitTree::ratios`].
+pub fn dividers(layout: &SplitTree) -> Vec<Divider> {
+    arrange(layout).1
+}
+
+fn arrange(layout: &SplitTree) -> (Vec<(PaneId, Area)>, Vec<Divider>) {
+    fn place(
+        tree: &SplitTree,
+        area: Area,
+        places: &mut Vec<(PaneId, Area)>,
+        dividers: &mut Vec<Divider>,
+    ) {
         match tree {
             SplitTree::Pane(id) => places.push((*id, area)),
             SplitTree::Split {
@@ -113,6 +147,11 @@ pub fn places(layout: &SplitTree) -> Vec<(PaneId, Area)> {
                 first,
                 second,
             } => {
+                dividers.push(Divider {
+                    dir: *dir,
+                    ratio: *ratio,
+                    area,
+                });
                 let (mut a, mut b) = (area, area);
                 match dir {
                     SplitDir::Right => {
@@ -126,8 +165,8 @@ pub fn places(layout: &SplitTree) -> Vec<(PaneId, Area)> {
                         b.height -= a.height;
                     }
                 }
-                place(first, a, places);
-                place(second, b, places);
+                place(first, a, places, dividers);
+                place(second, b, places, dividers);
             }
         }
     }
@@ -137,9 +176,9 @@ pub fn places(layout: &SplitTree) -> Vec<(PaneId, Area)> {
         width: 1.,
         height: 1.,
     };
-    let mut found = Vec::new();
-    place(layout, whole, &mut found);
-    found
+    let (mut places, mut dividers) = (Vec::new(), Vec::new());
+    place(layout, whole, &mut places, &mut dividers);
+    (places, dividers)
 }
 
 /// The pane across the middle of that side of `pane`.
@@ -195,6 +234,18 @@ mod tests {
                 (3, area(0.5, 0.25, 0.5, 0.75)),
             ]
         );
+    }
+
+    #[test]
+    fn dividers_follow_the_pointer_within_their_split() {
+        let layout = layout();
+        let dividers = dividers(&layout);
+        let ratios: Vec<_> = dividers.iter().map(|divider| divider.ratio).collect();
+        assert_eq!(ratios, layout.ratios());
+        assert_eq!(dividers[0].ratio_at(0.25, 0.9), 0.25);
+        assert_eq!(dividers[1].ratio_at(0.1, 0.75), 0.75);
+        assert_eq!(dividers[0].ratio_at(-1., 0.), 0.05);
+        assert_eq!(dividers[1].ratio_at(0., 2.), 0.95);
     }
 
     #[test]
