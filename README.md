@@ -10,7 +10,7 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 - **Remote and files**: SSH and Teleport hosts, SFTP and FTP/FTPS file panel in one app.
 - **Customizable**: themes, fonts, cursor, backgrounds, and per-host appearance rules.
 
-> Status: design stage. No release yet.
+> Status: early development. No release yet.
 
 ## License
 
