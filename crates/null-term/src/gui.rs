@@ -25,6 +25,13 @@ const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
     let (client, events) = connect_or_start_mux(&ipc::socket_path()?)?;
+    // The first shell needs the settings before the app runs. With a mistake in them, the mux keeps
+    // what it has.
+    if let Some(Ok(config)) = config::dir().map(|dir| config::load(&dir)) {
+        client
+            .call(configure(&config.terminal))
+            .context("could not apply the settings")?;
+    }
     let state = attach(&client)?;
     let client = Arc::new(client);
     gpui_platform::application().run(move |cx| start(client, state, events, cx));
@@ -35,7 +42,15 @@ fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, 
     terminal_view::init(cx);
     keymap::init(cx);
     if let Some(dir) = config::dir() {
-        settings::init(dir, cx);
+        let client = client.clone();
+        let configure = move |terminal: &config::Terminal| {
+            client.request(configure(terminal), |result| {
+                if let Err(error) = result {
+                    eprintln!("could not apply the settings: {error}");
+                }
+            });
+        };
+        settings::init(dir, configure, cx);
     }
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| {
@@ -58,6 +73,13 @@ fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, 
     .detach();
 
     windows::open(client, state, events, cx);
+}
+
+fn configure(terminal: &config::Terminal) -> Request {
+    Request::Configure {
+        shell: terminal.shell.clone(),
+        scrollback: terminal.scrollback,
+    }
 }
 
 /// Picks up the session a lost GUI left behind, or starts a shell.

@@ -18,11 +18,13 @@ struct Settings {
     /// The last settings without a mistake.
     config: Config,
     problem: Option<SharedString>,
+    /// Passes on the settings that the mux applies.
+    configure: Box<dyn Fn(&config::Terminal)>,
 }
 
 impl Global for Settings {}
 
-pub fn init(dir: PathBuf, cx: &mut App) {
+pub fn init(dir: PathBuf, configure: impl Fn(&config::Terminal) + 'static, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     // Watching starts before the first read, so no change is missed.
     let watcher = watch(&dir, move || {
@@ -31,6 +33,7 @@ pub fn init(dir: PathBuf, cx: &mut App) {
     cx.set_global(Settings {
         config: Config::default(),
         problem: None,
+        configure: Box::new(configure),
     });
     update(config::load(&dir), cx);
     let watcher = match watcher {
@@ -72,6 +75,7 @@ fn update(result: Result<Config, String>, cx: &mut App) {
     let settings = cx.global_mut::<Settings>();
     match result {
         Ok((keys, config)) => {
+            (settings.configure)(&config.terminal);
             settings.config = config;
             settings.problem = None;
             keymap::apply(keys, cx);
@@ -102,7 +106,7 @@ pub fn problem(cx: &App) -> Option<SharedString> {
 mod tests {
     use super::*;
     use gpui::{Keystroke, TestAppContext};
-    use std::{thread, time::Instant};
+    use std::{cell::Cell, rc::Rc, thread, time::Instant};
 
     fn wait_until(cx: &mut TestAppContext, what: &str, done: impl Fn(&App) -> bool) {
         let start = Instant::now();
@@ -120,11 +124,15 @@ mod tests {
         cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("nt-settings-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        let scrollback = Rc::new(Cell::new(0));
+        let configured = scrollback.clone();
         cx.update(|cx| {
             terminal_view::init(cx);
             keymap::init(cx);
-            init(dir.clone(), cx);
+            let configure = move |terminal: &config::Terminal| configured.set(terminal.scrollback);
+            init(dir.clone(), configure, cx);
         });
+        assert_eq!(scrollback.get(), 10_000);
         let size = |cx: &App| terminal_view::appearance(cx).font.size;
         let cursor = |cx: &App| terminal_view::appearance(cx).colors.cursor;
         assert_eq!(cx.update(|cx| size(cx)), 13.);
@@ -167,6 +175,15 @@ mod tests {
             problem(cx).is_some_and(|problem| problem.contains("tab::old"))
         });
         assert_eq!(cx.update(|cx| f5(cx)), Some("workspace::NewTab"));
+        fs::write(&config, "terminal.scrollback = 5").unwrap();
+        wait_until(cx, "the scrollback did not apply", |_| {
+            scrollback.get() == 5
+        });
+        fs::write(&config, "terminal.scrollback = -5").unwrap();
+        wait_until(cx, "the bad scrollback was not reported", |cx| {
+            problem(cx).is_some()
+        });
+        assert_eq!(scrollback.get(), 5);
         fs::write(&config, "").unwrap();
         wait_until(cx, "the key is still bound", |cx| {
             f5(cx).is_none() && problem(cx).is_none()

@@ -28,7 +28,8 @@ use std::{
     time::Instant,
 };
 
-const SCROLLBACK_LINES: usize = 10_000;
+/// How many lines a new terminal keeps above the screen.
+pub const SCROLLBACK_LINES: u32 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TermEvent {
@@ -62,6 +63,13 @@ impl Dimensions for Size {
     }
 }
 
+fn options(scrollback: usize) -> Config {
+    Config {
+        scrolling_history: scrollback,
+        ..Config::default()
+    }
+}
+
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
@@ -70,6 +78,8 @@ pub struct Terminal {
     version: FrameVersion,
     /// Version at which each viewport row last changed.
     row_versions: Vec<FrameVersion>,
+    /// The most lines kept above the screen, packed or not.
+    scrollback: usize,
     /// The oldest scrollback lines, which the grid no longer holds.
     packed: VecDeque<PackedRow>,
     /// Sits in the first cell of the line after the packed ones. The grid does not report that a
@@ -81,20 +91,32 @@ impl Terminal {
     pub fn new(size: GridSize) -> Self {
         let size = clamp(size);
         let listener = Listener::default();
-        let config = Config {
-            scrolling_history: SCROLLBACK_LINES,
-            ..Config::default()
-        };
+        let scrollback = SCROLLBACK_LINES as usize;
         Self {
-            term: Term::new(config, &Size(size), listener.clone()),
+            term: Term::new(options(scrollback), &Size(size), listener.clone()),
             parser: Processor::new(),
             listener,
             size,
             version: 1,
             row_versions: vec![1; size.rows as usize],
+            scrollback,
             packed: VecDeque::new(),
             marker: Arc::default(),
         }
+    }
+
+    /// Drops the oldest lines over the new limit.
+    pub fn set_scrollback(&mut self, lines: u32) {
+        let lines = lines as usize;
+        if lines == self.scrollback {
+            return;
+        }
+        self.scrollback = lines;
+        self.term.set_options(options(lines));
+        // Only repeats the title.
+        self.listener.0.lock().unwrap().clear();
+        self.trim_packed();
+        self.stamp_damage();
     }
 
     /// Moves the scrollback into a compact form, unless it is on screen. Packing a line takes about
@@ -111,7 +133,7 @@ impl Terminal {
         self.packed
             .extend(lines.map(|line| PackedRow::new(&grid[Line(line)])));
         grid.update_history(1);
-        grid.update_history(SCROLLBACK_LINES);
+        grid.update_history(self.scrollback);
         let first = &mut grid[Line(-1)][Column(0)];
         // Equal content in a new allocation, which tells it apart from every other cell.
         self.marker = Arc::new(first.extra.as_deref().cloned().unwrap_or_default());
@@ -138,7 +160,7 @@ impl Terminal {
         for (line, row) in (-(history as i32)..).zip(&packed) {
             row.unpack(&mut grid[Line(line)]);
         }
-        grid.update_history(SCROLLBACK_LINES);
+        grid.update_history(self.scrollback);
         if let Some(alt) = alt {
             self.term.swap_alt();
             *self.term.grid_mut() = alt;
@@ -155,7 +177,7 @@ impl Terminal {
         let first = &grid[Line(-(history as i32))][Column(0)];
         let has_marker = first.extra.as_ref();
         if has_marker.is_some_and(|extra| Arc::ptr_eq(extra, &self.marker)) {
-            let excess = (self.packed.len() + history).saturating_sub(SCROLLBACK_LINES);
+            let excess = (self.packed.len() + history).saturating_sub(self.scrollback);
             self.packed.drain(..excess);
         } else {
             self.packed = VecDeque::new();
@@ -749,6 +771,42 @@ mod tests {
             packing.pack();
             check(&mut plain, &mut packing, name);
             assert!(plain.text(all) == packing.text(all), "text after {name}");
+        }
+    }
+
+    #[test]
+    fn the_scrollback_can_get_shorter_and_longer() {
+        let output = |lines: std::ops::Range<u32>| -> String {
+            lines.map(|i| format!("line {i}\r\n")).collect()
+        };
+        for (packed, alt) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut term = terminal(20, 4);
+            term.advance(output(0..100).as_bytes());
+            if packed {
+                term.pack();
+            }
+            if alt {
+                term.advance(b"\x1b[?1049h");
+            }
+            term.set_scrollback(10);
+            if alt {
+                term.advance(b"\x1b[?1049l");
+            }
+            let mut check = |history: u32, first: &str| {
+                assert_eq!(term.frame(0).scroll.history, history, "{packed} {alt}");
+                let start = TextPoint { line: 0, col: 0 };
+                let end = TextPoint { line: 0, col: 19 };
+                let block = false;
+                let text = term.text(TextRange { start, end, block });
+                assert_eq!(text, first, "{packed} {alt}");
+            };
+            // Three lines and the cursor's are on the screen.
+            check(10, "line 87");
+            term.set_scrollback(20);
+            term.advance(output(100..115).as_bytes());
+            assert_eq!(term.frame(0).scroll.history, 20, "{packed} {alt}");
+            term.set_scrollback(0);
+            assert_eq!(term.frame(0).scroll.history, 0, "{packed} {alt}");
         }
     }
 

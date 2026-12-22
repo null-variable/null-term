@@ -369,6 +369,40 @@ fn only_a_waiting_shell_closes_without_force() {
 }
 
 #[test]
+fn settings_apply_to_open_and_new_panes() {
+    let (socket, _mux) = start("configure", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let configure = |scrollback| {
+        client.call(Request::Configure {
+            shell: Some("/bin/sh".into()),
+            scrollback,
+        })
+    };
+    let script = "seq 1 50; printf end; exec cat";
+    let open = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, open, "end");
+    assert!(frame(&client, open).scroll.history > 7);
+    assert!(configure(1_000_001).is_err());
+    configure(7).unwrap();
+    assert_eq!(frame(&client, open).scroll.history, 7);
+    let new = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, new, "end");
+    assert_eq!(frame(&client, new).scroll.history, 7);
+
+    let mut request = spawn_request(SpawnTarget::NewTab { window: None }, &[]);
+    if let Request::SpawnPane { cmd, .. } = &mut request {
+        *cmd = None;
+    }
+    let Response::Pane(shell) = client.call(request).unwrap() else {
+        panic!("expected a pane");
+    };
+    let data = b"echo $SHELL $0\r".to_vec();
+    client.call(Request::Input { pane: shell, data }).unwrap();
+    // The dash marks a login shell.
+    wait_for_text(&client, shell, "/bin/sh -");
+}
+
+#[test]
 fn panes_move_between_tabs() {
     let (socket, _mux) = start("move", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

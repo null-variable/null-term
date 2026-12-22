@@ -27,6 +27,7 @@ use term::TermEvent;
 /// How long sessions survive without a GUI.
 pub const REATTACH_GRACE: Duration = Duration::from_secs(60);
 const MAX_GRID_SIDE: u16 = 4096;
+const MAX_SCROLLBACK: u32 = 1_000_000;
 
 struct Mux {
     socket: PathBuf,
@@ -40,7 +41,23 @@ struct State {
     panes: BTreeMap<PaneId, Arc<Pane>>,
     tabs: Vec<Tab>,
     clients: HashMap<u64, Client>,
+    settings: Settings,
     stopping: bool,
+}
+
+/// What `Request::Configure` sets.
+struct Settings {
+    shell: Option<String>,
+    scrollback: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            shell: None,
+            scrollback: term::SCROLLBACK_LINES,
+        }
+    }
 }
 
 impl State {
@@ -52,6 +69,8 @@ impl State {
     /// Changes to the layout are announced under the same lock, so clients see them in order.
     fn add_pane(&mut self, pane: Arc<Pane>, target: SpawnTarget) {
         let id = pane.id;
+        // Under the state lock, so a change of the settings meanwhile is not missed.
+        pane.term.lock().set_scrollback(self.settings.scrollback);
         self.panes.insert(id, pane);
         let (placed, window) = match target {
             SpawnTarget::NewTab { window } => (false, window),
@@ -384,9 +403,27 @@ impl Mux {
                 }
                 Ok(Response::Ok)
             }
+            Request::Configure { shell, scrollback } => {
+                if scrollback > MAX_SCROLLBACK {
+                    return Err(MuxError::InvalidArgument {
+                        field: "scrollback".into(),
+                        reason: format!("at most {MAX_SCROLLBACK} lines"),
+                    });
+                }
+                let panes: Vec<_> = {
+                    let mut state = self.state.lock().unwrap();
+                    state.settings = Settings { shell, scrollback };
+                    state.panes.values().cloned().collect()
+                };
+                for pane in panes {
+                    pane.term.lock().set_scrollback(scrollback);
+                    self.broadcast(Event::PaneDirty { pane: pane.id });
+                }
+                Ok(Response::Ok)
+            }
             Request::SpawnPane {
                 target,
-                cmd,
+                mut cmd,
                 cwd,
                 mut env,
                 size,
@@ -408,6 +445,15 @@ impl Mux {
                     self.socket.to_string_lossy().into_owned(),
                 ));
                 let is_shell = cmd.is_none();
+                let shell = self.state.lock().unwrap().settings.shell.clone();
+                if let Some(shell) = shell.filter(|_| is_shell) {
+                    if cfg!(windows) {
+                        cmd = Some(vec![shell]);
+                    } else {
+                        // Decides which login shell runs. First, so the client's own value wins.
+                        env.insert(0, ("SHELL".into(), shell));
+                    }
+                }
                 let pty = pty::spawn(cmd, cwd, &env, size).map_err(io_error)?;
                 Pane::start(self, id, pty, size, target, is_shell);
                 Ok(Response::Pane(id))

@@ -15,6 +15,7 @@ pub use theme::Colors;
 
 const FILE: &str = "config.toml";
 const DEFAULT_PROFILE: &str = "default";
+const AUTO_SHELL: &str = "auto";
 const DEFAULT_FAMILY: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else if cfg!(windows) {
@@ -30,6 +31,7 @@ const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
     include_str!("../../../assets/keymaps/linux.toml")
 };
 pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
+const MAX_SCROLLBACK: u32 = 1_000_000;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +57,15 @@ impl Default for Font {
             fallback: Vec::new(),
         }
     }
+}
+
+/// How the mux runs terminals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terminal {
+    /// The full path of a program, or `None` for the user's login shell.
+    pub shell: Option<String>,
+    /// Lines kept above the screen.
+    pub scrollback: u32,
 }
 
 /// The names of keys and actions are not checked here.
@@ -99,6 +110,7 @@ impl TryFrom<KeyBindingTable> for KeyBinding {
 pub struct Config {
     pub dark: Arc<Appearance>,
     pub light: Arc<Appearance>,
+    pub terminal: Terminal,
     /// The defaults, then the user's. Later ones win.
     pub keybindings: Vec<KeyBinding>,
 }
@@ -115,7 +127,24 @@ impl Default for Config {
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     appearance: AppearanceTable,
+    terminal: TerminalTable,
     keybindings: Vec<KeyBinding>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TerminalTable {
+    shell: String,
+    scrollback: u32,
+}
+
+impl Default for TerminalTable {
+    fn default() -> Self {
+        Self {
+            shell: AUTO_SHELL.into(),
+            scrollback: 10_000,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -210,13 +239,45 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         }
         ThemeChoice::BySystem { dark, light } => (appearance(&dark)?, appearance(&light)?),
     };
+    let terminal = terminal(file.terminal)?;
     let mut keybindings = parse::<ConfigFile>(DEFAULT_KEYMAP, "the default keymap")?.keybindings;
     keybindings.extend(file.keybindings);
     Ok(Config {
         dark,
         light,
+        terminal,
         keybindings,
     })
+}
+
+fn terminal(table: TerminalTable) -> Result<Terminal, String> {
+    let TerminalTable { shell, scrollback } = table;
+    if scrollback > MAX_SCROLLBACK {
+        return Err(format!(
+            "{FILE}: the scrollback can be at most {MAX_SCROLLBACK} lines"
+        ));
+    }
+    let shell = (shell != AUTO_SHELL).then_some(shell);
+    // Checked here, because without a shell to run no window could open.
+    if let Some(shell) = &shell
+        && !is_program(Path::new(shell))
+    {
+        return Err(format!(
+            "{FILE}: the shell must be \"{AUTO_SHELL}\" or the full path of a program, not \"{shell}\""
+        ));
+    }
+    Ok(Terminal { shell, scrollback })
+}
+
+fn is_program(path: &Path) -> bool {
+    let Ok(file) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&file.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    path.is_absolute() && file.is_file() && runs
 }
 
 fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, String> {
@@ -321,6 +382,17 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_and_scrollback_can_be_set() {
+        let auto = Config::default().terminal;
+        assert_eq!((auto.shell, auto.scrollback), (None, 10_000));
+        // Any program will do, and this one exists on every system.
+        let shell = env::current_exe().unwrap().to_str().unwrap().to_owned();
+        let text = format!("[terminal]\nshell = '{shell}'\nscrollback = 1000000");
+        let set = load_files("terminal", &[(FILE, &text)]).unwrap().terminal;
+        assert_eq!((set.shell, set.scrollback), (Some(shell), 1_000_000));
+    }
+
+    #[test]
     fn the_users_keys_follow_the_defaults() {
         let text = r#"
             [[keybindings]]
@@ -375,6 +447,10 @@ mod tests {
                 config("appearance.profiles.default.font.size = nan"),
                 "from 4 to 128",
             ),
+            (config("terminal.scrollback = 1000001"), "at most 1000000"),
+            (config("terminal.scrollback = -1"), "line 1: "),
+            (config("terminal.shell = \"zsh\""), "not \"zsh\""),
+            (config("terminal.shell = \"/\""), "not \"/\""),
             (
                 theme("[terminal]\ncursor = \"red\""),
                 "themes/mine.toml, line 2: \"red\" is not a color",

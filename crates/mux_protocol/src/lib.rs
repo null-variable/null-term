@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 9;
-pub const MIN_PROTOCOL: u16 = 9;
+pub const PROTOCOL: u16 = 10;
+pub const MIN_PROTOCOL: u16 = 10;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -50,6 +50,14 @@ pub enum Request {
         panes: PaneFilter,
         events: Vec<EventKind>,
     },
+    /// Replaces the user's settings for all panes, whoever opens them.
+    Configure {
+        /// The full path of the shell for new panes, or `None` for the login shell.
+        shell: Option<String>,
+        /// Lines kept above the screen. Open panes drop what is over it.
+        scrollback: u32,
+    },
+    /// Without `cmd`, runs the user's shell.
     SpawnPane {
         target: SpawnTarget,
         cmd: Option<Vec<String>>,

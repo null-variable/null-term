@@ -23,6 +23,7 @@ enum Step {
         block: bool,
     },
     Pack,
+    SetScrollback(u8),
 }
 
 fn size(cols: u8, rows: u8) -> GridSize {
@@ -65,6 +66,7 @@ fuzz_target!(|steps: Vec<Step>| {
                 }
             }
             Step::Pack => term.pack(),
+            Step::SetScrollback(lines) => term.set_scrollback(lines.into()),
         }
         let frame = term.frame(0);
         assert_eq!(frame.changed.len(), frame.rows as usize);

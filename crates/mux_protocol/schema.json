@@ -1,5 +1,5 @@
 {
-  "protocol": 9,
+  "protocol": 10,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -152,6 +152,38 @@
             "additionalProperties": false
           },
           {
+            "description": "Replaces the user's settings for all panes, whoever opens them.",
+            "type": "object",
+            "properties": {
+              "Configure": {
+                "type": "object",
+                "properties": {
+                  "shell": {
+                    "description": "The full path of the shell for new panes, or `None` for the login shell.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scrollback": {
+                    "description": "Lines kept above the screen. Open panes drop what is over it.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "scrollback"
+                ]
+              }
+            },
+            "required": [
+              "Configure"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Without `cmd`, runs the user's shell.",
             "type": "object",
             "properties": {
               "SpawnPane": {
