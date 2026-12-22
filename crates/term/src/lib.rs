@@ -246,21 +246,81 @@ impl Terminal {
         cursor.template.set_hyperlink(link);
     }
 
-    /// The first line of each prompt, from old to new.
-    fn prompts(&self) -> impl DoubleEndedIterator<Item = usize> {
+    /// The first and last line of each prompt, from old to new.
+    fn prompts(&self) -> Vec<(usize, usize)> {
         let grid = self.term.grid();
         let packed = self.packed.iter().filter(|_| !self.is_alt_screen());
         let rows = -(grid.history_size() as i32)..self.size.rows as i32;
         let rows = rows.map(|row| osc::find_prompt(&grid[Line(row)][..]));
         let mut last = None;
-        let mut lines = Vec::new();
+        let mut lines: Vec<(usize, usize)> = Vec::new();
         for (line, prompt) in packed.map(PackedRow::prompt).chain(rows).enumerate() {
-            if prompt.is_some() && prompt != last {
-                lines.push(line);
-                last = prompt;
+            if prompt.is_none() {
+                continue;
+            }
+            match lines.last_mut() {
+                Some((_, end)) if prompt == last => *end = line,
+                _ => lines.push((line, line)),
+            }
+            last = prompt;
+        }
+        lines
+    }
+
+    /// What the command at the top of the screen printed or, when not scrolled up, the last one
+    /// that printed anything. Empty if the shell does not mark its prompts.
+    pub fn command_output(&mut self) -> String {
+        if self.is_alt_screen() {
+            return String::new();
+        }
+        let offset = self.term.grid().display_offset();
+        let top = self.history() - offset;
+        let prompts = self.prompts();
+        for (index, (first, last)) in prompts.iter().enumerate().rev() {
+            if offset > 0 && *first > top {
+                continue;
+            }
+            let end = prompts.get(index + 1).map(|(next, _)| {
+                // Output that does not end its line has the next prompt behind it.
+                let cells = self.cells(*next);
+                let is_prompt = |cell: &Cell| cell.hyperlink().as_ref().is_some_and(osc::is_prompt);
+                match cells.iter().position(is_prompt) {
+                    Some(col @ 1..) => (*next, col as u16 - 1),
+                    _ => (next - 1, u16::MAX),
+                }
+            });
+            let (line, col) = end.unwrap_or((u32::MAX as usize, u16::MAX));
+            let range = TextRange {
+                start: TextPoint {
+                    line: *last as u32 + 1,
+                    col: 0,
+                },
+                end: TextPoint {
+                    line: line as u32,
+                    col,
+                },
+                block: false,
+            };
+            let mut text = String::new();
+            if range.start <= range.end {
+                text = self.text(range);
+                text.truncate(text.trim_end().len());
+            }
+            if offset > 0 || !text.is_empty() {
+                return text;
             }
         }
-        lines.into_iter()
+        String::new()
+    }
+
+    /// The cells of a line, counted like those of a `TextPoint`.
+    fn cells(&self, line: usize) -> Vec<Cell> {
+        let grid = self.term.grid();
+        let packed = self.history() - grid.history_size();
+        match line.checked_sub(packed) {
+            Some(line) => grid[Line(line as i32 - grid.history_size() as i32)][..].to_vec(),
+            None => self.packed[line].cells().collect(),
+        }
     }
 
     /// When a synchronized update (mode 2026) must be shown even if the program never ends it.
@@ -301,7 +361,7 @@ impl Terminal {
             }
             ScrollTo::Prompt(dir) => {
                 let top = self.history() - self.term.grid().display_offset();
-                let mut prompts = self.prompts();
+                let mut prompts = self.prompts().into_iter().map(|(first, _)| first);
                 let line = match dir {
                     SearchDir::Backward => prompts.rfind(|line| *line < top),
                     SearchDir::Forward => prompts.find(|line| *line > top),
@@ -339,14 +399,7 @@ impl Terminal {
 
     /// The web or mail link at a cell.
     pub fn link(&self, at: TextPoint) -> Option<mux_protocol::Link> {
-        let grid = self.term.grid();
-        let packed = self.history() - grid.history_size();
-        let row = |line: usize| -> Vec<Cell> {
-            match line.checked_sub(packed) {
-                Some(line) => grid[Line(line as i32 - grid.history_size() as i32)][..].to_vec(),
-                None => self.packed[line].cells().collect(),
-            }
-        };
+        let row = |line| self.cells(line);
         let end = self.history() + self.size.rows as usize;
         let line = at.line as usize;
         if line >= end {
@@ -861,6 +914,41 @@ mod tests {
             assert_eq!(go(on).0, "$");
             assert_eq!(go(on), last);
             assert_eq!(go(on).1, 0);
+        }
+    }
+
+    #[test]
+    fn the_output_of_a_command_can_be_read() {
+        let run = |command: &str, output: &str| {
+            format!("\x1b]133;D\x07\x1b]133;A\x07$ {command}\r\n\x1b]133;C\x07{output}")
+        };
+        for pack in [false, true] {
+            let mut term = terminal(20, 4);
+            assert_eq!(term.command_output(), "");
+            let long = "x".repeat(30);
+            let many = "line\r\n".repeat(8);
+            // The first command takes two rows. The last output does not end its line.
+            term.advance(run(&"long ".repeat(5), &format!("{long}\r\n\r\n{many}")).as_bytes());
+            term.advance(run("quiet", "").as_bytes());
+            term.advance(run("part", "a\r\n\r\nb").as_bytes());
+            term.advance(b"\x1b]133;D\x07\x1b]133;A\x07$ ");
+            if pack {
+                term.pack();
+            }
+            assert_eq!(term.command_output(), "a\n\nb");
+            let mut back = || {
+                term.scroll(ScrollTo::Prompt(SearchDir::Backward));
+                term.command_output()
+            };
+            assert_eq!(back(), "", "of the quiet command");
+            assert_eq!(back(), format!("{long}\n\n{}", ["line"; 8].join("\n")));
+
+            // Still running.
+            term.scroll(ScrollTo::Bottom);
+            term.advance(b"slow\r\n\x1b]133;C\x07so far");
+            assert_eq!(term.command_output(), "so far");
+            term.advance(b"\x1b[?1049h");
+            assert_eq!(term.command_output(), "");
         }
     }
 

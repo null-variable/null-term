@@ -537,15 +537,10 @@ impl Mux {
                 Ok(Response::Ok)
             }
             Request::GetText { pane, range } => {
-                let text = self.pane(pane)?.term.lock().text(range);
-                // Leaves room for the rest of the message.
-                if text.len() > mux_protocol::MAX_FRAME_BYTES - 64 {
-                    return Err(MuxError::InvalidArgument {
-                        field: "range".into(),
-                        reason: "the text is too large to send".into(),
-                    });
-                }
-                Ok(Response::Text(text))
+                text_response(self.pane(pane)?.term.lock().text(range))
+            }
+            Request::GetCommandOutput { pane } => {
+                text_response(self.pane(pane)?.term.lock().command_output())
             }
             Request::GetLink { pane, at } => {
                 Ok(Response::Link(self.pane(pane)?.term.lock().link(at)))
@@ -617,6 +612,17 @@ impl Mux {
         }
         self.broadcast(Event::PaneDirty { pane: id });
     }
+}
+
+fn text_response(text: String) -> Result<Response, MuxError> {
+    // Leaves room for the rest of the message.
+    if text.len() > mux_protocol::MAX_FRAME_BYTES - 64 {
+        return Err(MuxError::InvalidArgument {
+            field: "range".into(),
+            reason: "the text is too large to send".into(),
+        });
+    }
+    Ok(Response::Text(text))
 }
 
 fn check_ratio(ratio: f32) -> Result<(), MuxError> {

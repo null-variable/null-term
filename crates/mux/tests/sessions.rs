@@ -492,6 +492,9 @@ fn new_shells_start_where_another_one_is() {
                 let to = ScrollTo::Prompt(SearchDir::Backward);
                 client.call(Request::Scroll { pane: first, to }).unwrap();
                 wait_for_text(&client, first, "seq 1 20");
+                let output = client.call(Request::GetCommandOutput { pane: first });
+                let lines: Vec<_> = (1..=20).map(|line| line.to_string()).collect();
+                assert_eq!(output.unwrap(), Response::Text(lines.join("\n")));
             }
         }
     }

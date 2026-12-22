@@ -4,8 +4,8 @@ use crate::{gui::Quit, workspace::*};
 use config::{Command, Config};
 use gpui::{Action, App, KeyBinding, Keystroke, NoAction};
 use terminal_view::{
-    Copy, DecreaseFontSize, Find, IncreaseFontSize, NextCommand, Paste, PreviousCommand,
-    ResetFontSize, SendText,
+    Copy, CopyCommandOutput, DecreaseFontSize, Find, IncreaseFontSize, NextCommand, Paste,
+    PreviousCommand, ResetFontSize, SendText,
 };
 
 /// Keys with a name, besides F1 to F35. Others are named by the character they type.
@@ -28,7 +28,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 29] = [
+const COMMANDS: [(&str, &str); 30] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -50,6 +50,10 @@ const COMMANDS: [(&str, &str); 29] = [
     ("pane::focus_up", "Pane: Focus Up"),
     ("pane::focus_down", "Pane: Focus Down"),
     ("terminal::copy", "Terminal: Copy"),
+    (
+        "terminal::copy_command_output",
+        "Terminal: Copy Command Output",
+    ),
     ("terminal::paste", "Terminal: Paste"),
     ("terminal::find", "Terminal: Find"),
     (
@@ -152,6 +156,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "pane::focus_up" => Box::new(FocusUp),
         "pane::focus_down" => Box::new(FocusDown),
         "terminal::copy" => Box::new(Copy),
+        "terminal::copy_command_output" => Box::new(CopyCommandOutput),
         "terminal::paste" => Box::new(Paste),
         "terminal::find" => Box::new(Find),
         "terminal::previous_command" => Box::new(PreviousCommand),

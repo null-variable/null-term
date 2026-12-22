@@ -37,6 +37,7 @@ actions!(
         Find,
         PreviousCommand,
         NextCommand,
+        CopyCommandOutput,
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize
@@ -655,14 +656,19 @@ impl TerminalView {
 
     /// Asks the mux for the selected text, which may reach into the scrollback.
     fn take_selected(&self, cx: &mut Context<Self>, take: impl FnOnce(String, &mut App) + 'static) {
-        let Some(range) = self.grid.selected() else {
-            return;
-        };
+        if let Some(range) = self.grid.selected() {
+            let pane = self.pane;
+            self.take_text(Request::GetText { pane, range }, cx, take);
+        }
+    }
+
+    fn take_text(
+        &self,
+        request: Request,
+        cx: &mut Context<Self>,
+        take: impl FnOnce(String, &mut App) + 'static,
+    ) {
         let (reply, response) = oneshot::channel();
-        let request = Request::GetText {
-            pane: self.pane,
-            range,
-        };
         self.client.request(request, move |result| {
             let _ = reply.send(result);
         });
@@ -672,6 +678,21 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    fn copy_command_output(
+        &mut self,
+        _: &CopyCommandOutput,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.pane;
+        self.take_text(Request::GetCommandOutput { pane }, cx, |text, cx| {
+            // Without any output, the clipboard keeps what it has.
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        });
     }
 
     fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -817,6 +838,7 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy_selection))
+            .on_action(cx.listener(Self::copy_command_output))
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(|this, _: &PreviousCommand, _, _| {
