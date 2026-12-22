@@ -1,5 +1,5 @@
 {
-  "protocol": 6,
+  "protocol": 7,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -424,10 +424,27 @@
       "SpawnTarget": {
         "oneOf": [
           {
-            "type": "string",
-            "enum": [
+            "description": "Opens a new window when `window` is `None`.",
+            "type": "object",
+            "properties": {
+              "NewTab": {
+                "type": "object",
+                "properties": {
+                  "window": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "required": [
               "NewTab"
-            ]
+            ],
+            "additionalProperties": false
           },
           {
             "description": "Takes space from `pane`, which keeps `ratio` of it.",
@@ -775,12 +792,18 @@
             "format": "uint64",
             "minimum": 0
           },
+          "window": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
           "layout": {
             "$ref": "#/$defs/SplitTree"
           }
         },
         "required": [
           "id",
+          "window",
           "layout"
         ]
       },

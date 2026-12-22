@@ -12,14 +12,15 @@ fn main() {
     let count: usize = count.parse().unwrap();
     let socket = std::env::var_os(ipc::SOCKET_ENV).expect("no mux socket");
     let client = Client::connect(socket.as_ref(), ClientRole::Cli, |_| {}).unwrap();
-    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+    let Response::State { tabs, panes } = client.call(Request::GetState).unwrap() else {
         panic!("expected state");
     };
     let mut panes: Vec<_> = panes.iter().map(|pane| pane.id).collect();
     match kind.as_str() {
         "tabs" => {
+            let window = tabs.first().map(|tab| tab.window);
             while panes.len() < count {
-                panes.push(spawn(&client, SpawnTarget::NewTab));
+                panes.push(spawn(&client, SpawnTarget::NewTab { window }));
             }
         }
         "splits" => {

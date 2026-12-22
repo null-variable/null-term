@@ -7,7 +7,7 @@ mod pane;
 use ipc::{Listener, Stream};
 use mux_protocol::{
     ClientRole, Envelope, Event, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneId, PaneInfo,
-    Request, Response, SpawnTarget, SplitTree, Tab, TabId, read_message, write_message,
+    Request, Response, SpawnTarget, SplitTree, Tab, TabId, WindowId, read_message, write_message,
 };
 use pane::Pane;
 use std::{
@@ -52,22 +52,40 @@ impl State {
     fn add_pane(&mut self, pane: Arc<Pane>, target: SpawnTarget) {
         let id = pane.id;
         self.panes.insert(id, pane);
-        let placed = match target {
-            SpawnTarget::NewTab => false,
-            SpawnTarget::Split { pane, dir, ratio } => self
-                .tabs
-                .iter_mut()
-                .any(|tab| tab.layout.split(pane, id, dir, ratio)),
+        let (placed, window) = match target {
+            SpawnTarget::NewTab { window } => (false, window),
+            SpawnTarget::Split { pane, dir, ratio } => {
+                let placed = self
+                    .tabs
+                    .iter_mut()
+                    .any(|tab| tab.layout.split(pane, id, dir, ratio));
+                (placed, self.tabs.last().map(|tab| tab.window))
+            }
         };
         // The pane to split can close while the new program starts.
         if !placed {
-            let tab = Tab {
-                id: self.next_id(),
-                layout: SplitTree::Pane(id),
-            };
+            let tab = self.new_tab(id, window);
             self.tabs.push(tab);
         }
         self.announce_layout();
+    }
+
+    fn new_tab(&mut self, pane: PaneId, window: Option<WindowId>) -> Tab {
+        Tab {
+            id: self.next_id(),
+            window: window.unwrap_or_else(|| self.next_id()),
+            layout: SplitTree::Pane(pane),
+        }
+    }
+
+    fn check_window(&self, window: Option<WindowId>) -> Result<(), MuxError> {
+        if window.is_none_or(|window| self.tabs.iter().any(|tab| tab.window == window)) {
+            return Ok(());
+        }
+        Err(MuxError::InvalidArgument {
+            field: "window".into(),
+            reason: "not found".into(),
+        })
     }
 
     fn remove_pane(&mut self, id: PaneId, code: u32) -> Option<Arc<Pane>> {
@@ -81,7 +99,7 @@ impl State {
     fn tabs_without(&self, pane: PaneId) -> Vec<Tab> {
         let without = |tab: &Tab| {
             let layout = tab.layout.clone().without(pane)?;
-            Some(Tab { id: tab.id, layout })
+            Some(Tab { layout, ..*tab })
         };
         self.tabs.iter().filter_map(without).collect()
     }
@@ -94,19 +112,20 @@ impl State {
         find(id)?;
         let mut tabs = self.tabs_without(id);
         match target {
-            SpawnTarget::NewTab => {
-                // Already alone in its tab, which keeps its id and position.
-                if self
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.layout == SplitTree::Pane(id))
-                {
+            SpawnTarget::NewTab { window } => {
+                self.check_window(window)?;
+                // Already alone there, so its tab keeps its id and position.
+                let alone = self.tabs.iter().any(|tab| {
+                    let in_place = match window {
+                        Some(window) => tab.window == window,
+                        None => tabs.iter().all(|other| other.window != tab.window),
+                    };
+                    in_place && tab.layout == SplitTree::Pane(id)
+                });
+                if alone {
                     return Ok(());
                 }
-                tabs.push(Tab {
-                    id: self.next_id(),
-                    layout: SplitTree::Pane(id),
-                });
+                tabs.push(self.new_tab(id, window));
             }
             SpawnTarget::Split { pane, dir, ratio } => {
                 find(pane)?;
@@ -342,9 +361,14 @@ impl Mux {
                 size,
             } => {
                 check_size(size)?;
-                if let SpawnTarget::Split { pane, ratio, .. } = target {
-                    self.pane(pane)?;
-                    check_ratio(ratio)?;
+                match target {
+                    SpawnTarget::NewTab { window } => {
+                        self.state.lock().unwrap().check_window(window)?;
+                    }
+                    SpawnTarget::Split { pane, ratio, .. } => {
+                        self.pane(pane)?;
+                        check_ratio(ratio)?;
+                    }
                 }
                 let id = self.state.lock().unwrap().next_id();
                 env.push(("NULL_TERM_PANE_ID".into(), id.to_string()));

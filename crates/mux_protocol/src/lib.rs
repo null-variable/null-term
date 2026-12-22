@@ -4,15 +4,15 @@
 
 mod layout;
 
-pub use layout::{SplitDir, SplitTree, Tab, TabId};
+pub use layout::{SplitDir, SplitTree, Tab, TabId, WindowId};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 6;
-pub const MIN_PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
+pub const MIN_PROTOCOL: u16 = 7;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -143,7 +143,8 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum SpawnTarget {
-    NewTab,
+    /// Opens a new window when `window` is `None`.
+    NewTab { window: Option<WindowId> },
     /// Takes space from `pane`, which keeps `ratio` of it.
     Split {
         pane: PaneId,

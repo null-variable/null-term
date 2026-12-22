@@ -1,10 +1,10 @@
-use crate::workspace::{self, Events, Workspace, spawn_shell};
+use crate::{
+    windows::{self, Events},
+    workspace::{self, spawn_shell},
+};
 use anyhow::{Context, Result, bail};
 use futures::channel::{mpsc, oneshot};
-use gpui::{
-    App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, px,
-    size,
-};
+use gpui::{App, KeyBinding, actions};
 use ipc::Client;
 use mux_protocol::{ClientRole, PaneInfo, Request, Response, SpawnTarget, Tab};
 use std::{
@@ -24,16 +24,11 @@ pub fn run() -> Result<()> {
     let (client, events) = connect_or_start_mux(&ipc::socket_path()?)?;
     let state = attach(&client)?;
     let client = Arc::new(client);
-    gpui_platform::application().run(move |cx| open_window(client, state, events, cx));
+    gpui_platform::application().run(move |cx| start(client, state, events, cx));
     Ok(())
 }
 
-fn open_window(
-    client: Arc<Client>,
-    (tabs, panes): (Vec<Tab>, Vec<PaneInfo>),
-    events: Events,
-    cx: &mut App,
-) {
+fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, cx: &mut App) {
     terminal_view::init(cx);
     workspace::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -59,29 +54,7 @@ fn open_window(
     })
     .detach();
 
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(960.), px(640.)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("null-term".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let opening = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| Workspace::new(client, tabs, panes, events, window, cx))
-    });
-    cx.spawn(async move |cx| {
-        if let Err(error) = opening.await {
-            eprintln!("could not open a window: {error:#}");
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
-    cx.activate(true);
+    windows::open(client, state, events, cx);
 }
 
 /// Picks up the session a lost GUI left behind, or starts a shell.
@@ -91,7 +64,7 @@ pub fn attach(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
         return Ok(state);
     }
     client
-        .call(spawn_shell(SpawnTarget::NewTab))
+        .call(spawn_shell(SpawnTarget::NewTab { window: None }))
         .context("could not start a shell")?;
     get_state(client)
 }

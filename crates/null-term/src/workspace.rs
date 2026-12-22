@@ -1,10 +1,10 @@
 //! The window's content: a tab bar and the active tab's panes.
 
-use crate::tabs::{OpenTab, Side, Tabs, dividers, neighbour, places};
-use futures::{
-    StreamExt,
-    channel::{mpsc::UnboundedReceiver, oneshot},
+use crate::{
+    tabs::{OpenTab, Side, Tabs, dividers, neighbour, places},
+    windows::Titles,
 };
+use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Focusable,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, PromptLevel, Render,
@@ -13,8 +13,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    Event, GridSize, MuxError, PaneId, PaneInfo, Request, Response, SpawnTarget, SplitDir, Tab,
-    TabId,
+    Event, GridSize, MuxError, PaneId, Request, Response, SpawnTarget, SplitDir, Tab, TabId,
+    WindowId,
 };
 use std::{collections::HashMap, sync::Arc};
 use terminal_view::TerminalView;
@@ -22,6 +22,7 @@ use terminal_view::TerminalView;
 actions!(
     workspace,
     [
+        NewWindow,
         NewTab,
         ClosePane,
         SplitRight,
@@ -64,13 +65,12 @@ const FOREGROUND: u32 = 0xd8dee9;
 const MUTED: u32 = 0x7b8496;
 const ACCENT: u32 = 0x88c0d0;
 
-pub type Events = UnboundedReceiver<Option<Event>>;
-
 pub fn init(cx: &mut App) {
     let mac = cfg!(target_os = "macos");
     let key = |on_mac, elsewhere| if mac { on_mac } else { elsewhere };
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
+        KeyBinding::new(key("cmd-n", "ctrl-shift-n"), NewWindow, context),
         KeyBinding::new(key("cmd-t", "ctrl-shift-t"), NewTab, context),
         KeyBinding::new(key("cmd-w", "ctrl-shift-w"), ClosePane, context),
         KeyBinding::new(key("cmd-d", "ctrl-shift-d"), SplitRight, context),
@@ -113,6 +113,7 @@ pub fn spawn_shell(target: SpawnTarget) -> Request {
 
 pub struct Workspace {
     client: Arc<Client>,
+    id: WindowId,
     tabs: Tabs,
     panes: HashMap<PaneId, PaneView>,
     /// A pane this window opened, whose layout has not arrived yet.
@@ -127,71 +128,68 @@ struct PaneView {
 }
 
 impl Workspace {
-    /// `events` yields what [`Client::connect`] reported, ending with `None`.
     pub fn new(
         client: Arc<Client>,
+        id: WindowId,
         tabs: Vec<Tab>,
-        panes: Vec<PaneInfo>,
-        mut events: Events,
+        titles: &Titles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = events.next().await {
-                let handled = this.update_in(cx, |this, window, cx| {
-                    this.handle_event(event, window, cx);
-                });
-                if handled.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
         let mut this = Self {
             client,
+            id,
             tabs: Tabs::default(),
             panes: HashMap::new(),
             opening: None,
             disconnected: false,
         };
-        for pane in panes {
-            this.add_view(pane.id, pane.title, window, cx);
-        }
-        this.set_tabs(tabs, window, cx);
+        this.set_tabs(tabs, titles, window, cx);
         this
     }
 
-    fn handle_event(&mut self, event: Option<Event>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes every window's events. `None` means the connection is gone.
+    pub fn handle_event(
+        &mut self,
+        event: &Option<Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             // The mux stays quiet about a hidden pane until its frame is fetched, on showing it.
             Some(Event::PaneDirty { pane }) => {
                 let visible = self
                     .tabs
                     .active()
-                    .is_some_and(|tab| tab.layout.panes().contains(&pane));
+                    .is_some_and(|tab| tab.layout.panes().contains(pane));
                 if visible {
-                    self.fetch_frame(pane, window, cx);
+                    self.fetch_frame(*pane, window, cx);
                 }
             }
             Some(Event::TitleChanged { pane, title }) => {
-                if let Some(pane) = self.panes.get_mut(&pane) {
-                    pane.title = title;
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.title = title.clone();
                     self.show_title(window);
                     cx.notify();
                 }
             }
-            Some(Event::Bell { .. }) => window.play_system_bell(),
-            Some(Event::ClipboardStore { text, .. }) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            Some(Event::LayoutChanged { tabs }) => {
-                if tabs.is_empty() {
-                    window.remove_window();
+            Some(Event::Bell { pane }) => {
+                if self.panes.contains_key(pane) {
+                    window.play_system_bell();
                 }
-                self.set_tabs(tabs, window, cx);
             }
-            // The layout without the pane follows.
-            Some(Event::Exited { .. }) => {}
+            Some(Event::ClipboardStore { pane, text }) => {
+                if self.panes.contains_key(pane) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }
+            }
+            // Layouts arrive through `set_tabs`, also after a pane exits.
+            Some(Event::LayoutChanged { .. } | Event::Exited { .. }) => {}
             None => {
                 self.disconnected = true;
                 cx.notify();
@@ -199,12 +197,20 @@ impl Workspace {
         }
     }
 
-    fn set_tabs(&mut self, tabs: Vec<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes over this window's tabs. `titles` names the panes that are new to it.
+    pub fn set_tabs(
+        &mut self,
+        tabs: Vec<Tab>,
+        titles: &Titles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let open: Vec<_> = tabs.iter().flat_map(|tab| tab.layout.panes()).collect();
         self.panes.retain(|pane, _| open.contains(pane));
         for pane in open {
             if !self.panes.contains_key(&pane) {
-                self.add_view(pane, String::new(), window, cx);
+                let title = titles.get(&pane).cloned().unwrap_or_default();
+                self.add_view(pane, title, window, cx);
             }
         }
         self.tabs.update(tabs);
@@ -294,6 +300,33 @@ impl Workspace {
             _ => {}
         })
         .detach();
+    }
+
+    fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        self.open(target, window, cx);
+    }
+
+    /// The window opens when the mux announces its tab.
+    fn open_window(&self) {
+        let request = spawn_shell(SpawnTarget::NewTab { window: None });
+        self.client.request(request, |result| {
+            if let Err(error) = result {
+                eprintln!("could not open a window: {error}");
+            }
+        });
+    }
+
+    /// Closes the panes instead, after which the mux's layout closes the window.
+    fn should_close(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.disconnected {
+            let tabs = self.tabs.list().iter();
+            let panes = tabs.flat_map(|tab| tab.layout.panes()).collect();
+            self.close(panes, window, cx);
+        }
+        self.disconnected
     }
 
     fn split(&mut self, dir: SplitDir, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,9 +475,7 @@ impl Workspace {
                     .items_center()
                     .px_3()
                     .hover(|button| button.text_color(rgb(ACCENT)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open(SpawnTarget::NewTab, window, cx);
-                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)))
                     .child("+"),
             )
     }
@@ -512,9 +543,8 @@ impl Render for Workspace {
             .flex_col()
             .bg(rgb(BACKGROUND))
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                this.open(SpawnTarget::NewTab, window, cx);
-            }))
+            .on_action(cx.listener(|this, _: &NewWindow, _, _| this.open_window()))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(tab) = this.tabs.active() {
                     this.close(vec![tab.focused], window, cx);
@@ -563,8 +593,11 @@ impl Render for Workspace {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::gui::{attach, connect};
-    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
+    use crate::{
+        gui::{attach, connect},
+        windows,
+    };
+    use gpui::{AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
     use std::{
         thread,
         time::{Duration, Instant},
@@ -623,25 +656,105 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn keys_and_clicks_drive_tabs_and_splits(cx: &mut TestAppContext) {
+    fn wait_for_windows(cx: &mut TestAppContext, count: usize) -> Vec<AnyWindowHandle> {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let windows = cx.windows();
+            if windows.len() == count {
+                return windows;
+            }
+            for window in windows {
+                confirm_closing(&mut VisualTestContext::from_window(window, cx));
+            }
+            assert!(start.elapsed() < PATIENCE, "wanted {count} windows");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn enter(
+        window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        let workspace = window.downcast::<Workspace>().unwrap().root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, _| window.activate_window());
+        (workspace, cx)
+    }
+
+    /// Opens the GUI on a mux of its own.
+    fn start(name: &str, cx: &mut TestAppContext) -> (Arc<Client>, thread::JoinHandle<()>) {
         // The mux answers from other threads.
         cx.executor().allow_parking();
-        let socket = std::env::temp_dir().join(format!("nt-gui-{}.sock", std::process::id()));
+        let socket = format!("nt-gui-{name}-{}.sock", std::process::id());
+        let socket = std::env::temp_dir().join(socket);
         let listener = ipc::Listener::bind(&socket).unwrap();
         let path = socket.clone();
         let mux = thread::spawn(move || mux::serve(listener, path, PATIENCE));
         let (client, events) = connect(&socket).unwrap();
         let client = Arc::new(client);
-        let (tabs, panes) = attach(&client).unwrap();
+        let state = attach(&client).unwrap();
         cx.update(|cx| {
             terminal_view::init(cx);
             init(cx);
+            windows::open(client.clone(), state, events, cx);
         });
-        let gui = client.clone();
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::new(gui, tabs, panes, events, window, cx));
-        cx.update(|window, _| window.activate_window());
+        (client, mux)
+    }
+
+    #[gpui::test]
+    fn windows_open_and_close_on_their_own(cx: &mut TestAppContext) {
+        let (client, mux) = start("windows", cx);
+        let first = wait_for_windows(cx, 1)[0];
+        let (workspace, mut in_first) = enter(first, cx);
+        wait_for(&workspace, &mut in_first, &[1], (0, 0));
+        in_first.simulate_keystrokes(key("cmd-n", "ctrl-shift-n"));
+        let windows = wait_for_windows(cx, 2);
+        let second = windows.into_iter().find(|window| *window != first).unwrap();
+        let (other, mut in_second) = enter(second, cx);
+        wait_for(&other, &mut in_second, &[1], (0, 0));
+        in_second.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&other, &mut in_second, &[1, 1], (1, 0));
+        wait_for(&workspace, &mut in_first, &[1], (0, 0));
+
+        // A pane keeps its title in another window.
+        let pane = workspace.update(cx, |this, _| this.tabs.active().unwrap().focused);
+        let id = other.update(cx, |this, _| this.id);
+        client
+            .call(Request::Input {
+                pane,
+                data: b"printf '\\033]2;moved\\007'; cat\n".to_vec(),
+            })
+            .unwrap();
+        let start = Instant::now();
+        while workspace.update(cx, |this, _| this.panes[&pane].title != "moved") {
+            assert!(start.elapsed() < PATIENCE, "the title did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        client
+            .call(Request::MovePane {
+                pane,
+                target: SpawnTarget::NewTab { window: Some(id) },
+            })
+            .unwrap();
+        assert_eq!(wait_for_windows(cx, 1), [second]);
+        wait_for(&other, &mut in_second, &[1, 1, 1], (1, 0));
+        other.update(cx, |this, _| assert_eq!(this.panes[&pane].title, "moved"));
+
+        // The close button ends the window's programs, which the mux then reports.
+        assert!(!in_second.simulate_close());
+        wait_for_windows(cx, 0);
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn keys_and_clicks_drive_tabs_and_splits(cx: &mut TestAppContext) {
+        let (client, mux) = start("tabs", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
         wait_for(&workspace, cx, &[1], (0, 0));
 
         cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
@@ -680,7 +793,8 @@ mod tests {
         wait_for(&workspace, cx, &[3, 1], (1, 0));
 
         // A running program is only closed once the user agrees.
-        let mut running = spawn_shell(SpawnTarget::NewTab);
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let mut running = spawn_shell(SpawnTarget::NewTab { window: Some(id) });
         if let Request::SpawnPane { cmd, .. } = &mut running {
             *cmd = Some(vec!["/bin/cat".into()]);
         }
@@ -708,13 +822,7 @@ mod tests {
         }
         // Closing the last pane closes the window.
         cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
-        let start = Instant::now();
-        while !cx.windows().is_empty() {
-            assert!(start.elapsed() < PATIENCE, "the window is still open");
-            cx.run_until_parked();
-            confirm_closing(cx);
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_windows(cx, 0);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

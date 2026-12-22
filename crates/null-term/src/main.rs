@@ -1,5 +1,6 @@
 mod gui;
 mod tabs;
+mod windows;
 mod workspace;
 
 use anyhow::{Result, bail};

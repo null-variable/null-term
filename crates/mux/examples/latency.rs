@@ -106,7 +106,7 @@ fn in_flood(client: &Client, events: &Receiver<Option<Event>>) {
 
 fn spawn(client: &Client, script: &str) -> PaneId {
     let request = Request::SpawnPane {
-        target: SpawnTarget::NewTab,
+        target: SpawnTarget::NewTab { window: None },
         cmd: shell(script),
         cwd: None,
         env: Vec::new(),

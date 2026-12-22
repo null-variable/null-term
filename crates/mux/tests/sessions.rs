@@ -41,7 +41,7 @@ fn attach(socket: &std::path::Path) -> (Client, Receiver<Option<Event>>) {
 
 fn spawn(client: &Client, argv: &[&str]) -> PaneId {
     match client
-        .call(spawn_request(SpawnTarget::NewTab, argv))
+        .call(spawn_request(SpawnTarget::NewTab { window: None }, argv))
         .unwrap()
     {
         Response::Pane(id) => id,
@@ -219,7 +219,7 @@ fn tabs_and_splits_follow_their_panes() {
 fn only_a_waiting_shell_closes_without_force() {
     let (socket, _mux) = start("busy", Duration::from_secs(60));
     let (client, _events) = attach(&socket);
-    let mut request = spawn_request(SpawnTarget::NewTab, &[]);
+    let mut request = spawn_request(SpawnTarget::NewTab { window: None }, &[]);
     if let Request::SpawnPane { cmd, env, .. } = &mut request {
         *cmd = None;
         *env = vec![("SHELL".into(), "/bin/sh".into())];
@@ -282,13 +282,13 @@ fn panes_move_between_tabs() {
         (first, beside(first, 0.5)),
         (first, beside(999, 0.5)),
         (999, beside(first, 0.5)),
-        (999, SpawnTarget::NewTab),
+        (999, SpawnTarget::NewTab { window: None }),
         (first, beside(second, 1.)),
     ] {
         assert!(move_to(pane, target).is_err());
     }
     // A pane alone in its tab stays there.
-    move_to(first, SpawnTarget::NewTab).unwrap();
+    move_to(first, SpawnTarget::NewTab { window: None }).unwrap();
     assert_eq!(tabs(&client), before);
 
     // The emptied tab goes away.
@@ -303,9 +303,46 @@ fn panes_move_between_tabs() {
     move_to(second, beside(first, 0.6)).unwrap();
     assert_eq!(tabs(&client)[0].layout.panes(), [first, second]);
 
-    move_to(first, SpawnTarget::NewTab).unwrap();
+    move_to(first, SpawnTarget::NewTab { window: None }).unwrap();
     let panes: Vec<_> = tabs(&client).iter().map(|tab| tab.layout.panes()).collect();
     assert_eq!(panes, [[second], [first]]);
+}
+
+#[test]
+fn tabs_belong_to_windows() {
+    let (socket, _mux) = start("windows", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let open = |window| {
+        let target = SpawnTarget::NewTab { window };
+        client.call(spawn_request(target, &["/bin/cat"]))
+    };
+    let first = spawn(&client, &["/bin/cat"]);
+    let window = tabs(&client)[0].window;
+    open(Some(window)).unwrap();
+    assert!(open(Some(999)).is_err());
+    open(None).unwrap();
+    let windows = || -> Vec<_> { tabs(&client).iter().map(|tab| tab.window).collect() };
+    let other = windows()[2];
+    assert_ne!(other, window);
+    assert_eq!(windows(), [window, window, other]);
+
+    let move_to = |window| {
+        let target = SpawnTarget::NewTab { window };
+        client.call(Request::MovePane {
+            pane: first,
+            target,
+        })
+    };
+    assert!(move_to(Some(999)).is_err());
+    move_to(Some(other)).unwrap();
+    assert_eq!(windows(), [window, other, other]);
+    move_to(None).unwrap();
+    let moved = windows();
+    assert_eq!(moved[..2], [window, other]);
+    assert!(![window, other].contains(&moved[2]));
+    // Already alone in its window.
+    move_to(None).unwrap();
+    assert_eq!(windows(), moved);
 }
 
 #[test]

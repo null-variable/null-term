@@ -2,7 +2,7 @@
 
 use mux_protocol::{PaneId, SplitDir, SplitTree, Tab, TabId};
 
-/// The mux's tabs, plus what only this window knows: the active tab and each tab's focused pane.
+/// The window's tabs in the mux, plus what only the GUI knows: the active tab and each tab's focused pane.
 #[derive(Default)]
 pub struct Tabs {
     list: Vec<OpenTab>,
@@ -31,7 +31,7 @@ impl Tabs {
         let old = std::mem::take(&mut self.list);
         self.list = tabs
             .into_iter()
-            .map(|Tab { id, layout }| {
+            .map(|Tab { id, layout, .. }| {
                 let panes = layout.panes();
                 let focused = match old.iter().find(|tab| tab.id == id) {
                     Some(tab) if panes.contains(&tab.focused) => tab.focused,
@@ -215,7 +215,11 @@ mod tests {
     }
 
     fn tab(id: TabId, layout: SplitTree) -> Tab {
-        Tab { id, layout }
+        Tab {
+            id,
+            window: 1,
+            layout,
+        }
     }
 
     #[test]

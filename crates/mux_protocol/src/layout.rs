@@ -4,6 +4,8 @@ use crate::PaneId;
 use serde::{Deserialize, Serialize};
 
 pub type TabId = u64;
+/// A window lasts as long as it has tabs.
+pub type WindowId = u64;
 
 /// Splits inside one another. Trees are walked recursively, so a message must not be able to
 /// nest them deeply enough to exhaust the stack.
@@ -13,6 +15,7 @@ const MAX_DEPTH: usize = 128;
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Tab {
     pub id: TabId,
+    pub window: WindowId,
     pub layout: SplitTree,
 }
 
