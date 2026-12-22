@@ -96,3 +96,15 @@ action = "terminal::paste"
 [[keybindings]]
 key = "cmd-f"
 action = "terminal::find"
+
+[[keybindings]]
+key = "cmd-="
+action = "terminal::increase_font_size"
+
+[[keybindings]]
+key = "cmd--"
+action = "terminal::decrease_font_size"
+
+[[keybindings]]
+key = "cmd-0"
+action = "terminal::reset_font_size"

@@ -29,7 +29,7 @@ const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
 } else {
     include_str!("../../../assets/keymaps/linux.toml")
 };
-const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
+pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
 #[derive(Clone, Debug, PartialEq)]

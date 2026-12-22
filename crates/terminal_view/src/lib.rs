@@ -8,7 +8,7 @@ mod theme;
 
 pub use theme::{appearance, set_appearance};
 
-use config::Config;
+use config::{Appearance, Config, FONT_SIZES};
 use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
@@ -25,7 +25,17 @@ use mux_protocol::{GridSize, MuxError, PaneId, Request, Response, ScrollTo, Sear
 use selection::{Selection, Unit};
 use std::{ops::Range, sync::Arc, time::Duration};
 
-actions!(terminal, [Copy, Paste, Find]);
+actions!(
+    terminal,
+    [
+        Copy,
+        Paste,
+        Find,
+        IncreaseFontSize,
+        DecreaseFontSize,
+        ResetFontSize
+    ]
+);
 
 /// Sends this to the program instead of the key.
 #[derive(Clone, PartialEq, Action)]
@@ -59,6 +69,10 @@ pub struct TerminalView {
     fetch: Fetch,
     scroll_remainder: f32,
     search: Option<Search>,
+    /// Added to the font size in the settings.
+    zoom: f32,
+    /// The appearance in the settings, and what `zoom` makes of it.
+    zoomed: Option<(Arc<Appearance>, Arc<Appearance>)>,
 }
 
 /// Lasts while the find bar is open.
@@ -110,6 +124,8 @@ impl TerminalView {
             fetch: Fetch::Idle,
             scroll_remainder: 0.,
             search: None,
+            zoom: 0.,
+            zoomed: None,
         };
         view.fetch_frame(window, cx);
         view
@@ -558,6 +574,38 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    fn zoom(&mut self, by: f32, cx: &mut Context<Self>) {
+        let size = appearance(cx).font.size;
+        let zoomed = (size + self.zoom + by).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        self.set_zoom(zoomed - size, cx);
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = zoom;
+        self.zoomed = None;
+        cx.notify();
+    }
+
+    /// The same `Arc` until something changes, so that the grid keeps its shaped lines.
+    fn appearance(&mut self, cx: &App) -> Arc<Appearance> {
+        let base = appearance(cx);
+        if self.zoom == 0. {
+            return base;
+        }
+        if let Some((from, zoomed)) = &self.zoomed
+            && Arc::ptr_eq(from, &base)
+        {
+            return zoomed.clone();
+        }
+        let mut zoomed = Appearance::clone(&base);
+        // The size in the settings may have changed since zooming.
+        zoomed.font.size =
+            (zoomed.font.size + self.zoom).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        let zoomed = Arc::new(zoomed);
+        self.zoomed = Some((base, zoomed.clone()));
+        zoomed
+    }
+
     fn send_text(&mut self, text: &SendText, window: &mut Window, cx: &mut Context<Self>) {
         // The find bar's keys pass through here too.
         if self.focus.is_focused(window) {
@@ -585,10 +633,14 @@ impl Render for TerminalView {
         let (measured, painted) = (cx.entity(), cx.entity());
         let screen = canvas(
             move |bounds, window, cx| {
-                let cell = Cell::measure(&appearance(cx).font, window);
                 let scale = window.scale_factor();
-                measured.update(cx, |view, _| view.fit(bounds, cell, scale));
-                cell
+                measured.update(cx, |view, cx| {
+                    let appearance = view.appearance(cx);
+                    let cell = Cell::measure(&appearance.font, window);
+                    view.grid.set_appearance(appearance);
+                    view.fit(bounds, cell, scale);
+                    cell
+                })
             },
             move |bounds, cell, window, cx| {
                 let focus = painted.read(cx).focus.clone();
@@ -627,6 +679,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::send_text))
+            .on_action(cx.listener(|this, _: &IncreaseFontSize, _, cx| this.zoom(1., cx)))
+            .on_action(cx.listener(|this, _: &DecreaseFontSize, _, cx| this.zoom(-1., cx)))
+            .on_action(cx.listener(|this, _: &ResetFontSize, _, cx| this.set_zoom(0., cx)))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(screen.size_full())

@@ -223,6 +223,16 @@ impl Grid {
         (at(first), at(last))
     }
 
+    /// Call before painting.
+    pub fn set_appearance(&mut self, appearance: Arc<Appearance>) {
+        if !Arc::ptr_eq(&appearance, &self.appearance) {
+            for line in &mut self.lines {
+                line.layout = None;
+            }
+            self.appearance = appearance;
+        }
+    }
+
     pub fn paint(
         &mut self,
         origin: Point<Pixels>,
@@ -232,13 +242,7 @@ impl Grid {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let appearance = theme::appearance(cx);
-        if !Arc::ptr_eq(&appearance, &self.appearance) {
-            for line in &mut self.lines {
-                line.layout = None;
-            }
-            self.appearance = appearance.clone();
-        }
+        let appearance = self.appearance.clone();
         let colors = &appearance.colors;
         let scale = window.scale_factor();
         let layouts: Vec<_> = self

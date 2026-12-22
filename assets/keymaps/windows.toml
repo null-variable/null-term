@@ -95,3 +95,15 @@ action = "terminal::paste"
 [[keybindings]]
 key = "ctrl-shift-f"
 action = "terminal::find"
+
+[[keybindings]]
+key = "ctrl-="
+action = "terminal::increase_font_size"
+
+[[keybindings]]
+key = "ctrl--"
+action = "terminal::decrease_font_size"
+
+[[keybindings]]
+key = "ctrl-0"
+action = "terminal::reset_font_size"

@@ -3,7 +3,9 @@
 use crate::{gui::Quit, workspace::*};
 use config::{Command, Config};
 use gpui::{Action, App, KeyBinding, Keystroke, NoAction};
-use terminal_view::{Copy, Find, Paste, SendText};
+use terminal_view::{
+    Copy, DecreaseFontSize, Find, IncreaseFontSize, Paste, ResetFontSize, SendText,
+};
 
 /// Keys with a name, besides F1 to F35. Others are named by the character they type.
 const NAMED_KEYS: [&str; 15] = [
@@ -101,6 +103,9 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "terminal::copy" => Box::new(Copy),
         "terminal::paste" => Box::new(Paste),
         "terminal::find" => Box::new(Find),
+        "terminal::increase_font_size" => Box::new(IncreaseFontSize),
+        "terminal::decrease_font_size" => Box::new(DecreaseFontSize),
+        "terminal::reset_font_size" => Box::new(ResetFontSize),
         _ => {
             let number = name.strip_prefix("tab::activate_")?.parse::<usize>().ok()?;
             let numbers = 1..=9;

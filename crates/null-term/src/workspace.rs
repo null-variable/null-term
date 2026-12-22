@@ -784,6 +784,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_font_size_changes_in_one_pane(cx: &mut TestAppContext) {
+        let (client, mux) = start("zoom", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+        wait_for(&workspace, cx, &[2], (0, 1));
+        let panes = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().layout.panes());
+
+        let rows = |pane| match client.call(Request::GetFrame { pane, since: 0 }) {
+            Ok(Response::Frame(frame)) => frame.changed.len(),
+            other => panic!("{other:?}"),
+        };
+        let wait = |cx: &mut VisualTestContext, what: &str, done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                if done() {
+                    return;
+                }
+                assert!(start.elapsed() < PATIENCE, "{what}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(cx, "the panes differ", &|| rows(panes[0]) == rows(panes[1]));
+        let normal = rows(panes[0]);
+        for _ in 0..5 {
+            cx.simulate_keystrokes(key("cmd-=", "ctrl-="));
+        }
+        wait(cx, "the text did not grow", &|| rows(panes[1]) < normal);
+        assert_eq!(rows(panes[0]), normal);
+        cx.simulate_keystrokes(key("cmd-0", "ctrl-0"));
+        wait(cx, "the size was not reset", &|| rows(panes[1]) == normal);
+        for _ in 0..5 {
+            cx.simulate_keystrokes(key("cmd--", "ctrl--"));
+        }
+        wait(cx, "the text did not shrink", &|| rows(panes[1]) > normal);
+        assert_eq!(rows(panes[0]), normal);
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn keys_can_be_released_or_send_text(cx: &mut TestAppContext) {
         let (client, mux) = start("keys", cx);
         cx.update(|cx| {
