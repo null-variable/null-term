@@ -265,6 +265,50 @@ fn only_a_waiting_shell_closes_without_force() {
 }
 
 #[test]
+fn panes_move_between_tabs() {
+    let (socket, _mux) = start("move", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let first = spawn(&client, &["/bin/cat"]);
+    let second = spawn(&client, &["/bin/cat"]);
+    let before = tabs(&client);
+    let move_to = |pane, target| client.call(Request::MovePane { pane, target });
+    let beside = |pane, ratio| SpawnTarget::Split {
+        pane,
+        dir: SplitDir::Down,
+        ratio,
+    };
+
+    for (pane, target) in [
+        (first, beside(first, 0.5)),
+        (first, beside(999, 0.5)),
+        (999, beside(first, 0.5)),
+        (999, SpawnTarget::NewTab),
+        (first, beside(second, 1.)),
+    ] {
+        assert!(move_to(pane, target).is_err());
+    }
+    // A pane alone in its tab stays there.
+    move_to(first, SpawnTarget::NewTab).unwrap();
+    assert_eq!(tabs(&client), before);
+
+    // The emptied tab goes away.
+    move_to(first, beside(second, 0.3)).unwrap();
+    let joined = tabs(&client);
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].id, before[1].id);
+    assert_eq!(joined[0].layout.panes(), [second, first]);
+    assert_eq!(joined[0].layout.ratios(), [0.3]);
+
+    // Within one tab.
+    move_to(second, beside(first, 0.6)).unwrap();
+    assert_eq!(tabs(&client)[0].layout.panes(), [first, second]);
+
+    move_to(first, SpawnTarget::NewTab).unwrap();
+    let panes: Vec<_> = tabs(&client).iter().map(|tab| tab.layout.panes()).collect();
+    assert_eq!(panes, [[second], [first]]);
+}
+
+#[test]
 fn a_tab_is_rearranged_only_with_its_own_panes() {
     let (socket, _mux) = start("layout", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 5;
-pub const MIN_PROTOCOL: u16 = 5;
+pub const PROTOCOL: u16 = 6;
+pub const MIN_PROTOCOL: u16 = 6;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -56,6 +56,11 @@ pub enum Request {
     ClosePanes {
         panes: Vec<PaneId>,
         force: bool,
+    },
+    /// Moves a pane with its program, within its tab or to another one.
+    MovePane {
+        pane: PaneId,
+        target: SpawnTarget,
     },
     /// Rearranges a tab. The layout must hold the panes the tab has now.
     SetLayout {

@@ -1,5 +1,5 @@
 {
-  "protocol": 5,
+  "protocol": 6,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -206,6 +206,33 @@
             },
             "required": [
               "ClosePanes"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Moves a pane with its program, within its tab or to another one.",
+            "type": "object",
+            "properties": {
+              "MovePane": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "target": {
+                    "$ref": "#/$defs/SpawnTarget"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "target"
+                ]
+              }
+            },
+            "required": [
+              "MovePane"
             ],
             "additionalProperties": false
           },

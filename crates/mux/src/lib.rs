@@ -72,16 +72,58 @@ impl State {
 
     fn remove_pane(&mut self, id: PaneId, code: u32) -> Option<Arc<Pane>> {
         let pane = self.panes.remove(&id);
-        self.tabs = std::mem::take(&mut self.tabs)
-            .into_iter()
-            .filter_map(|tab| {
-                let layout = tab.layout.without(id)?;
-                Some(Tab { layout, ..tab })
-            })
-            .collect();
+        self.tabs = self.tabs_without(id);
         self.broadcast(Event::Exited { pane: id, code });
         self.announce_layout();
         pane
+    }
+
+    fn tabs_without(&self, pane: PaneId) -> Vec<Tab> {
+        let without = |tab: &Tab| {
+            let layout = tab.layout.clone().without(pane)?;
+            Some(Tab { id: tab.id, layout })
+        };
+        self.tabs.iter().filter_map(without).collect()
+    }
+
+    fn move_pane(&mut self, id: PaneId, target: SpawnTarget) -> Result<(), MuxError> {
+        let find = |pane| match self.panes.contains_key(&pane) {
+            true => Ok(()),
+            false => Err(MuxError::NotFound { pane }),
+        };
+        find(id)?;
+        let mut tabs = self.tabs_without(id);
+        match target {
+            SpawnTarget::NewTab => {
+                // Already alone in its tab, which keeps its id and position.
+                if self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.layout == SplitTree::Pane(id))
+                {
+                    return Ok(());
+                }
+                tabs.push(Tab {
+                    id: self.next_id(),
+                    layout: SplitTree::Pane(id),
+                });
+            }
+            SpawnTarget::Split { pane, dir, ratio } => {
+                find(pane)?;
+                let placed = tabs
+                    .iter_mut()
+                    .any(|tab| tab.layout.split(pane, id, dir, ratio));
+                if !placed {
+                    return Err(MuxError::InvalidArgument {
+                        field: "target".into(),
+                        reason: "is the pane itself or inside too many splits".into(),
+                    });
+                }
+            }
+        }
+        self.tabs = tabs;
+        self.announce_layout();
+        Ok(())
     }
 
     fn set_layout(&mut self, id: TabId, layout: SplitTree) -> Result<(), MuxError> {
@@ -328,6 +370,13 @@ impl Mux {
                 for pane in panes {
                     pane.kill();
                 }
+                Ok(Response::Ok)
+            }
+            Request::MovePane { pane, target } => {
+                if let SpawnTarget::Split { ratio, .. } = target {
+                    check_ratio(ratio)?;
+                }
+                self.state.lock().unwrap().move_pane(pane, target)?;
                 Ok(Response::Ok)
             }
             Request::SetLayout { tab, layout } => {
