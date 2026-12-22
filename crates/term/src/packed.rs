@@ -1,0 +1,85 @@
+//! A scrollback line without the 24 bytes `alacritty_terminal` spends on every cell.
+
+use alacritty_terminal::{
+    grid::Row,
+    index::Column,
+    term::cell::{Cell, Flags},
+};
+
+pub struct PackedRow {
+    text: Box<str>,
+    /// Blank cells at the end of the line are left out.
+    spans: Box<[Span]>,
+}
+
+/// Neighbouring characters that differ in nothing else.
+struct Span {
+    /// The first character's cell.
+    cell: Cell,
+    chars: u16,
+    /// Each character is followed by the spacer cell of a double-width character.
+    wide: bool,
+}
+
+impl PackedRow {
+    pub fn new(row: &Row<Cell>) -> Self {
+        let blank = Cell::default();
+        let cells = &row[..];
+        let len = cells.iter().rposition(|cell| *cell != blank);
+        let mut cells = cells[..len.map_or(0, |last| last + 1)].iter().peekable();
+        let mut text = String::new();
+        let mut spans: Vec<Span> = Vec::new();
+        while let Some(cell) = cells.next() {
+            let wide = cell.flags.contains(Flags::WIDE_CHAR)
+                && cells.next_if(|next| **next == spacer(cell)).is_some();
+            text.push(cell.c);
+            match spans.last_mut() {
+                Some(span) if span.wide == wide && same_style(&span.cell, cell) => span.chars += 1,
+                _ => spans.push(Span {
+                    cell: cell.clone(),
+                    chars: 1,
+                    wide,
+                }),
+            }
+        }
+        Self {
+            text: text.into(),
+            spans: spans.into(),
+        }
+    }
+
+    /// `row` must be blank and as wide as the packed one was.
+    pub fn unpack(&self, row: &mut Row<Cell>) {
+        let mut text = self.text.chars();
+        let mut column = 0;
+        let mut push = |cell| {
+            row[Column(column)] = cell;
+            column += 1;
+        };
+        for span in &self.spans {
+            for c in text.by_ref().take(span.chars.into()) {
+                let cell = Cell {
+                    c,
+                    ..span.cell.clone()
+                };
+                let spacer = span.wide.then(|| spacer(&cell));
+                push(cell);
+                if let Some(spacer) = spacer {
+                    push(spacer);
+                }
+            }
+        }
+    }
+}
+
+fn spacer(wide: &Cell) -> Cell {
+    Cell {
+        c: ' ',
+        flags: (wide.flags - Flags::WIDE_CHAR) | Flags::WIDE_CHAR_SPACER,
+        ..wide.clone()
+    }
+}
+
+fn same_style(a: &Cell, b: &Cell) -> bool {
+    a.fg == b.fg && a.bg == b.bg && a.flags == b.flags && a.extra == b.extra
+}

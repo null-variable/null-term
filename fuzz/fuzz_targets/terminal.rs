@@ -20,6 +20,7 @@ enum Step {
         to: (u32, u16),
         block: bool,
     },
+    Pack,
 }
 
 fn size(cols: u8, rows: u8) -> GridSize {
@@ -45,6 +46,7 @@ fuzz_target!(|steps: Vec<Step>| {
                 let (start, end) = (from.min(to), from.max(to));
                 term.text(TextRange { start, end, block });
             }
+            Step::Pack => term.pack(),
         }
         let frame = term.frame(0);
         assert_eq!(frame.changed.len(), frame.rows as usize);

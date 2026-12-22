@@ -1,19 +1,27 @@
 //! The only crate that touches `alacritty_terminal`.
 
+mod packed;
+
 pub use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::{
     Term,
     event::{Event as VtEvent, EventListener, WindowSize},
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point},
-    term::{Config, TermDamage, TermMode, cell::Flags, color::Colors},
+    term::{
+        Config, TermDamage, TermMode,
+        cell::{CellExtra, Flags},
+        color::Colors,
+    },
     vte::ansi::{Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor},
 };
 use mux_protocol::{
     Color, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run, RunKind,
     ScrollInfo, ScrollTo, Style, TextPoint, TextRange,
 };
+use packed::PackedRow;
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -60,6 +68,11 @@ pub struct Terminal {
     version: FrameVersion,
     /// Version at which each viewport row last changed.
     row_versions: Vec<FrameVersion>,
+    /// The oldest scrollback lines, which the grid no longer holds.
+    packed: VecDeque<PackedRow>,
+    /// Sits in the first cell of the line after the packed ones. The grid does not report that a
+    /// program cleared the scrollback, but the cell is gone then.
+    marker: Arc<CellExtra>,
 }
 
 impl Terminal {
@@ -77,7 +90,88 @@ impl Terminal {
             size,
             version: 1,
             row_versions: vec![1; size.rows as usize],
+            packed: VecDeque::new(),
+            marker: Arc::default(),
         }
+    }
+
+    /// Moves the scrollback into a compact form, unless it is on screen. Packing a line takes about
+    /// as long as parsing it, so call this now and then rather than for all output.
+    pub fn pack(&mut self) {
+        let hidden = self.is_alt_screen() || self.term.grid().display_offset() != 0;
+        let history = self.term.grid().history_size();
+        // One line stays behind to carry the marker.
+        if hidden || history < 2 {
+            return;
+        }
+        let grid = self.term.grid_mut();
+        let lines = -(history as i32)..-1;
+        self.packed
+            .extend(lines.map(|line| PackedRow::new(&grid[Line(line)])));
+        grid.update_history(1);
+        grid.update_history(SCROLLBACK_LINES);
+        let first = &mut grid[Line(-1)][Column(0)];
+        // Equal content in a new allocation, which tells it apart from every other cell.
+        self.marker = Arc::new(first.extra.as_deref().cloned().unwrap_or_default());
+        first.extra = Some(self.marker.clone());
+    }
+
+    /// Gives the packed lines back to the grid.
+    fn unpack(&mut self) {
+        if self.packed.is_empty() {
+            return;
+        }
+        // Only the grid in front can be changed, and the scrollback belongs to the primary one.
+        // Returning to the alternate screen clears it.
+        let alt = self.is_alt_screen().then(|| self.term.grid().clone());
+        if alt.is_some() {
+            self.term.swap_alt();
+        }
+        let packed = std::mem::take(&mut self.packed);
+        let grid = self.term.grid_mut();
+        let history = grid.history_size() + packed.len();
+        // Fills up to the limit with blank lines, above the ones already there.
+        grid.update_history(history);
+        grid.initialize_all();
+        for (line, row) in (-(history as i32)..).zip(&packed) {
+            row.unpack(&mut grid[Line(line)]);
+        }
+        grid.update_history(SCROLLBACK_LINES);
+        if let Some(alt) = alt {
+            self.term.swap_alt();
+            *self.term.grid_mut() = alt;
+        }
+    }
+
+    /// Drops the packed lines that new output pushed out or the program cleared.
+    fn trim_packed(&mut self) {
+        if self.packed.is_empty() || self.is_alt_screen() {
+            return;
+        }
+        let grid = self.term.grid();
+        let history = grid.history_size();
+        let first = &grid[Line(-(history as i32))][Column(0)];
+        let has_marker = first.extra.as_ref();
+        if has_marker.is_some_and(|extra| Arc::ptr_eq(extra, &self.marker)) {
+            let excess = (self.packed.len() + history).saturating_sub(SCROLLBACK_LINES);
+            self.packed.drain(..excess);
+        } else {
+            self.packed = VecDeque::new();
+        }
+    }
+
+    fn is_alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Lines above the screen. The alternate screen has none.
+    fn history(&self) -> usize {
+        let packed = if self.is_alt_screen() {
+            0
+        } else {
+            self.packed.len()
+        };
+        self.term.grid().history_size() + packed
     }
 
     pub fn size(&self) -> GridSize {
@@ -86,6 +180,7 @@ impl Terminal {
 
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
         self.parser.advance(&mut self.term, bytes);
+        self.trim_packed();
         self.stamp_damage();
         self.drain_events()
     }
@@ -97,18 +192,26 @@ impl Terminal {
 
     pub fn end_sync(&mut self) -> Vec<TermEvent> {
         self.parser.stop_sync(&mut self.term);
+        self.trim_packed();
         self.stamp_damage();
         self.drain_events()
     }
 
     pub fn resize(&mut self, size: GridSize) {
-        self.size = clamp(size);
+        let size = clamp(size);
+        if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
+            self.unpack();
+        }
+        self.size = size;
         self.term.resize(Size(self.size));
         self.row_versions = vec![self.version; self.size.rows as usize];
         self.stamp_all();
     }
 
     pub fn scroll(&mut self, to: ScrollTo) {
+        if matches!(to, ScrollTo::Delta(1..)) && !self.is_alt_screen() {
+            self.unpack();
+        }
         self.term.scroll_display(match to {
             ScrollTo::Bottom => Scroll::Bottom,
             ScrollTo::Delta(lines) => Scroll::Delta(lines),
@@ -117,8 +220,11 @@ impl Terminal {
     }
 
     /// Lines the terminal wrapped itself are joined again.
-    pub fn text(&self, range: TextRange) -> String {
-        let history = self.term.grid().history_size();
+    pub fn text(&mut self, range: TextRange) -> String {
+        let history = self.history();
+        if (range.start.line as usize) < history - self.term.grid().history_size() {
+            self.unpack();
+        }
         let last_line = history + self.size.rows as usize - 1;
         if range.start.line as usize > last_line {
             return String::new();
@@ -170,7 +276,7 @@ impl Terminal {
             modes: modes(*self.term.mode()),
             scroll: ScrollInfo {
                 offset: grid.display_offset() as u32,
-                history: grid.history_size() as u32,
+                history: self.history() as u32,
             },
         }
     }
@@ -440,7 +546,7 @@ mod tests {
     fn text_spans_scrollback_and_joins_wrapped_lines() {
         let mut term = terminal(4, 2);
         term.advance("abcdef\r\n한글x".as_bytes());
-        let text = |start: (u32, u16), end: (u32, u16), block| {
+        let mut text = |start: (u32, u16), end: (u32, u16), block| {
             let point = |(line, col)| TextPoint { line, col };
             term.text(TextRange {
                 start: point(start),
@@ -464,6 +570,75 @@ mod tests {
             block: false,
         };
         assert_eq!(term.text(range), "abc");
+    }
+
+    #[test]
+    fn packing_the_scrollback_changes_nothing_visible() {
+        let mut plain = terminal(20, 4);
+        let mut packing = terminal(20, 4);
+        let check = |plain: &mut Terminal, packing: &mut Terminal, step: &str| {
+            assert_eq!(plain.frame(0), packing.frame(0), "{step}");
+        };
+        let all = TextRange {
+            start: TextPoint { line: 0, col: 0 },
+            end: TextPoint {
+                line: u32::MAX,
+                col: u16::MAX,
+            },
+            block: false,
+        };
+        let mixed: String = (0..200)
+            .map(|i| {
+                format!("{i} \x1b[31mred\x1b[44m 한글e\u{301} \x1b[0m\ttab \x1b[1;4m漢字漢字漢\x1b[0m\r\n")
+            })
+            .collect();
+        let many: String = (0..SCROLLBACK_LINES - 50)
+            .map(|i| format!("line {i}\r\n"))
+            .collect();
+        type Step<'a> = (&'a str, &'a dyn Fn(&mut Terminal));
+        let output = |bytes: &str| {
+            let bytes = bytes.to_owned();
+            move |term: &mut Terminal| drop(term.advance(bytes.as_bytes()))
+        };
+        let resize = |cols, rows| {
+            move |term: &mut Terminal| {
+                term.resize(GridSize {
+                    cols,
+                    rows,
+                    cell_px: (8, 16),
+                });
+            }
+        };
+        let scroll = |lines| move |term: &mut Terminal| term.scroll(ScrollTo::Delta(lines));
+        let steps: [Step; 17] = [
+            ("mixed", &output(&mixed)),
+            ("scroll up", &scroll(150)),
+            ("scroll down", &scroll(-150)),
+            ("narrower", &resize(13, 6)),
+            ("more", &output(&mixed)),
+            ("wider", &resize(31, 3)),
+            ("past the limit", &output(&many)),
+            ("scroll to the top", &scroll(20_000)),
+            ("output while scrolled", &output("new\r\nlines\r\n")),
+            ("scroll to the bottom", &scroll(-20_000)),
+            ("alternate screen", &output("\x1b[?1049h\x1b[2;3Heditor")),
+            ("resize the alternate screen", &resize(25, 7)),
+            ("scroll the alternate screen", &scroll(5)),
+            ("primary screen", &output("\x1b[?1049lback\r\n")),
+            ("clear and refill", &output(&format!("\x1b[3J{mixed}"))),
+            ("clear", &output("\x1b[3J")),
+            ("reset", &output(&format!("{mixed}\x1bc"))),
+        ];
+        for (name, step) in steps {
+            packing.pack();
+            check(&mut plain, &mut packing, name);
+            step(&mut plain);
+            step(&mut packing);
+            check(&mut plain, &mut packing, name);
+            packing.pack();
+            check(&mut plain, &mut packing, name);
+            assert!(plain.text(all) == packing.text(all), "text after {name}");
+        }
     }
 
     #[test]

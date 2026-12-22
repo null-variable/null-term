@@ -9,7 +9,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use term::{FairMutex, Terminal};
 
@@ -17,6 +17,8 @@ const READ_BUFFER: usize = 64 * 1024;
 /// Output read ahead of the parser. A typed key's echo waits behind it, so larger values add input
 /// latency while a program floods the terminal. See `examples/latency.rs`.
 const MAX_PENDING: usize = 16 * 1024;
+/// Often enough to keep memory low, rarely enough not to slow down floods of output.
+const PACK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub struct Pane {
     pub id: PaneId,
@@ -135,19 +137,23 @@ impl Output {
         true
     }
 
-    /// Swaps everything pending into `bytes`. Returns false once all output has been taken.
-    fn take(&self, bytes: &mut Vec<u8>) -> bool {
+    /// Swaps everything pending into `bytes`, which stays empty when nothing came by `deadline`.
+    /// Returns false once all output has been taken.
+    fn take(&self, bytes: &mut Vec<u8>, deadline: Option<Instant>) -> bool {
         bytes.clear();
         let pending = self.pending.lock().unwrap();
-        let mut pending = self
-            .changed
-            .wait_while(pending, |pending| {
-                pending.bytes.is_empty() && !pending.closed
-            })
-            .unwrap();
+        let is_idle = |pending: &mut Pending| pending.bytes.is_empty() && !pending.closed;
+        let mut pending = match deadline {
+            None => self.changed.wait_while(pending, is_idle).unwrap(),
+            Some(deadline) => {
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                let waited = self.changed.wait_timeout_while(pending, timeout, is_idle);
+                waited.unwrap().0
+            }
+        };
         std::mem::swap(&mut pending.bytes, bytes);
         self.changed.notify_all();
-        !bytes.is_empty()
+        !bytes.is_empty() || !pending.closed
     }
 
     fn close(&self) {
@@ -176,8 +182,19 @@ fn read_loop(output: &Output, mut reader: Box<dyn Read + Send>) {
 fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
     let mut bytes = Vec::new();
     let mut sync_timer: Option<thread::JoinHandle<()>> = None;
-    while output.take(&mut bytes) {
+    // shortcut: scrolling up or resizing unpacks the scrollback until the next output. Upgrade by
+    // waking this loop if panes left scrolled up turn out to matter.
+    let mut pack_at: Option<Instant> = None;
+    while output.take(&mut bytes, pack_at) {
         let Some(pane) = pane.upgrade() else { break };
+        if pack_at.is_some_and(|at| at <= Instant::now()) {
+            pane.term.lock().pack();
+            pack_at = None;
+        }
+        if bytes.is_empty() {
+            continue;
+        }
+        pack_at.get_or_insert_with(|| Instant::now() + PACK_INTERVAL);
         let (events, deadline) = {
             let mut term = pane.term.lock();
             (term.advance(&bytes), term.sync_deadline())
@@ -237,7 +254,7 @@ mod tests {
             }
         });
         let (mut received, mut bytes) = (Vec::new(), Vec::new());
-        while output.take(&mut bytes) {
+        while output.take(&mut bytes, None) {
             assert!(bytes.len() < MAX_PENDING + 1000);
             received.extend_from_slice(&bytes);
         }
