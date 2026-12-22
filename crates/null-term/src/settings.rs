@@ -78,6 +78,8 @@ fn update(result: Result<Config, String>, cx: &mut App) {
             (settings.configure)(&config.terminal);
             settings.config = config;
             settings.problem = None;
+            let copies = settings.config.copy_on_ctrl_c;
+            terminal_view::set_copy_on_ctrl_c(copies, cx);
             keymap::apply(keys, cx);
         }
         Err(problem) => settings.problem = Some(problem.into()),

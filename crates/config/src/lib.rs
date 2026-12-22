@@ -111,6 +111,8 @@ pub struct Config {
     pub dark: Arc<Appearance>,
     pub light: Arc<Appearance>,
     pub terminal: Terminal,
+    /// Whether Ctrl+C copies while text is selected, except on macOS.
+    pub copy_on_ctrl_c: bool,
     /// The defaults, then the user's. Later ones win.
     pub keybindings: Vec<KeyBinding>,
 }
@@ -128,7 +130,22 @@ impl Default for Config {
 struct ConfigFile {
     appearance: AppearanceTable,
     terminal: TerminalTable,
+    keys: KeysTable,
     keybindings: Vec<KeyBinding>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct KeysTable {
+    copy_on_ctrl_c: CopyOnCtrlC,
+}
+
+#[derive(Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CopyOnCtrlC {
+    #[default]
+    WhenSelected,
+    Never,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +263,7 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         dark,
         light,
         terminal,
+        copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         keybindings,
     })
 }
@@ -390,6 +408,18 @@ mod tests {
         let text = format!("[terminal]\nshell = '{shell}'\nscrollback = 1000000");
         let set = load_files("terminal", &[(FILE, &text)]).unwrap().terminal;
         assert_eq!((set.shell, set.scrollback), (Some(shell), 1_000_000));
+    }
+
+    #[test]
+    fn copying_with_ctrl_c_can_be_turned_off() {
+        let copies = |value: &str| {
+            let text = format!("keys.copy_on_ctrl_c = \"{value}\"");
+            load_files("ctrl-c", &[(FILE, &text)]).map(|config| config.copy_on_ctrl_c)
+        };
+        assert!(Config::default().copy_on_ctrl_c);
+        assert_eq!(copies("when_selected"), Ok(true));
+        assert_eq!(copies("never"), Ok(false));
+        assert!(copies("always").unwrap_err().contains("line 1: "));
     }
 
     #[test]

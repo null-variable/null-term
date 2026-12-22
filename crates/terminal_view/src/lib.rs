@@ -49,7 +49,18 @@ const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_MATCHES: usize = 1000;
 
 pub fn init(cx: &mut App) {
-    set_appearance(Config::default().dark, cx);
+    let config = Config::default();
+    set_appearance(config.dark, cx);
+    set_copy_on_ctrl_c(config.copy_on_ctrl_c, cx);
+}
+
+struct CopyOnCtrlC(bool);
+
+impl gpui::Global for CopyOnCtrlC {}
+
+/// Whether Ctrl+C copies while text is selected. It never does on macOS.
+pub fn set_copy_on_ctrl_c(copies: bool, cx: &mut App) {
+    cx.set_global(CopyOnCtrlC(copies));
 }
 
 pub struct TerminalView {
@@ -364,7 +375,8 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
         let ctrl_c = keystroke.key == "c" && mods == Modifiers::control();
-        if ctrl_c && !cfg!(target_os = "macos") && self.grid.selected().is_some() {
+        let copies = !cfg!(target_os = "macos") && cx.global::<CopyOnCtrlC>().0;
+        if ctrl_c && copies && self.grid.selected().is_some() {
             self.copy_selection(&Copy, window, cx);
             self.grid.selection = None;
             cx.notify();

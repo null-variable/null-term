@@ -877,6 +877,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn ctrl_c_copies_a_selection_unless_turned_off(cx: &mut TestAppContext) {
+        // Ctrl+C always goes to the program there.
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let (client, mux) = start("ctrl-c", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let script = "trap '' INT; printf '\\033[2J\\033[Hsel''ected\\n'; exec cat\r";
+        let data = script.into();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "selected", cx);
+        let select_and_press = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let at = |x: f32| point(gpui::px(x), gpui::px(8.));
+            cx.simulate_mouse_down(at(1.), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(at(200.), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at(200.), MouseButton::Left, Modifiers::none());
+            cx.simulate_keystrokes("ctrl-c");
+        };
+        let clipboard = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+
+        cx.update(|_, cx| terminal_view::set_copy_on_ctrl_c(false, cx));
+        select_and_press(cx);
+        wait_for_text(&client, pane, "^C", cx);
+        assert_eq!(clipboard(cx), None);
+
+        cx.update(|_, cx| terminal_view::set_copy_on_ctrl_c(true, cx));
+        let start = Instant::now();
+        while clipboard(cx).is_none_or(|text| !text.contains("selected")) {
+            assert!(start.elapsed() < PATIENCE, "nothing was copied");
+            select_and_press(cx);
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn keys_and_clicks_drive_tabs_and_splits(cx: &mut TestAppContext) {
         let (client, mux) = start("tabs", cx);
         let window = wait_for_windows(cx, 1)[0];
