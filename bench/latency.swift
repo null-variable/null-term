@@ -3,12 +3,11 @@
 //     swiftc -O -swift-version 5 bench/latency.swift -o target/latency
 //     target/latency PID [KEYS]
 //
-// PID must own a visible terminal window that echoes keys and is otherwise still. Keys go to that
-// process only. Needs the screen recording and accessibility permissions.
+// PID must own a terminal window that echoes keys and is otherwise still. Keys go to that process
+// only. Needs the screen recording and accessibility permissions.
 //
-// Compare terminals under the same conditions only: a window behind another app may be drawn less
-// often than an active one, and covering or switching windows during a run loses keys. Discard runs
-// that report missing keys.
+// The window is brought to the front, because terminals may draw less often in the background. The
+// run fails if another app takes over. Discard runs that report missing keys.
 
 import AppKit
 import ScreenCaptureKit
@@ -95,7 +94,21 @@ let keys = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2])! : 20
 guard CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess() else {
     fail("needs the screen recording and accessibility permissions")
 }
+let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+if session?["CGSSessionScreenIsLocked"] as? Bool == true { fail("unlock the screen first") }
 _ = NSApplication.shared
+
+/// Asks the window server, because NSWorkspace only updates while a run loop is running.
+func isFrontmost() -> Bool {
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+    let top = windows.first { $0[kCGWindowLayer as String] as? Int == 0 }
+    return top?[kCGWindowOwnerPID as String] as? pid_t == pid
+}
+
+NSRunningApplication(processIdentifier: pid)?.activate(options: .activateAllWindows)
+try await Task.sleep(for: .seconds(1))
+guard isFrontmost() else { fail("could not bring the window to the front") }
 
 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
 guard
@@ -128,6 +141,7 @@ var missing = 0
 for _ in 0..<keys {
     // Random, so that keys do not stay in step with the display refresh.
     try await Task.sleep(for: .microseconds(Int.random(in: 80_000...120_000)))
+    guard isFrontmost() else { fail("another app came to the front") }
     let start = mach_absolute_time()
     for down in [true, false] {
         CGEvent(keyboardEventSource: nil, virtualKey: digitOne, keyDown: down)!.postToPid(pid)
