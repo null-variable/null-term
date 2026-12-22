@@ -2,11 +2,13 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    ClientRole, Event, EventKind, Frame, GridSize, MuxError, PaneFilter, PaneId, Request, Response,
-    ScrollTo, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange,
+    ClientRole, Envelope, Event, EventKind, Frame, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL,
+    PaneFilter, PaneId, Request, Response, ScrollTo, SpawnTarget, SplitDir, SplitTree, Tab,
+    TextPoint, TextRange, read_message, write_message,
 };
 use std::{
     io,
+    os::unix::net::UnixStream,
     path::PathBuf,
     sync::mpsc::{self, Receiver},
     thread::{self, JoinHandle},
@@ -158,6 +160,36 @@ fn dirty_is_announced_once_until_the_next_frame() {
     scroll();
     scroll();
     assert_eq!(dirty(), 1);
+}
+
+#[test]
+fn other_protocol_versions_are_told_which_ones_work() {
+    let (socket, _mux) = start("versions", Duration::from_secs(60));
+    for protocol in [MIN_PROTOCOL - 1, PROTOCOL + 1] {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        let body = Request::Hello {
+            protocol,
+            app_version: "other".into(),
+            role: ClientRole::Gui,
+        };
+        write_message(&mut stream, &Envelope::Request { id: 1, body }).unwrap();
+        let mismatch = MuxError::ProtocolMismatch {
+            mux: PROTOCOL,
+            min: MIN_PROTOCOL,
+        };
+        assert_eq!(
+            read_message(&mut stream).unwrap(),
+            Envelope::Response {
+                id: 1,
+                body: Err(mismatch)
+            }
+        );
+        assert_eq!(
+            read_message(&mut stream).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
 }
 
 #[test]

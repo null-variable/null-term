@@ -479,6 +479,29 @@ mod tests {
         );
     }
 
+    /// Every version must read these two, or a client and a mux of different versions could not
+    /// find a common one. Do not update the bytes along with `PROTOCOL`.
+    #[test]
+    fn version_negotiation_never_changes_its_encoding() {
+        let hello = Envelope::Request {
+            id: 1,
+            body: Request::Hello {
+                protocol: 8,
+                app_version: "0".into(),
+                role: ClientRole::Gui,
+            },
+        };
+        let mismatch = Envelope::Response {
+            id: 1,
+            body: Err(MuxError::ProtocolMismatch { mux: 9, min: 8 }),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&hello).unwrap(),
+            [0, 1, 0, 8, 1, b'0', 0]
+        );
+        assert_eq!(postcard::to_stdvec(&mismatch).unwrap(), [1, 1, 1, 0, 9, 8]);
+    }
+
     #[test]
     fn oversized_and_malformed_frames_are_rejected() {
         let oversized = (MAX_FRAME_BYTES as u32 + 1).to_le_bytes();
