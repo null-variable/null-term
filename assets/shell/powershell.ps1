@@ -11,5 +11,18 @@ function Global:prompt {
         }
         $Host.UI.Write([char]27 + ']7;file://' + $path + [char]7)
     }
+    if ($Global:__NullTermReadLine) {
+        # The last command ended, and a prompt starts.
+        $Host.UI.Write([char]27 + ']133;D' + [char]7 + [char]27 + ']133;A' + [char]7)
+    }
     $text
+}
+# From PSReadLine. Without it, nothing tells when a command starts.
+$Global:__NullTermReadLine = $function:PSConsoleHostReadLine
+if ($Global:__NullTermReadLine) {
+    function Global:PSConsoleHostReadLine {
+        $line = & $Global:__NullTermReadLine
+        $Host.UI.Write([char]27 + ']133;C' + [char]7)
+        $line
+    }
 }

@@ -1,4 +1,4 @@
-//! Makes shells report their directory, without touching the user's startup files.
+//! Makes shells report their directory and prompts, without touching the user's startup files.
 
 use portable_pty::CommandBuilder;
 use std::{

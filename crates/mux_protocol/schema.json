@@ -1,5 +1,5 @@
 {
-  "protocol": 12,
+  "protocol": 13,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -172,7 +172,7 @@
                     "minimum": 0
                   },
                   "shell_integration": {
-                    "description": "Whether new shells report their directory.",
+                    "description": "Whether new shells report their directory and prompts.",
                     "type": "boolean"
                   }
                 },
@@ -807,7 +807,27 @@
               "Line"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Puts the nearest shell prompt before or after the top line there. After the last one comes\nthe bottom.",
+            "type": "object",
+            "properties": {
+              "Prompt": {
+                "$ref": "#/$defs/SearchDir"
+              }
+            },
+            "required": [
+              "Prompt"
+            ],
+            "additionalProperties": false
           }
+        ]
+      },
+      "SearchDir": {
+        "type": "string",
+        "enum": [
+          "Forward",
+          "Backward"
         ]
       },
       "TextRange": {
@@ -850,13 +870,6 @@
         "required": [
           "line",
           "col"
-        ]
-      },
-      "SearchDir": {
-        "type": "string",
-        "enum": [
-          "Forward",
-          "Backward"
         ]
       },
       "Result_of_Response_or_MuxError": {

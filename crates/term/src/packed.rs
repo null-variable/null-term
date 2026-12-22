@@ -3,7 +3,7 @@
 use alacritty_terminal::{
     grid::Row,
     index::Column,
-    term::cell::{Cell, Flags},
+    term::cell::{Cell, Flags, Hyperlink},
 };
 
 pub struct PackedRow {
@@ -53,6 +53,10 @@ impl PackedRow {
         for (column, cell) in self.cells().enumerate() {
             row[Column(column)] = cell;
         }
+    }
+
+    pub fn prompt(&self) -> Option<Hyperlink> {
+        crate::osc::find_prompt(self.spans.iter().map(|span| &span.cell))
     }
 
     /// Without the blank cells at the end of the line.

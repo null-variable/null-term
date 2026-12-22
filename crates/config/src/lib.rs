@@ -66,7 +66,7 @@ pub struct Terminal {
     pub shell: Option<String>,
     /// Lines kept above the screen.
     pub scrollback: u32,
-    /// Whether shells report their directory.
+    /// Whether shells report their directory and prompts.
     pub shell_integration: bool,
 }
 

@@ -98,6 +98,14 @@ key = "cmd-f"
 action = "terminal::find"
 
 [[keybindings]]
+key = "cmd-up"
+action = "terminal::previous_command"
+
+[[keybindings]]
+key = "cmd-down"
+action = "terminal::next_command"
+
+[[keybindings]]
 key = "cmd-="
 action = "terminal::increase_font_size"
 

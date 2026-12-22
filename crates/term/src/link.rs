@@ -18,7 +18,8 @@ static URL: LazyLock<Regex> = LazyLock::new(|| {
 /// `rows` are numbered rows that the terminal wrapped from one line.
 pub(crate) fn find(rows: Vec<(u32, Vec<Cell>)>, at: TextPoint) -> Option<Link> {
     let row = &rows.iter().find(|(line, _)| *line == at.line)?.1;
-    if let Some(marked) = row.get(at.col as usize)?.hyperlink() {
+    let marked = row.get(at.col as usize)?.hyperlink();
+    if let Some(marked) = marked.filter(|link| !crate::osc::is_prompt(link)) {
         let uri = marked.uri();
         let whole = URL
             .find(uri)

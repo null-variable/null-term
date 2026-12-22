@@ -35,6 +35,8 @@ actions!(
         Copy,
         Paste,
         Find,
+        PreviousCommand,
+        NextCommand,
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize
@@ -334,6 +336,13 @@ impl TerminalView {
                 _ => format!("{current}/{count}").into(),
             };
             cx.notify();
+        });
+    }
+
+    fn scroll_to_prompt(&self, dir: SearchDir) {
+        self.send(Request::Scroll {
+            pane: self.pane,
+            to: ScrollTo::Prompt(dir),
         });
     }
 
@@ -810,6 +819,12 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(|this, _: &PreviousCommand, _, _| {
+                this.scroll_to_prompt(SearchDir::Backward);
+            }))
+            .on_action(cx.listener(|this, _: &NextCommand, _, _| {
+                this.scroll_to_prompt(SearchDir::Forward);
+            }))
             .on_action(cx.listener(Self::send_text))
             .on_action(cx.listener(|this, _: &IncreaseFontSize, _, cx| this.zoom(1., cx)))
             .on_action(cx.listener(|this, _: &DecreaseFontSize, _, cx| this.zoom(-1., cx)))

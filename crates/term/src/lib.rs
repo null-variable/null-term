@@ -20,7 +20,7 @@ use alacritty_terminal::{
 };
 use mux_protocol::{
     Color, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run, RunKind,
-    ScrollInfo, ScrollTo, Style, TextPoint, TextRange,
+    ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
 };
 use packed::PackedRow;
 use search::SearchText;
@@ -79,6 +79,8 @@ pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
     osc: osc::Scanner,
+    /// Numbers the prompts, to tell neighbouring ones apart.
+    prompt: u64,
     listener: Listener,
     size: GridSize,
     version: FrameVersion,
@@ -102,6 +104,7 @@ impl Terminal {
             term: Term::new(options(scrollback), &Size(size), listener.clone()),
             parser: Processor::new(),
             osc: osc::Scanner::default(),
+            prompt: 0,
             listener,
             size,
             version: 1,
@@ -210,15 +213,54 @@ impl Terminal {
     }
 
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
-        self.parser.advance(&mut self.term, bytes);
+        let (mut cwd, mut marks) = (None, Vec::new());
+        self.osc.scan(bytes, |osc, end| {
+            cwd = osc::cwd(osc).or(cwd.take());
+            marks.extend(osc::mark(osc).map(|mark| (mark, end)));
+        });
+        let mut start = 0;
+        for (mark, end) in marks {
+            self.parser.advance(&mut self.term, &bytes[start..end]);
+            self.mark(mark);
+            start = end;
+        }
+        self.parser.advance(&mut self.term, &bytes[start..]);
         self.trim_packed();
         self.stamp_damage();
         let mut events = self.drain_events();
-        let mut cwd = None;
-        self.osc
-            .scan(bytes, |osc| cwd = osc::cwd(osc).or(cwd.take()));
         events.extend(cwd.map(TermEvent::Cwd));
         events
+    }
+
+    /// Applies to what the program writes from here on.
+    fn mark(&mut self, mark: osc::Mark) {
+        let link = match mark {
+            // Shells repeat this when they draw the same prompt again.
+            osc::Mark::Prompt => Some(osc::prompt(self.prompt)),
+            osc::Mark::Output => {
+                self.prompt += 1;
+                None
+            }
+        };
+        let cursor = &mut self.term.grid_mut().cursor;
+        cursor.template.set_hyperlink(link);
+    }
+
+    /// The first line of each prompt, from old to new.
+    fn prompts(&self) -> impl DoubleEndedIterator<Item = usize> {
+        let grid = self.term.grid();
+        let packed = self.packed.iter().filter(|_| !self.is_alt_screen());
+        let rows = -(grid.history_size() as i32)..self.size.rows as i32;
+        let rows = rows.map(|row| osc::find_prompt(&grid[Line(row)][..]));
+        let mut last = None;
+        let mut lines = Vec::new();
+        for (line, prompt) in packed.map(PackedRow::prompt).chain(rows).enumerate() {
+            if prompt.is_some() && prompt != last {
+                lines.push(line);
+                last = prompt;
+            }
+        }
+        lines.into_iter()
     }
 
     /// When a synchronized update (mode 2026) must be shown even if the program never ends it.
@@ -256,6 +298,18 @@ impl Terminal {
                     return;
                 }
                 Some((rows / 2 - row).clamp(i32::MIN.into(), i32::MAX.into()) as i32)
+            }
+            ScrollTo::Prompt(dir) => {
+                let top = self.history() - self.term.grid().display_offset();
+                let mut prompts = self.prompts();
+                let line = match dir {
+                    SearchDir::Backward => prompts.rfind(|line| *line < top),
+                    SearchDir::Forward => prompts.find(|line| *line > top),
+                };
+                if line.is_none() && dir == SearchDir::Backward {
+                    return;
+                }
+                line.map(|line| top as i32 - line as i32)
             }
         };
         if matches!(delta, Some(1..)) && !self.is_alt_screen() {
@@ -763,6 +817,50 @@ mod tests {
             assert_eq!(link(5, 0), None, "only web and mail links");
             assert_eq!(link(u32::MAX, 0), None);
             assert_eq!(link(0, u16::MAX), None);
+        }
+    }
+
+    #[test]
+    fn scrolling_goes_from_prompt_to_prompt() {
+        let prompt = "\x1b]133;D\x07\x1b]133;A\x07";
+        // Two lines, the second one after a blank, drawn twice. Then an empty command.
+        let output = format!(
+            "{prompt}top\r\n\r\n$ \r\x1b]133;A;x=1\x1b\\$ https://a.io\r\n\x1b]133;C\x07{}{prompt}$ \r\n{prompt}$ last\r\n\x1b]133;C\x07{}",
+            "out\r\n".repeat(10),
+            "end\r\n".repeat(10),
+        );
+        for (cut, pack, cols) in [(1, false, 20), (7, true, 20), (4096, true, 9)] {
+            let mut term = terminal(20, 4);
+            for bytes in output.as_bytes().chunks(cut) {
+                term.advance(bytes);
+            }
+            if pack {
+                term.pack();
+            }
+            let at = TextPoint { line: 2, col: 5 };
+            assert_eq!(term.link(at).unwrap().uri, "https://a.io");
+            term.resize(GridSize {
+                cols,
+                ..term.size()
+            });
+            if pack {
+                term.pack();
+            }
+            let mut go = |dir| {
+                term.scroll(ScrollTo::Prompt(dir));
+                let frame = term.frame(0);
+                (text(&frame.changed[0].1), frame.scroll.offset)
+            };
+            let (back, on) = (SearchDir::Backward, SearchDir::Forward);
+            let last = go(back);
+            assert_eq!(last.0, "$ last");
+            assert_eq!(go(back).0, "$");
+            let first = go(back);
+            assert_eq!(first.0, "top");
+            assert_eq!(go(back), first);
+            assert_eq!(go(on).0, "$");
+            assert_eq!(go(on), last);
+            assert_eq!(go(on).1, 0);
         }
     }
 

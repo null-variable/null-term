@@ -97,6 +97,14 @@ key = "ctrl-shift-f"
 action = "terminal::find"
 
 [[keybindings]]
+key = "ctrl-shift-up"
+action = "terminal::previous_command"
+
+[[keybindings]]
+key = "ctrl-shift-down"
+action = "terminal::next_command"
+
+[[keybindings]]
 key = "ctrl-="
 action = "terminal::increase_font_size"
 

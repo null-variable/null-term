@@ -1,5 +1,6 @@
 //! Picks out the OSC sequences that `alacritty_terminal` ignores.
 
+use alacritty_terminal::term::cell::{Cell, Hyperlink};
 use memchr::memchr;
 use percent_encoding::percent_decode_str;
 use std::path::PathBuf;
@@ -27,8 +28,9 @@ enum State {
 }
 
 impl Scanner {
-    /// Calls `found` with what is inside each sequence that ends in `bytes`.
-    pub fn scan(&mut self, mut bytes: &[u8], mut found: impl FnMut(&[u8])) {
+    /// Calls `found` with what is inside each sequence that ends in `bytes`, and the index after it.
+    pub fn scan(&mut self, mut bytes: &[u8], mut found: impl FnMut(&[u8], usize)) {
+        let len = bytes.len();
         while !bytes.is_empty() {
             let used = match self.state {
                 State::Ground => match memchr(ESC, bytes) {
@@ -56,7 +58,7 @@ impl Scanner {
                     self.text.extend_from_slice(&text[..text.len().min(room)]);
                     let Some(end) = end else { return };
                     if self.text.len() <= MAX_LEN {
-                        found(&self.text);
+                        found(&self.text, len - bytes.len() + end + 1);
                     }
                     // The escape may start the next sequence, or be half of the terminator.
                     self.state = match bytes[end] {
@@ -69,6 +71,45 @@ impl Scanner {
             bytes = &bytes[used..];
         }
     }
+}
+
+/// What an OSC 133 sequence says about the output after it.
+#[derive(Clone, Copy)]
+pub(crate) enum Mark {
+    Prompt,
+    /// Output of a command, or the end of it.
+    Output,
+}
+
+pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
+    // Parameters may follow.
+    match osc
+        .strip_prefix(b"133;")?
+        .split(|byte| *byte == b';')
+        .next()?
+    {
+        b"A" => Some(Mark::Prompt),
+        b"C" | b"D" => Some(Mark::Output),
+        _ => None,
+    }
+}
+
+const PROMPT_URI: &str = "null-term:prompt";
+
+/// Marks the cells of a prompt and the command typed there. As a link, it stays with them wherever
+/// the grid moves them. No program can open it.
+pub(crate) fn prompt(number: u64) -> Hyperlink {
+    Hyperlink::new(Some(number), PROMPT_URI.into())
+}
+
+pub(crate) fn is_prompt(link: &Hyperlink) -> bool {
+    link.uri() == PROMPT_URI
+}
+
+/// The prompt a row belongs to.
+pub(crate) fn find_prompt<'a>(cells: impl IntoIterator<Item = &'a Cell>) -> Option<Hyperlink> {
+    let mut links = cells.into_iter().filter_map(Cell::hyperlink);
+    links.find(is_prompt)
 }
 
 /// The directory in an OSC 7 sequence, unless it is on another computer.
@@ -101,7 +142,8 @@ mod tests {
         for size in [1, 2, 3, 7, output.len()] {
             let (mut scanner, mut found) = (Scanner::default(), Vec::new());
             for bytes in output.as_bytes().chunks(size) {
-                scanner.scan(bytes, |osc| {
+                scanner.scan(bytes, |osc, end| {
+                    assert!(matches!(bytes[end - 1], BEL | CAN | ESC));
                     found.push(String::from_utf8(osc.to_vec()).unwrap())
                 });
             }

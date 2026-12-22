@@ -9,9 +9,15 @@ fi
 
 _null_term_precmd() {
     [[ $PWD == *[[:cntrl:]]* ]] || printf '\e]7;file://%s\a' "${PWD//\%/%25}"
+    # The last command ended, and a prompt starts.
+    printf '\e]133;D\a\e]133;A\a'
 }
-typeset -ga precmd_functions
+_null_term_preexec() {
+    printf '\e]133;C\a'
+}
+typeset -ga precmd_functions preexec_functions
 precmd_functions+=(_null_term_precmd)
+preexec_functions+=(_null_term_preexec)
 
 if [[ -r ${ZDOTDIR-$HOME}/.zshenv ]]; then
     source "${ZDOTDIR-$HOME}/.zshenv"

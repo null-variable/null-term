@@ -16,6 +16,7 @@ enum Step {
     ScrollBottom,
     Scroll(i32),
     ScrollToLine(u32),
+    ScrollToPrompt(bool),
     Search(String),
     Link(u32, u16),
     Text {
@@ -57,6 +58,11 @@ fuzz_target!(|steps: Vec<Step>| {
                 }
             }
             Step::ScrollToLine(line) => term.scroll(ScrollTo::Line(line)),
+            Step::ScrollToPrompt(back) => term.scroll(ScrollTo::Prompt(if back {
+                SearchDir::Backward
+            } else {
+                SearchDir::Forward
+            })),
             Step::Search(pattern) => {
                 if let Ok(regex) = search::pattern(&pattern, false, false) {
                     let text = term.search_text();

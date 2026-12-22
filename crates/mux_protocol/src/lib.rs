@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 12;
-pub const MIN_PROTOCOL: u16 = 12;
+pub const PROTOCOL: u16 = 13;
+pub const MIN_PROTOCOL: u16 = 13;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -56,7 +56,7 @@ pub enum Request {
         shell: Option<String>,
         /// Lines kept above the screen. Open panes drop what is over it.
         scrollback: u32,
-        /// Whether new shells report their directory.
+        /// Whether new shells report their directory and prompts.
         shell_integration: bool,
     },
     /// Without `cmd`, runs the user's shell.
@@ -305,6 +305,9 @@ pub enum ScrollTo {
     Delta(i32),
     /// Shows a line, counted like those of a `TextPoint`. Nothing moves if it is on screen.
     Line(u32),
+    /// Puts the nearest shell prompt before or after the top line there. After the last one comes
+    /// the bottom.
+    Prompt(SearchDir),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

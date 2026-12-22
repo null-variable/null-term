@@ -3,8 +3,8 @@
 use ipc::{Client, Listener};
 use mux_protocol::{
     ClientRole, Envelope, Event, EventKind, Frame, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL,
-    PaneFilter, PaneId, Request, Response, ScrollTo, SpawnTarget, SplitDir, SplitTree, Tab,
-    TextPoint, TextRange, read_message, write_message,
+    PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree,
+    Tab, TextPoint, TextRange, read_message, write_message,
 };
 use std::{
     io,
@@ -484,6 +484,15 @@ fn new_shells_start_where_another_one_is() {
             let there = if integrated { &dir } else { &home };
             let there = there.file_name().unwrap().to_str().unwrap();
             wait_for_text(&client, second, &format!("<{there}>"));
+
+            // Apple's bash is too old to tell when a command starts.
+            if integrated && !(name == "bash" && cfg!(target_os = "macos")) {
+                enter(first, "seq 1 20");
+                wait_for_text(&client, first, "181920");
+                let to = ScrollTo::Prompt(SearchDir::Backward);
+                client.call(Request::Scroll { pane: first, to }).unwrap();
+                wait_for_text(&client, first, "seq 1 20");
+            }
         }
     }
     std::fs::remove_dir_all(home).unwrap();
