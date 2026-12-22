@@ -392,7 +392,7 @@ impl Mux {
                     });
                 }
                 for pane in panes {
-                    pane.kill();
+                    pane.close();
                 }
                 Ok(Response::Ok)
             }

@@ -19,6 +19,9 @@ const READ_BUFFER: usize = 64 * 1024;
 const MAX_PENDING: usize = 16 * 1024;
 /// Often enough to keep memory low, rarely enough not to slow down floods of output.
 const PACK_INTERVAL: Duration = Duration::from_secs(1);
+/// Long enough for a program to save its work before it is told to end again.
+const CLOSE_RETRY: Duration = Duration::from_millis(500);
+const CLOSE_RETRIES: usize = 5;
 
 pub struct Pane {
     pub id: PaneId,
@@ -84,6 +87,20 @@ impl Pane {
     pub fn is_busy(&self) -> bool {
         let Some(shell) = self.shell else { return true };
         pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
+    }
+
+    /// Ends the program, asking again while it runs: a shell that has just taken the terminal back
+    /// from a command can miss the first hangup.
+    pub fn close(self: &Arc<Self>) {
+        self.kill();
+        let pane = Arc::downgrade(self);
+        thread::spawn(move || {
+            for _ in 0..CLOSE_RETRIES {
+                thread::sleep(CLOSE_RETRY);
+                let Some(pane) = pane.upgrade() else { return };
+                pane.kill();
+            }
+        });
     }
 
     pub fn kill(&self) {
