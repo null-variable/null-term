@@ -9,5 +9,9 @@ publish.workspace = true
 postcard.workspace = true
 serde.workspace = true
 
+[dev-dependencies]
+schemars.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

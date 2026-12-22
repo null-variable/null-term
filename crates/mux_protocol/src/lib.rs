@@ -19,6 +19,7 @@ pub type PaneId = u64;
 pub type FrameVersion = u64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Envelope {
     Request {
         id: u64,
@@ -35,6 +36,7 @@ pub enum Envelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Request {
     Hello {
         protocol: u16,
@@ -85,6 +87,7 @@ pub enum Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Response {
     Hello {
         protocol: u16,
@@ -102,6 +105,7 @@ pub enum Response {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Event {
     /// Sent once, then held back until the client asks for the next frame.
     PaneDirty {
@@ -129,6 +133,7 @@ pub enum Event {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum SpawnTarget {
     NewTab,
     /// Takes space from `pane`, which keeps `ratio` of it.
@@ -140,6 +145,7 @@ pub enum SpawnTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum MuxError {
     ProtocolMismatch { mux: u16, min: u16 },
     NotFound { pane: PaneId },
@@ -163,6 +169,7 @@ impl std::fmt::Display for MuxError {
 impl std::error::Error for MuxError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum ClientRole {
     Gui,
     McpBridge,
@@ -170,6 +177,7 @@ pub enum ClientRole {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PaneInfo {
     pub id: PaneId,
     pub title: String,
@@ -177,6 +185,7 @@ pub struct PaneInfo {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct GridSize {
     pub cols: u16,
     pub rows: u16,
@@ -185,6 +194,7 @@ pub struct GridSize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum ScrollTo {
     Bottom,
     /// Positive values move towards older output.
@@ -194,6 +204,7 @@ pub enum ScrollTo {
 /// A cell, with lines counted from the oldest one in the scrollback. Output leaves it in place
 /// until the scrollback is full and drops its oldest lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct TextPoint {
     pub line: u32,
     pub col: u16,
@@ -201,6 +212,7 @@ pub struct TextPoint {
 
 /// Both ends are included, and `start` comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct TextRange {
     pub start: TextPoint,
     pub end: TextPoint,
@@ -209,6 +221,7 @@ pub struct TextRange {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Frame {
     pub version: FrameVersion,
     pub cols: u16,
@@ -223,11 +236,13 @@ pub struct Frame {
 
 /// Runs in column order. Trailing blank cells are left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Row {
     pub runs: Vec<Run>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Run {
     pub col: u16,
     /// Grid columns covered, so a double-width character counts as two.
@@ -238,6 +253,7 @@ pub struct Run {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum RunKind {
     /// One `char` per column.
     Narrow,
@@ -248,6 +264,7 @@ pub enum RunKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Style {
     pub fg: Color,
     pub bg: Color,
@@ -278,6 +295,7 @@ impl Default for Style {
 
 /// Theme colors stay symbolic. The client resolves them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Color {
     Foreground,
     Background,
@@ -286,6 +304,7 @@ pub enum Color {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Cursor {
     pub row: u16,
     pub col: u16,
@@ -293,6 +312,7 @@ pub struct Cursor {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum CursorShape {
     Block,
     Underline,
@@ -304,6 +324,7 @@ pub enum CursorShape {
 
 /// Terminal modes the client needs to encode input.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Modes {
     pub app_cursor: bool,
     pub bracketed_paste: bool,
@@ -316,6 +337,7 @@ pub struct Modes {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ScrollInfo {
     /// Lines scrolled up from the bottom.
     pub offset: u32,
@@ -394,6 +416,29 @@ mod tests {
                 read_message(&mut &bytes[..]).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
+        }
+    }
+
+    /// Field order is part of the encoding, so the schemas are compared as text.
+    #[test]
+    fn schema_changes_come_with_a_new_protocol_version() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let current = serde_json::json!({
+            "protocol": PROTOCOL,
+            "schema": schemars::schema_for!(Envelope),
+        });
+        let text = |value| serde_json::to_string_pretty(value).unwrap() + "\n";
+        if saved["protocol"] == current["protocol"] {
+            assert!(
+                text(&saved) == text(&current),
+                "the messages changed: raise PROTOCOL, then run this test with UPDATE_SCHEMA=1"
+            );
+        } else if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(path, text(&current)).unwrap();
+        } else {
+            panic!("schema.json is for another version: run this test with UPDATE_SCHEMA=1");
         }
     }
 }

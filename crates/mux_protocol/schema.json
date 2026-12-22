@@ -1,0 +1,1370 @@
+{
+  "protocol": 4,
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Envelope",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "Request": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "body": {
+                "$ref": "#/$defs/Request"
+              }
+            },
+            "required": [
+              "id",
+              "body"
+            ]
+          }
+        },
+        "required": [
+          "Request"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "Response": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "body": {
+                "$ref": "#/$defs/Result_of_Response_or_MuxError"
+              }
+            },
+            "required": [
+              "id",
+              "body"
+            ]
+          }
+        },
+        "required": [
+          "Response"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "Event": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "body": {
+                "$ref": "#/$defs/Event"
+              }
+            },
+            "required": [
+              "seq",
+              "body"
+            ]
+          }
+        },
+        "required": [
+          "Event"
+        ],
+        "additionalProperties": false
+      }
+    ],
+    "$defs": {
+      "Request": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "GetState"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Hello": {
+                "type": "object",
+                "properties": {
+                  "protocol": {
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "app_version": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "$ref": "#/$defs/ClientRole"
+                  }
+                },
+                "required": [
+                  "protocol",
+                  "app_version",
+                  "role"
+                ]
+              }
+            },
+            "required": [
+              "Hello"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "SpawnPane": {
+                "type": "object",
+                "properties": {
+                  "target": {
+                    "$ref": "#/$defs/SpawnTarget"
+                  },
+                  "cmd": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "cwd": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "env": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "size": {
+                    "$ref": "#/$defs/GridSize"
+                  }
+                },
+                "required": [
+                  "target",
+                  "env",
+                  "size"
+                ]
+              }
+            },
+            "required": [
+              "SpawnPane"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ClosePane": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "ClosePane"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Rearranges a tab. The layout must hold the panes the tab has now.",
+            "type": "object",
+            "properties": {
+              "SetLayout": {
+                "type": "object",
+                "properties": {
+                  "tab": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "layout": {
+                    "$ref": "#/$defs/SplitTree"
+                  }
+                },
+                "required": [
+                  "tab",
+                  "layout"
+                ]
+              }
+            },
+            "required": [
+              "SetLayout"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Resize": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "$ref": "#/$defs/GridSize"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "size"
+                ]
+              }
+            },
+            "required": [
+              "Resize"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Input": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "data": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                },
+                "required": [
+                  "pane",
+                  "data"
+                ]
+              }
+            },
+            "required": [
+              "Input"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "GetFrame": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "since": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane",
+                  "since"
+                ]
+              }
+            },
+            "required": [
+              "GetFrame"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Scroll": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "to": {
+                    "$ref": "#/$defs/ScrollTo"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "to"
+                ]
+              }
+            },
+            "required": [
+              "Scroll"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "GetText": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "range": {
+                    "$ref": "#/$defs/TextRange"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "range"
+                ]
+              }
+            },
+            "required": [
+              "GetText"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Asks the mux to close this connection. There is no response.",
+            "type": "string",
+            "const": "Detach"
+          },
+          {
+            "description": "Ends every session, unless another GUI is still attached. A client that just disconnects\nleaves the mux running for a grace period.",
+            "type": "string",
+            "const": "Shutdown"
+          }
+        ]
+      },
+      "ClientRole": {
+        "type": "string",
+        "enum": [
+          "Gui",
+          "McpBridge",
+          "Cli"
+        ]
+      },
+      "SpawnTarget": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "NewTab"
+            ]
+          },
+          {
+            "description": "Takes space from `pane`, which keeps `ratio` of it.",
+            "type": "object",
+            "properties": {
+              "Split": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "dir": {
+                    "$ref": "#/$defs/SplitDir"
+                  },
+                  "ratio": {
+                    "type": "number",
+                    "format": "float"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "dir",
+                  "ratio"
+                ]
+              }
+            },
+            "required": [
+              "Split"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "SplitDir": {
+        "description": "Where the second side goes.",
+        "type": "string",
+        "enum": [
+          "Right",
+          "Down"
+        ]
+      },
+      "GridSize": {
+        "type": "object",
+        "properties": {
+          "cols": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "rows": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "cell_px": {
+            "description": "Cell width and height in device pixels.",
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "cols",
+          "rows",
+          "cell_px"
+        ]
+      },
+      "SplitTree": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Node"
+        }
+      },
+      "Node": {
+        "description": "A tree is sent as its nodes, each split followed by its first and then its second side.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "Pane": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Pane"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Split": {
+                "type": "object",
+                "properties": {
+                  "dir": {
+                    "$ref": "#/$defs/SplitDir"
+                  },
+                  "ratio": {
+                    "type": "number",
+                    "format": "float"
+                  }
+                },
+                "required": [
+                  "dir",
+                  "ratio"
+                ]
+              }
+            },
+            "required": [
+              "Split"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ScrollTo": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Bottom"
+            ]
+          },
+          {
+            "description": "Positive values move towards older output.",
+            "type": "object",
+            "properties": {
+              "Delta": {
+                "type": "integer",
+                "format": "int32"
+              }
+            },
+            "required": [
+              "Delta"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "TextRange": {
+        "description": "Both ends are included, and `start` comes first.",
+        "type": "object",
+        "properties": {
+          "start": {
+            "$ref": "#/$defs/TextPoint"
+          },
+          "end": {
+            "$ref": "#/$defs/TextPoint"
+          },
+          "block": {
+            "description": "Takes the same columns from every line instead of whole lines in between.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "block"
+        ]
+      },
+      "TextPoint": {
+        "description": "A cell, with lines counted from the oldest one in the scrollback. Output leaves it in place\nuntil the scrollback is full and drops its oldest lines.",
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "required": [
+          "line",
+          "col"
+        ]
+      },
+      "Result_of_Response_or_MuxError": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "Ok": {
+                "$ref": "#/$defs/Response"
+              }
+            },
+            "required": [
+              "Ok"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Err": {
+                "$ref": "#/$defs/MuxError"
+              }
+            },
+            "required": [
+              "Err"
+            ]
+          }
+        ]
+      },
+      "Response": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Ok"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Hello": {
+                "type": "object",
+                "properties": {
+                  "protocol": {
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "min_protocol": {
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "app_version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "protocol",
+                  "min_protocol",
+                  "app_version"
+                ]
+              }
+            },
+            "required": [
+              "Hello"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "State": {
+                "type": "object",
+                "properties": {
+                  "tabs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Tab"
+                    }
+                  },
+                  "panes": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/PaneInfo"
+                    }
+                  }
+                },
+                "required": [
+                  "tabs",
+                  "panes"
+                ]
+              }
+            },
+            "required": [
+              "State"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Pane": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Pane"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Frame": {
+                "$ref": "#/$defs/Frame"
+              }
+            },
+            "required": [
+              "Frame"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Text"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Tab": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "layout": {
+            "$ref": "#/$defs/SplitTree"
+          }
+        },
+        "required": [
+          "id",
+          "layout"
+        ]
+      },
+      "PaneInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "size": {
+            "$ref": "#/$defs/GridSize"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "size"
+        ]
+      },
+      "Frame": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "rows": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "changed": {
+            "description": "Rows changed since the requested version, keyed by viewport index.",
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "uint16",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                {
+                  "$ref": "#/$defs/Row"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "cursor": {
+            "description": "`None` when scrolled out of view.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modes": {
+            "$ref": "#/$defs/Modes"
+          },
+          "scroll": {
+            "$ref": "#/$defs/ScrollInfo"
+          }
+        },
+        "required": [
+          "version",
+          "cols",
+          "rows",
+          "changed",
+          "modes",
+          "scroll"
+        ]
+      },
+      "Row": {
+        "description": "Runs in column order. Trailing blank cells are left out.",
+        "type": "object",
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Run"
+            }
+          }
+        },
+        "required": [
+          "runs"
+        ]
+      },
+      "Run": {
+        "type": "object",
+        "properties": {
+          "col": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "cols": {
+            "description": "Grid columns covered, so a double-width character counts as two.",
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "text": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/RunKind"
+          },
+          "style": {
+            "$ref": "#/$defs/Style"
+          }
+        },
+        "required": [
+          "col",
+          "cols",
+          "text",
+          "kind",
+          "style"
+        ]
+      },
+      "RunKind": {
+        "oneOf": [
+          {
+            "description": "One `char` per column.",
+            "type": "string",
+            "const": "Narrow"
+          },
+          {
+            "description": "One `char` per two columns.",
+            "type": "string",
+            "const": "Wide"
+          },
+          {
+            "description": "A single cell holding a base character plus combining characters.",
+            "type": "string",
+            "const": "Cluster"
+          }
+        ]
+      },
+      "Style": {
+        "type": "object",
+        "properties": {
+          "fg": {
+            "$ref": "#/$defs/Color"
+          },
+          "bg": {
+            "$ref": "#/$defs/Color"
+          },
+          "bold": {
+            "type": "boolean"
+          },
+          "dim": {
+            "type": "boolean"
+          },
+          "italic": {
+            "type": "boolean"
+          },
+          "underline": {
+            "type": "boolean"
+          },
+          "strikeout": {
+            "type": "boolean"
+          },
+          "inverse": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fg",
+          "bg",
+          "bold",
+          "dim",
+          "italic",
+          "underline",
+          "strikeout",
+          "inverse",
+          "hidden"
+        ]
+      },
+      "Color": {
+        "description": "Theme colors stay symbolic. The client resolves them.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Foreground",
+              "Background"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Indexed": {
+                "type": "integer",
+                "format": "uint8",
+                "minimum": 0,
+                "maximum": 255
+              }
+            },
+            "required": [
+              "Indexed"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Rgb": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "integer",
+                    "format": "uint8",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  {
+                    "type": "integer",
+                    "format": "uint8",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  {
+                    "type": "integer",
+                    "format": "uint8",
+                    "minimum": 0,
+                    "maximum": 255
+                  }
+                ],
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "Rgb"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Cursor": {
+        "type": "object",
+        "properties": {
+          "row": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "col": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "shape": {
+            "$ref": "#/$defs/CursorShape"
+          }
+        },
+        "required": [
+          "row",
+          "col",
+          "shape"
+        ]
+      },
+      "CursorShape": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Block",
+              "Underline",
+              "Beam",
+              "HollowBlock"
+            ]
+          },
+          {
+            "description": "Not drawn, but input methods still compose at its position.",
+            "type": "string",
+            "const": "Hidden"
+          }
+        ]
+      },
+      "Modes": {
+        "description": "Terminal modes the client needs to encode input.",
+        "type": "object",
+        "properties": {
+          "app_cursor": {
+            "type": "boolean"
+          },
+          "bracketed_paste": {
+            "type": "boolean"
+          },
+          "alt_screen": {
+            "type": "boolean"
+          },
+          "alternate_scroll": {
+            "type": "boolean"
+          },
+          "mouse_click": {
+            "type": "boolean"
+          },
+          "mouse_drag": {
+            "type": "boolean"
+          },
+          "mouse_motion": {
+            "type": "boolean"
+          },
+          "mouse_sgr": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app_cursor",
+          "bracketed_paste",
+          "alt_screen",
+          "alternate_scroll",
+          "mouse_click",
+          "mouse_drag",
+          "mouse_motion",
+          "mouse_sgr"
+        ]
+      },
+      "ScrollInfo": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "description": "Lines scrolled up from the bottom.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "history": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "offset",
+          "history"
+        ]
+      },
+      "MuxError": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ProtocolMismatch": {
+                "type": "object",
+                "properties": {
+                  "mux": {
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "min": {
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "mux",
+                  "min"
+                ]
+              }
+            },
+            "required": [
+              "ProtocolMismatch"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "NotFound": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "NotFound"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "InvalidArgument": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "field",
+                  "reason"
+                ]
+              }
+            },
+            "required": [
+              "InvalidArgument"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Io": {
+                "type": "object",
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ]
+              }
+            },
+            "required": [
+              "Io"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Event": {
+        "oneOf": [
+          {
+            "description": "Sent once, then held back until the client asks for the next frame.",
+            "type": "object",
+            "properties": {
+              "PaneDirty": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "PaneDirty"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "TitleChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "title"
+                ]
+              }
+            },
+            "required": [
+              "TitleChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Bell": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "Bell"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ClipboardStore": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "ClipboardStore"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Exited": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "code": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane",
+                  "code"
+                ]
+              }
+            },
+            "required": [
+              "Exited"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Every tab in order, sent whenever a pane opens or closes or a tab is rearranged.",
+            "type": "object",
+            "properties": {
+              "LayoutChanged": {
+                "type": "object",
+                "properties": {
+                  "tabs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Tab"
+                    }
+                  }
+                },
+                "required": [
+                  "tabs"
+                ]
+              }
+            },
+            "required": [
+              "LayoutChanged"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  }
+}

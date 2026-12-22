@@ -3365,7 +3365,9 @@ name = "mux_protocol"
 version = "0.1.0"
 dependencies = [
  "postcard",
+ "schemars",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

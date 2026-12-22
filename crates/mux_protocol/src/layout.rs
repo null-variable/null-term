@@ -10,12 +10,14 @@ pub type TabId = u64;
 const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Tab {
     pub id: TabId,
     pub layout: SplitTree,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(try_from = "Vec<Node>", into = "Vec<Node>")]
 pub enum SplitTree {
     Pane(PaneId),
@@ -30,6 +32,7 @@ pub enum SplitTree {
 
 /// A tree is sent as its nodes, each split followed by its first and then its second side.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 enum Node {
     Pane(PaneId),
     Split { dir: SplitDir, ratio: f32 },
@@ -95,6 +98,7 @@ impl TryFrom<Vec<Node>> for SplitTree {
 
 /// Where the second side goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum SplitDir {
     Right,
     Down,
