@@ -1,5 +1,6 @@
 use mux_protocol::{
-    ClientRole, Envelope, Event, MuxError, PROTOCOL, Request, Response, read_message, write_message,
+    ClientRole, Envelope, Event, EventKind, MuxError, PROTOCOL, PaneId, PaneInfo, Request,
+    Response, Tab, read_message, write_message,
 };
 use std::{
     collections::HashMap,
@@ -16,18 +17,57 @@ type Reply = Box<dyn FnOnce(Result<Response, MuxError>) + Send>;
 
 struct Pending {
     next_id: u64,
+    outgoing: Sender<Envelope>,
     /// `None` once the connection is gone.
     replies: Option<HashMap<u64, Reply>>,
 }
 
+impl Pending {
+    fn send(&mut self, body: Request, reply: Option<Reply>) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        if let Some(replies) = &mut self.replies {
+            if let Some(reply) = reply {
+                replies.insert(id, reply);
+            }
+            // `&mut self` means the lock is held, which keeps ids and messages in the same order.
+            let _ = self.outgoing.send(Envelope::Request { id, body });
+        }
+        id
+    }
+}
+
+/// A request for the state after missed events.
+struct Resync {
+    id: u64,
+    /// What arrived since the request. The state may be older than these.
+    heard: Vec<(EventKind, Option<PaneId>)>,
+}
+
+/// The events that would have led to this state.
+fn events_for(tabs: Vec<Tab>, panes: Vec<PaneInfo>) -> Vec<Event> {
+    let dirty: Vec<_> = panes
+        .iter()
+        .map(|pane| Event::PaneDirty { pane: pane.id })
+        .collect();
+    let titles = panes.into_iter().map(|pane| Event::TitleChanged {
+        pane: pane.id,
+        title: pane.title,
+    });
+    titles
+        .chain([Event::LayoutChanged { tabs }])
+        .chain(dirty)
+        .collect()
+}
+
 pub struct Client {
-    outgoing: Sender<Envelope>,
     pending: Arc<Mutex<Pending>>,
 }
 
 impl Client {
     /// Connects and says hello. `on_event` runs on the reader thread and gets `None` once, when
-    /// the connection ends.
+    /// the connection ends. If events went missing, it also gets the titles, layout and dirty panes
+    /// of the current state as events, whatever the subscription.
     pub fn connect(
         path: &Path,
         role: ClientRole,
@@ -38,6 +78,7 @@ impl Client {
         let (outgoing, messages) = mpsc::channel::<Envelope>();
         let pending = Arc::new(Mutex::new(Pending {
             next_id: 0,
+            outgoing,
             replies: Some(HashMap::new()),
         }));
         thread::spawn(move || {
@@ -50,8 +91,21 @@ impl Client {
         let incoming = pending.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(&*stream);
+            let mut last_seq = 0;
+            let mut resync: Option<Resync> = None;
             while let Ok(message) = read_message(&mut reader) {
                 match message {
+                    Envelope::Response { id, body }
+                        if resync.as_ref().is_some_and(|resync| resync.id == id) =>
+                    {
+                        let heard = resync.take().map(|resync| resync.heard).unwrap_or_default();
+                        if let Ok(Response::State { tabs, panes }) = body {
+                            events_for(tabs, panes)
+                                .into_iter()
+                                .filter(|event| !heard.contains(&(event.kind(), event.pane())))
+                                .for_each(|event| on_event(Some(event)));
+                        }
+                    }
                     Envelope::Response { id, body } => {
                         let reply = incoming
                             .lock()
@@ -63,7 +117,24 @@ impl Client {
                             reply(body);
                         }
                     }
-                    Envelope::Event { body, .. } => on_event(Some(body)),
+                    Envelope::Event { seq, body } => {
+                        if seq != last_seq + 1 {
+                            // An earlier request may have been answered before this gap.
+                            let id = incoming.lock().unwrap().send(Request::GetState, None);
+                            resync = Some(Resync {
+                                id,
+                                heard: Vec::new(),
+                            });
+                        }
+                        last_seq = seq;
+                        if let Some(resync) = &mut resync {
+                            let heard = (body.kind(), body.pane());
+                            if !resync.heard.contains(&heard) {
+                                resync.heard.push(heard);
+                            }
+                        }
+                        on_event(Some(body));
+                    }
                     Envelope::Request { .. } => break,
                 }
             }
@@ -71,7 +142,7 @@ impl Client {
             on_event(None);
         });
 
-        let client = Self { outgoing, pending };
+        let client = Self { pending };
         client.call(Request::Hello {
             protocol: PROTOCOL,
             app_version: env!("CARGO_PKG_VERSION").into(),
@@ -86,14 +157,10 @@ impl Client {
         body: Request,
         reply: impl FnOnce(Result<Response, MuxError>) + Send + 'static,
     ) {
-        let mut pending = self.pending.lock().unwrap();
-        pending.next_id += 1;
-        let id = pending.next_id;
-        if let Some(replies) = &mut pending.replies {
-            replies.insert(id, Box::new(reply));
-            // Sending under the lock keeps ids and messages in the same order.
-            let _ = self.outgoing.send(Envelope::Request { id, body });
-        }
+        self.pending
+            .lock()
+            .unwrap()
+            .send(body, Some(Box::new(reply)));
     }
 
     /// Blocks until the mux answers, so not for [`Request::Detach`]. Must not be called from a reply or event callback.
@@ -112,5 +179,86 @@ impl Drop for Client {
     /// The reader thread keeps the stream open until the mux closes its end.
     fn drop(&mut self) {
         self.request(Request::Detach, |_| {});
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Listener;
+    use mux_protocol::{GridSize, SplitTree};
+    use std::time::Duration;
+
+    fn title(pane: PaneId, title: &str) -> Event {
+        let title = title.into();
+        Event::TitleChanged { pane, title }
+    }
+
+    #[test]
+    fn missed_events_are_made_up_from_the_state() {
+        let path = std::env::temp_dir().join(format!("nt-resync-{}.sock", std::process::id()));
+        let listener = Listener::bind(&path).unwrap();
+        let tabs = vec![Tab {
+            id: 3,
+            window: 4,
+            layout: SplitTree::Pane(1),
+        }];
+        let state = Response::State {
+            tabs: tabs.clone(),
+            panes: [(1, "stale"), (2, "two")]
+                .map(|(id, title)| PaneInfo {
+                    id,
+                    title: title.into(),
+                    size: GridSize {
+                        cols: 80,
+                        rows: 24,
+                        cell_px: (8, 16),
+                    },
+                })
+                .into(),
+        };
+        let mux = thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = || match read_message(&mut reader).unwrap() {
+                Envelope::Request { id, body } => (id, body),
+                other => panic!("{other:?}"),
+            };
+            let send = |message| write_message(&mut &stream, &message).unwrap();
+            let (id, _) = request();
+            let body = Ok(Response::Ok);
+            send(Envelope::Response { id, body });
+            for (seq, body) in [(1, title(1, "first")), (3, Event::Bell { pane: 1 })] {
+                send(Envelope::Event { seq, body });
+            }
+            let (id, body) = request();
+            assert_eq!(body, Request::GetState);
+            let body = title(1, "newer");
+            send(Envelope::Event { seq: 4, body });
+            let body = Ok(state);
+            send(Envelope::Response { id, body });
+            // One gap asks once.
+            assert_eq!(request().1, Request::Detach);
+        });
+
+        let (tx, events) = mpsc::channel();
+        let client = Client::connect(&path, ClientRole::Gui, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        for expected in [
+            title(1, "first"),
+            Event::Bell { pane: 1 },
+            title(1, "newer"),
+            title(2, "two"),
+            Event::LayoutChanged { tabs },
+            Event::PaneDirty { pane: 1 },
+            Event::PaneDirty { pane: 2 },
+        ] {
+            let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(event, Some(expected));
+        }
+        drop(client);
+        mux.join().unwrap();
     }
 }
