@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 8;
-pub const MIN_PROTOCOL: u16 = 8;
+pub const PROTOCOL: u16 = 9;
+pub const MIN_PROTOCOL: u16 = 9;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -93,6 +93,18 @@ pub enum Request {
         pane: PaneId,
         range: TextRange,
     },
+    /// Finds up to 1000 matches in the scrollback and on the screen, nearest first: those that
+    /// start at `from` or later, or going backward those that start before it. Other requests are
+    /// answered in the meantime.
+    Search {
+        pane: PaneId,
+        pattern: String,
+        regex: bool,
+        /// Whether upper and lower case differ.
+        case: bool,
+        from: Option<TextPoint>,
+        dir: SearchDir,
+    },
     /// Asks the mux to close this connection. There is no response.
     Detach,
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
@@ -116,6 +128,7 @@ pub enum Response {
     Pane(PaneId),
     Frame(Frame),
     Text(String),
+    Matches(Vec<TextRange>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -271,6 +284,15 @@ pub enum ScrollTo {
     Bottom,
     /// Positive values move towards older output.
     Delta(i32),
+    /// Shows a line, counted like those of a `TextPoint`. Nothing moves if it is on screen.
+    Line(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum SearchDir {
+    Forward,
+    Backward,
 }
 
 /// A cell, with lines counted from the oldest one in the scrollback. Output leaves it in place

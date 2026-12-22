@@ -239,6 +239,38 @@ fn text_can_be_read_back_from_the_scrollback() {
 }
 
 #[test]
+fn the_scrollback_can_be_searched() {
+    let (socket, _mux) = start("search", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let script = "printf 'One\\n2\\n3\\n4\\n5\\none\\nend'; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, pane, "end");
+    let search = |pane, pattern: &str, regex| {
+        client.call(Request::Search {
+            pane,
+            pattern: pattern.into(),
+            regex,
+            case: false,
+            from: None,
+            dir: mux_protocol::SearchDir::Backward,
+        })
+    };
+    let found = |line| TextRange {
+        start: TextPoint { line, col: 0 },
+        end: TextPoint { line, col: 2 },
+        block: false,
+    };
+    let both = Response::Matches(vec![found(5), found(0)]);
+    assert_eq!(search(pane, "o.e", true).unwrap(), both);
+    assert_eq!(
+        search(pane, "o.e", false).unwrap(),
+        Response::Matches(vec![])
+    );
+    assert!(search(pane, "(", true).is_err());
+    assert!(search(999, "one", false).is_err());
+}
+
+#[test]
 fn tabs_and_splits_follow_their_panes() {
     let (socket, _mux) = start("tabs", Duration::from_secs(60));
     let (client, events) = attach(&socket);

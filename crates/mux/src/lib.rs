@@ -335,6 +335,15 @@ impl Mux {
             if body == Request::Detach {
                 break;
             }
+            if matches!(body, Request::Search { .. }) {
+                // Takes a while, and frames must not wait for it.
+                let (mux, outgoing) = (self.clone(), outgoing.clone());
+                thread::spawn(move || {
+                    let body = mux.handle(client, body);
+                    let _ = outgoing.send(Envelope::Response { id, body });
+                });
+                continue;
+            }
             let body = self.handle(client, body);
             if outgoing.send(Envelope::Response { id, body }).is_err() {
                 break;
@@ -464,6 +473,24 @@ impl Mux {
                     });
                 }
                 Ok(Response::Text(text))
+            }
+            Request::Search {
+                pane,
+                pattern,
+                regex,
+                case,
+                from,
+                dir,
+            } => {
+                let pane = self.pane(pane)?;
+                let regex = term::search::pattern(&pattern, regex, case).map_err(|reason| {
+                    MuxError::InvalidArgument {
+                        field: "pattern".into(),
+                        reason,
+                    }
+                })?;
+                let text = pane.term.lock().search_text();
+                Ok(Response::Matches(text.find(&regex, from, dir)))
             }
             Request::Shutdown => {
                 let mut state = self.state.lock().unwrap();

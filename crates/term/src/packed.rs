@@ -50,25 +50,23 @@ impl PackedRow {
 
     /// `row` must be blank and as wide as the packed one was.
     pub fn unpack(&self, row: &mut Row<Cell>) {
-        let mut text = self.text.chars();
-        let mut column = 0;
-        let mut push = |cell| {
+        for (column, cell) in self.cells().enumerate() {
             row[Column(column)] = cell;
-            column += 1;
-        };
-        for span in &self.spans {
-            for c in text.by_ref().take(span.chars.into()) {
-                let cell = Cell {
-                    c,
-                    ..span.cell.clone()
-                };
-                let spacer = span.wide.then(|| spacer(&cell));
-                push(cell);
-                if let Some(spacer) = spacer {
-                    push(spacer);
-                }
-            }
         }
+    }
+
+    /// Without the blank cells at the end of the line.
+    pub fn cells(&self) -> impl Iterator<Item = Cell> {
+        let spans = self.spans.iter();
+        let spans = spans.flat_map(|span| std::iter::repeat_n(span, span.chars.into()));
+        self.text.chars().zip(spans).flat_map(|(c, span)| {
+            let cell = Cell {
+                c,
+                ..span.cell.clone()
+            };
+            let spacer = span.wide.then(|| spacer(&cell));
+            std::iter::once(cell).chain(spacer)
+        })
     }
 }
 

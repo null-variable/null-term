@@ -1,5 +1,5 @@
 {
-  "protocol": 8,
+  "protocol": 9,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -430,6 +430,56 @@
             "additionalProperties": false
           },
           {
+            "description": "Finds up to 1000 matches in the scrollback and on the screen, nearest first: those that\nstart at `from` or later, or going backward those that start before it. Other requests are\nanswered in the meantime.",
+            "type": "object",
+            "properties": {
+              "Search": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "regex": {
+                    "type": "boolean"
+                  },
+                  "case": {
+                    "description": "Whether upper and lower case differ.",
+                    "type": "boolean"
+                  },
+                  "from": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/TextPoint"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "dir": {
+                    "$ref": "#/$defs/SearchDir"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "pattern",
+                  "regex",
+                  "case",
+                  "dir"
+                ]
+              }
+            },
+            "required": [
+              "Search"
+            ],
+            "additionalProperties": false
+          },
+          {
             "description": "Asks the mux to close this connection. There is no response.",
             "type": "string",
             "const": "Detach"
@@ -668,6 +718,21 @@
               "Delta"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Shows a line, counted like those of a `TextPoint`. Nothing moves if it is on screen.",
+            "type": "object",
+            "properties": {
+              "Line": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Line"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -711,6 +776,13 @@
         "required": [
           "line",
           "col"
+        ]
+      },
+      "SearchDir": {
+        "type": "string",
+        "enum": [
+          "Forward",
+          "Backward"
         ]
       },
       "Result_of_Response_or_MuxError": {
@@ -846,6 +918,21 @@
             },
             "required": [
               "Text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Matches": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/TextRange"
+                }
+              }
+            },
+            "required": [
+              "Matches"
             ],
             "additionalProperties": false
           }

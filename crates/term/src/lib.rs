@@ -1,6 +1,7 @@
 //! The only crate that touches `alacritty_terminal`.
 
 mod packed;
+pub mod search;
 
 pub use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::{
@@ -20,6 +21,7 @@ use mux_protocol::{
     ScrollInfo, ScrollTo, Style, TextPoint, TextRange,
 };
 use packed::PackedRow;
+use search::SearchText;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -209,14 +211,42 @@ impl Terminal {
     }
 
     pub fn scroll(&mut self, to: ScrollTo) {
-        if matches!(to, ScrollTo::Delta(1..)) && !self.is_alt_screen() {
+        let delta = match to {
+            ScrollTo::Bottom => None,
+            ScrollTo::Delta(lines) => Some(lines),
+            ScrollTo::Line(line) => {
+                let rows = i64::from(self.size.rows);
+                let offset = self.term.grid().display_offset() as i64;
+                let row = i64::from(line) - self.history() as i64 + offset;
+                if (0..rows).contains(&row) {
+                    return;
+                }
+                Some((rows / 2 - row).clamp(i32::MIN.into(), i32::MAX.into()) as i32)
+            }
+        };
+        if matches!(delta, Some(1..)) && !self.is_alt_screen() {
             self.unpack();
         }
-        self.term.scroll_display(match to {
-            ScrollTo::Bottom => Scroll::Bottom,
-            ScrollTo::Delta(lines) => Scroll::Delta(lines),
-        });
+        self.term
+            .scroll_display(delta.map_or(Scroll::Bottom, Scroll::Delta));
         self.stamp_damage();
+    }
+
+    /// Copies the text to search, scrollback included.
+    pub fn search_text(&self) -> SearchText {
+        let grid = self.term.grid();
+        let mut text = SearchText::default();
+        let mut lines = 0..;
+        if !self.is_alt_screen() {
+            for (row, line) in self.packed.iter().zip(&mut lines) {
+                text.push_row(line, row.cells());
+            }
+        }
+        let rows = -(grid.history_size() as i32)..self.size.rows as i32;
+        for (row, line) in rows.zip(lines) {
+            text.push_row(line, grid[Line(row)][..].iter().cloned());
+        }
+        text
     }
 
     /// Lines the terminal wrapped itself are joined again.
@@ -460,6 +490,7 @@ fn modes(mode: TermMode) -> Modes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mux_protocol::SearchDir;
 
     fn terminal(cols: u16, rows: u16) -> Terminal {
         Terminal::new(GridSize {
@@ -570,6 +601,86 @@ mod tests {
             block: false,
         };
         assert_eq!(term.text(range), "abc");
+    }
+
+    fn find(term: &Terminal, pattern: &str, regex: bool, case: bool) -> Vec<[(u32, u16); 2]> {
+        let regex = search::pattern(pattern, regex, case).unwrap();
+        let found = term.search_text().find(&regex, None, SearchDir::Forward);
+        let point = |at: TextPoint| (at.line, at.col);
+        found
+            .iter()
+            .map(|range| [point(range.start), point(range.end)])
+            .collect()
+    }
+
+    #[test]
+    fn search_finds_text_where_it_is_in_the_grid() {
+        let mut term = terminal(6, 3);
+        term.advance("abcdeFgh\r\nab한글e\u{301}x\r\nzzzzz한a.b\r\nend".as_bytes());
+        for packed in [false, true] {
+            if packed {
+                term.pack();
+            }
+            // Across the end of a row, and after double-width and combining characters.
+            assert_eq!(find(&term, "efg", false, false), [[(0, 4), (1, 0)]]);
+            assert!(find(&term, "efg", false, true).is_empty());
+            assert_eq!(find(&term, "한글", false, true), [[(2, 2), (2, 5)]]);
+            assert_eq!(find(&term, "e\u{301}", false, true), [[(3, 0), (3, 0)]]);
+            assert_eq!(find(&term, "x", false, true), [[(3, 1), (3, 1)]]);
+            // The blank before a wrapped double-width character is not part of the text.
+            assert_eq!(find(&term, "z한", false, true), [[(4, 4), (5, 1)]]);
+            assert_eq!(find(&term, "a.b", false, true), [[(5, 2), (5, 4)]]);
+            // Matches stay within a line, and empty ones are left out.
+            assert!(find(&term, r"h\s*a", true, true).is_empty());
+            assert!(find(&term, "q*", true, true).is_empty());
+            assert_eq!(find(&term, "^end$", true, true), [[(6, 0), (6, 2)]]);
+        }
+        assert!(search::pattern("(", true, true).is_err());
+        assert!(search::pattern("(", false, true).is_ok());
+
+        term.advance("\x1b[?1049h\x1b[Hend한\u{301}".as_bytes());
+        assert_eq!(find(&term, "한\u{301}", false, true), [[(0, 3), (0, 4)]]);
+        assert_eq!(find(&term, "end", false, true), [[(0, 0), (0, 2)]]);
+    }
+
+    #[test]
+    fn search_goes_both_ways_from_a_point() {
+        let mut term = terminal(20, 3);
+        term.advance("a a\r\n".repeat(search::MAX_MATCHES).as_bytes());
+        term.pack();
+        let text = term.search_text();
+        let regex = search::pattern("a", false, true).unwrap();
+        let starts = |from: Option<(u32, u16)>, dir| {
+            let from = from.map(|(line, col)| TextPoint { line, col });
+            let found = text.find(&regex, from, dir);
+            assert!(found.len() <= search::MAX_MATCHES);
+            let starts = found.iter().take(2);
+            starts
+                .map(|range| (range.start.line, range.start.col))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(None, SearchDir::Forward), [(0, 0), (0, 2)]);
+        assert_eq!(starts(Some((5, 1)), SearchDir::Forward), [(5, 2), (6, 0)]);
+        assert_eq!(starts(None, SearchDir::Backward), [(999, 2), (999, 0)]);
+        assert_eq!(starts(Some((5, 2)), SearchDir::Backward), [(5, 0), (4, 2)]);
+    }
+
+    #[test]
+    fn scrolling_to_a_line_shows_it() {
+        let mut term = terminal(10, 4);
+        let lines: Vec<_> = (0..100).map(|i| i.to_string()).collect();
+        term.advance(lines.join("\r\n").as_bytes());
+        term.pack();
+        let mut top = |line| {
+            term.scroll(ScrollTo::Line(line));
+            text(&term.frame(0).changed[0].1)
+        };
+        assert_eq!(top(98), "96");
+        assert_eq!(top(50), "48");
+        // Already on screen.
+        assert_eq!(top(51), "48");
+        assert_eq!(top(0), "0");
+        assert_eq!(top(u32::MAX), "96");
     }
 
     #[test]

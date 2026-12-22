@@ -5,8 +5,8 @@ use libfuzzer_sys::{
     arbitrary::{self, Arbitrary},
     fuzz_target,
 };
-use mux_protocol::{GridSize, ScrollTo, TextPoint, TextRange};
-use term::Terminal;
+use mux_protocol::{GridSize, ScrollTo, SearchDir, TextPoint, TextRange};
+use term::{Terminal, search};
 
 #[derive(Arbitrary, Debug)]
 enum Step {
@@ -15,6 +15,8 @@ enum Step {
     Resize(u8, u8),
     ScrollBottom,
     Scroll(i32),
+    ScrollToLine(u32),
+    Search(String),
     Text {
         from: (u32, u16),
         to: (u32, u16),
@@ -45,6 +47,22 @@ fuzz_target!(|steps: Vec<Step>| {
                 let (from, to) = (point(from), point(to));
                 let (start, end) = (from.min(to), from.max(to));
                 term.text(TextRange { start, end, block });
+            }
+            Step::ScrollToLine(line) => term.scroll(ScrollTo::Line(line)),
+            Step::Search(pattern) => {
+                if let Ok(regex) = search::pattern(&pattern, false, false) {
+                    let text = term.search_text();
+                    let forward = text.find(&regex, None, SearchDir::Forward);
+                    let mut backward = text.find(&regex, None, SearchDir::Backward);
+                    backward.reverse();
+                    if forward.len() < search::MAX_MATCHES {
+                        assert_eq!(forward, backward);
+                    }
+                    for found in forward {
+                        assert!(found.start <= found.end);
+                        assert!(found.end.col < term.size().cols);
+                    }
+                }
             }
             Step::Pack => term.pack(),
         }
