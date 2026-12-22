@@ -22,6 +22,13 @@ const DEFAULT_FAMILY: &str = if cfg!(target_os = "macos") {
 } else {
     "DejaVu Sans Mono"
 };
+const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
+    include_str!("../../../assets/keymaps/macos.toml")
+} else if cfg!(windows) {
+    include_str!("../../../assets/keymaps/windows.toml")
+} else {
+    include_str!("../../../assets/keymaps/linux.toml")
+};
 const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
@@ -50,11 +57,50 @@ impl Default for Font {
     }
 }
 
-/// The settings, resolved for both of the system's appearances.
+/// The names of keys and actions are not checked here.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "KeyBindingTable")]
+pub struct KeyBinding {
+    pub key: String,
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Action(String),
+    /// Sent to the program as it is.
+    SendText(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyBindingTable {
+    key: String,
+    action: Option<String>,
+    send_text: Option<String>,
+}
+
+impl TryFrom<KeyBindingTable> for KeyBinding {
+    type Error = String;
+
+    fn try_from(table: KeyBindingTable) -> Result<Self, String> {
+        let key = table.key;
+        let command = match (table.action, table.send_text) {
+            (Some(action), None) => Command::Action(action),
+            (None, Some(text)) => Command::SendText(text),
+            _ => return Err(format!("\"{key}\" needs either an action or send_text")),
+        };
+        Ok(Self { key, command })
+    }
+}
+
+/// The settings, with the appearance resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub dark: Arc<Appearance>,
     pub light: Arc<Appearance>,
+    /// The defaults, then the user's. Later ones win.
+    pub keybindings: Vec<KeyBinding>,
 }
 
 impl Default for Config {
@@ -69,6 +115,7 @@ impl Default for Config {
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     appearance: AppearanceTable,
+    keybindings: Vec<KeyBinding>,
 }
 
 #[derive(Deserialize)]
@@ -156,18 +203,19 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         let font = font.clone();
         Ok::<_, String>(Arc::new(Appearance { font, colors }))
     };
-    Ok(match theme {
+    let (dark, light) = match theme {
         ThemeChoice::Always(theme) => {
             let always = appearance(&theme)?;
-            Config {
-                dark: always.clone(),
-                light: always,
-            }
+            (always.clone(), always)
         }
-        ThemeChoice::BySystem { dark, light } => Config {
-            dark: appearance(&dark)?,
-            light: appearance(&light)?,
-        },
+        ThemeChoice::BySystem { dark, light } => (appearance(&dark)?, appearance(&light)?),
+    };
+    let mut keybindings = parse::<ConfigFile>(DEFAULT_KEYMAP, "the default keymap")?.keybindings;
+    keybindings.extend(file.keybindings);
+    Ok(Config {
+        dark,
+        light,
+        keybindings,
     })
 }
 
@@ -205,7 +253,7 @@ mod tests {
         assert_eq!(load_files("missing", &[]), Ok(Config::default()));
         let empty = load_files("empty", &[(FILE, "")]);
         assert_eq!(empty, Ok(Config::default()));
-        let Config { dark, light } = Config::default();
+        let Config { dark, light, .. } = Config::default();
         assert_eq!(dark.colors.background, 0x0f1117);
         assert_eq!(light.colors.background, 0xf7f8fa);
     }
@@ -273,6 +321,29 @@ mod tests {
     }
 
     #[test]
+    fn the_users_keys_follow_the_defaults() {
+        let text = r#"
+            [[keybindings]]
+            key = "cmd-d"
+            action = "none"
+            [[keybindings]]
+            key = "f5"
+            send_text = "\u001b[15~"
+        "#;
+        let keys = load_files("keys", &[(FILE, text)]).unwrap().keybindings;
+        let defaults = Config::default().keybindings;
+        let (first, last) = keys.split_at(defaults.len());
+        assert_eq!(first, defaults);
+        let binding = |key: &str, command| KeyBinding {
+            key: key.into(),
+            command,
+        };
+        let none = Command::Action("none".into());
+        let text = Command::SendText("\u{1b}[15~".into());
+        assert_eq!(last, [binding("cmd-d", none), binding("f5", text)]);
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         let theme = |text| {
             let config = (FILE, "appearance.theme = \"mine\"");
@@ -287,6 +358,14 @@ mod tests {
             (
                 config("appearance.profile = \"none\""),
                 "no profile \"none\"",
+            ),
+            (
+                config("[[keybindings]]\nkey = \"f5\""),
+                "\"f5\" needs either an action or send_text",
+            ),
+            (
+                config("[[keybindings]]\nkey = \"f5\"\naction = \"a\"\nsend_text = \"b\""),
+                "\"f5\" needs either an action or send_text",
             ),
             (
                 config("appearance.profiles.default.font.size = 0"),

@@ -8,7 +8,7 @@ use crate::{
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, PromptLevel, Render,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, div, prelude::FluentBuilder,
     px, relative, rgb,
 };
@@ -40,7 +40,7 @@ actions!(
 /// Counts from zero.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
-struct ActivateTab(usize);
+pub struct ActivateTab(pub usize);
 
 /// Drags one of the tab's dividers.
 struct DividerDrag {
@@ -50,7 +50,6 @@ struct DividerDrag {
 
 /// How wide the area around a divider that takes the mouse is.
 const DIVIDER_GRIP: f32 = 7.;
-const KEY_CONTEXT: &str = "Workspace";
 const DEFAULT_TITLE: &str = "null-term";
 /// Only until the first layout measures the pane.
 const INITIAL_SIZE: GridSize = GridSize {
@@ -58,41 +57,6 @@ const INITIAL_SIZE: GridSize = GridSize {
     rows: 24,
     cell_px: (8, 16),
 };
-
-pub fn init(cx: &mut App) {
-    let mac = cfg!(target_os = "macos");
-    let key = |on_mac, elsewhere| if mac { on_mac } else { elsewhere };
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new(key("cmd-n", "ctrl-shift-n"), NewWindow, context),
-        KeyBinding::new(key("cmd-t", "ctrl-shift-t"), NewTab, context),
-        KeyBinding::new(key("cmd-w", "ctrl-shift-w"), ClosePane, context),
-        KeyBinding::new(key("cmd-d", "ctrl-shift-d"), SplitRight, context),
-        KeyBinding::new(key("cmd-shift-d", "ctrl-shift-e"), SplitDown, context),
-        // GPUI reports Cmd+Shift+[ as the shifted character.
-        KeyBinding::new(key("cmd-{", "ctrl-shift-tab"), PreviousTab, context),
-        KeyBinding::new(key("cmd-}", "ctrl-tab"), NextTab, context),
-        KeyBinding::new(key("cmd-alt-left", "ctrl-alt-left"), FocusLeft, context),
-        KeyBinding::new(key("cmd-alt-right", "ctrl-alt-right"), FocusRight, context),
-        KeyBinding::new(key("cmd-alt-up", "ctrl-alt-up"), FocusUp, context),
-        KeyBinding::new(key("cmd-alt-down", "ctrl-alt-down"), FocusDown, context),
-    ]);
-    let numbers = if mac {
-        [
-            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
-        ]
-    } else {
-        [
-            "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
-        ]
-    };
-    cx.bind_keys(
-        numbers
-            .into_iter()
-            .enumerate()
-            .map(|(index, keys)| KeyBinding::new(keys, ActivateTab(index), context)),
-    );
-}
 
 /// Asks for the user's shell.
 pub fn spawn_shell(target: SpawnTarget) -> Request {
@@ -550,7 +514,6 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .bg(rgb(colors.background))
-            .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &NewWindow, _, _| this.open_window()))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
@@ -603,9 +566,11 @@ mod tests {
     use super::*;
     use crate::{
         gui::{attach, connect},
-        windows,
+        keymap, windows,
     };
+    use config::{Command, Config};
     use gpui::{AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
+    use mux_protocol::{TextPoint, TextRange};
     use std::{
         thread,
         time::{Duration, Instant},
@@ -704,7 +669,7 @@ mod tests {
         let state = attach(&client).unwrap();
         cx.update(|cx| {
             terminal_view::init(cx);
-            init(cx);
+            keymap::init(cx);
             windows::open(client.clone(), state, events, cx);
         });
         (client, mux)
@@ -813,6 +778,54 @@ mod tests {
         assert!(!focused(cx));
         cx.simulate_keystrokes("escape");
         assert!(focused(cx));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn keys_can_be_released_or_send_text(cx: &mut TestAppContext) {
+        let (client, mux) = start("keys", cx);
+        cx.update(|cx| {
+            let mut keys = Config::default().keybindings;
+            let split = key("cmd-d", "ctrl-shift-d");
+            for (key, command) in [
+                (split, Command::Action("none".into())),
+                ("f5", Command::SendText("echo se''nt\r".into())),
+            ] {
+                let key = key.into();
+                keys.push(config::KeyBinding { key, command });
+            }
+            keymap::apply(keymap::load(&keys, cx).unwrap(), cx);
+        });
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+        cx.simulate_keystrokes("f5");
+        wait_for_text(&client, pane, "sent", cx);
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        // The find bar keeps the keyboard to itself.
+        cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
+        let input = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let range = TextRange {
+                start: TextPoint { line: 0, col: 0 },
+                end: TextPoint { line: 23, col: 0 },
+                block: false,
+            };
+            match client.call(Request::GetText { pane, range }) {
+                Ok(Response::Text(text)) => text.matches("se''nt").count(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let before = input(cx);
+        cx.simulate_keystrokes("f5");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(input(cx), before);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

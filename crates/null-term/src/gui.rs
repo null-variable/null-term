@@ -1,11 +1,11 @@
 use crate::{
-    settings,
+    keymap, settings,
     windows::{self, Events},
-    workspace::{self, spawn_shell},
+    workspace::spawn_shell,
 };
 use anyhow::{Context, Result, bail};
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, actions};
 use ipc::Client;
 use mux_protocol::{
     ClientRole, EventKind, PaneFilter, PaneInfo, Request, Response, SpawnTarget, Tab,
@@ -33,14 +33,11 @@ pub fn run() -> Result<()> {
 
 fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, cx: &mut App) {
     terminal_view::init(cx);
-    workspace::init(cx);
+    keymap::init(cx);
     if let Some(dir) = config::dir() {
         settings::init(dir, cx);
     }
     cx.on_action(|_: &Quit, cx| cx.quit());
-    if cfg!(target_os = "macos") {
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    }
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();

@@ -12,8 +12,8 @@ use config::Config;
 use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
-    App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    Action, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task,
     UTF16Selection, Window, actions, canvas, div, px, rgb,
@@ -27,7 +27,11 @@ use std::{ops::Range, sync::Arc, time::Duration};
 
 actions!(terminal, [Copy, Paste, Find]);
 
-const KEY_CONTEXT: &str = "Terminal";
+/// Sends this to the program instead of the key.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal, no_json)]
+pub struct SendText(pub String);
+
 const LINES_PER_WHEEL_NOTCH: f32 = 3.;
 /// Pause before searching again while the program prints.
 const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
@@ -36,24 +40,6 @@ const MAX_MATCHES: usize = 1000;
 
 pub fn init(cx: &mut App) {
     set_appearance(Config::default().dark, cx);
-    let (copy, find, paste): (_, _, &[&str]) = if cfg!(target_os = "macos") {
-        ("cmd-c", "cmd-f", &["cmd-v"])
-    } else {
-        (
-            "ctrl-shift-c",
-            "ctrl-shift-f",
-            &["ctrl-shift-v", "shift-insert"],
-        )
-    };
-    cx.bind_keys([
-        KeyBinding::new(copy, Copy, Some(KEY_CONTEXT)),
-        KeyBinding::new(find, Find, Some(KEY_CONTEXT)),
-    ]);
-    cx.bind_keys(
-        paste
-            .iter()
-            .map(|key| KeyBinding::new(key, Paste, Some(KEY_CONTEXT))),
-    );
 }
 
 pub struct TerminalView {
@@ -572,6 +558,15 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    fn send_text(&mut self, text: &SendText, window: &mut Window, cx: &mut Context<Self>) {
+        // The find bar's keys pass through here too.
+        if self.focus.is_focused(window) {
+            self.send_input(text.0.clone().into_bytes(), cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn paste_clipboard(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.send_input(input::paste(&text, self.grid.modes), cx);
@@ -626,12 +621,12 @@ impl Render for TerminalView {
             .px(px(14.))
             .py(px(12.))
             .bg(rgb(appearance(cx).colors.background))
-            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::send_text))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(screen.size_full())

@@ -1,0 +1,97 @@
+# The default shortcuts. [[keybindings]] in config.toml come after these and win.
+
+[[keybindings]]
+key = "ctrl-shift-n"
+action = "window::new"
+
+[[keybindings]]
+key = "ctrl-shift-t"
+action = "tab::new"
+
+[[keybindings]]
+key = "ctrl-shift-w"
+action = "pane::close"
+
+[[keybindings]]
+key = "ctrl-shift-d"
+action = "pane::split_right"
+
+[[keybindings]]
+key = "ctrl-shift-e"
+action = "pane::split_down"
+
+[[keybindings]]
+key = "ctrl-shift-tab"
+action = "tab::previous"
+
+[[keybindings]]
+key = "ctrl-tab"
+action = "tab::next"
+
+[[keybindings]]
+key = "alt-1"
+action = "tab::activate_1"
+
+[[keybindings]]
+key = "alt-2"
+action = "tab::activate_2"
+
+[[keybindings]]
+key = "alt-3"
+action = "tab::activate_3"
+
+[[keybindings]]
+key = "alt-4"
+action = "tab::activate_4"
+
+[[keybindings]]
+key = "alt-5"
+action = "tab::activate_5"
+
+[[keybindings]]
+key = "alt-6"
+action = "tab::activate_6"
+
+[[keybindings]]
+key = "alt-7"
+action = "tab::activate_7"
+
+[[keybindings]]
+key = "alt-8"
+action = "tab::activate_8"
+
+[[keybindings]]
+key = "alt-9"
+action = "tab::activate_9"
+
+[[keybindings]]
+key = "ctrl-alt-left"
+action = "pane::focus_left"
+
+[[keybindings]]
+key = "ctrl-alt-right"
+action = "pane::focus_right"
+
+[[keybindings]]
+key = "ctrl-alt-up"
+action = "pane::focus_up"
+
+[[keybindings]]
+key = "ctrl-alt-down"
+action = "pane::focus_down"
+
+[[keybindings]]
+key = "ctrl-shift-c"
+action = "terminal::copy"
+
+[[keybindings]]
+key = "ctrl-shift-v"
+action = "terminal::paste"
+
+[[keybindings]]
+key = "shift-insert"
+action = "terminal::paste"
+
+[[keybindings]]
+key = "ctrl-shift-f"
+action = "terminal::find"

@@ -1,5 +1,6 @@
 //! Applies the user's settings, again whenever their files change.
 
+use crate::keymap;
 use config::Config;
 use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{App, Global, SharedString, WindowAppearance};
@@ -67,11 +68,13 @@ fn watch(dir: &Path, changed: impl Fn() + Send + 'static) -> notify::Result<Reco
 }
 
 fn update(result: Result<Config, String>, cx: &mut App) {
+    let result = result.and_then(|config| Ok((keymap::load(&config.keybindings, cx)?, config)));
     let settings = cx.global_mut::<Settings>();
     match result {
-        Ok(config) => {
+        Ok((keys, config)) => {
             settings.config = config;
             settings.problem = None;
+            keymap::apply(keys, cx);
         }
         Err(problem) => settings.problem = Some(problem.into()),
     }
@@ -98,7 +101,7 @@ pub fn problem(cx: &App) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{Keystroke, TestAppContext};
     use std::{thread, time::Instant};
 
     fn wait_until(cx: &mut TestAppContext, what: &str, done: impl Fn(&App) -> bool) {
@@ -119,6 +122,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         cx.update(|cx| {
             terminal_view::init(cx);
+            keymap::init(cx);
             init(dir.clone(), cx);
         });
         let size = |cx: &App| terminal_view::appearance(cx).font.size;
@@ -146,6 +150,27 @@ mod tests {
         });
         fs::write(&theme, "terminal.cursor = \"#000002\"").unwrap();
         wait_until(cx, "the theme did not apply", |cx| cursor(cx) == 2);
+
+        let f5 = |cx: &App| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let (found, _) = keymap.bindings_for_input(&[Keystroke::parse("f5").unwrap()], &[]);
+            found.first().map(|binding| binding.action().name())
+        };
+        let bound = |action| format!("[[keybindings]]\nkey = \"f5\"\naction = \"{action}\"\n");
+        fs::write(&config, bound("tab::new")).unwrap();
+        wait_until(cx, "the key did not apply", |cx| {
+            f5(cx) == Some("workspace::NewTab")
+        });
+        fs::write(&config, bound("tab::old")).unwrap();
+        wait_until(cx, "the unknown action was not reported", |cx| {
+            problem(cx).is_some_and(|problem| problem.contains("tab::old"))
+        });
+        assert_eq!(cx.update(|cx| f5(cx)), Some("workspace::NewTab"));
+        fs::write(&config, "").unwrap();
+        wait_until(cx, "the key is still bound", |cx| {
+            f5(cx).is_none() && problem(cx).is_none()
+        });
         fs::remove_dir_all(&dir).unwrap();
     }
 }

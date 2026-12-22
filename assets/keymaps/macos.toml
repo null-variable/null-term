@@ -1,0 +1,98 @@
+# The default shortcuts. [[keybindings]] in config.toml come after these and win.
+# With Shift, a symbol key is named by what it types: Cmd+Shift+[ is cmd-{.
+
+[[keybindings]]
+key = "cmd-q"
+action = "app::quit"
+
+[[keybindings]]
+key = "cmd-n"
+action = "window::new"
+
+[[keybindings]]
+key = "cmd-t"
+action = "tab::new"
+
+[[keybindings]]
+key = "cmd-w"
+action = "pane::close"
+
+[[keybindings]]
+key = "cmd-d"
+action = "pane::split_right"
+
+[[keybindings]]
+key = "cmd-shift-d"
+action = "pane::split_down"
+
+[[keybindings]]
+key = "cmd-{"
+action = "tab::previous"
+
+[[keybindings]]
+key = "cmd-}"
+action = "tab::next"
+
+[[keybindings]]
+key = "cmd-1"
+action = "tab::activate_1"
+
+[[keybindings]]
+key = "cmd-2"
+action = "tab::activate_2"
+
+[[keybindings]]
+key = "cmd-3"
+action = "tab::activate_3"
+
+[[keybindings]]
+key = "cmd-4"
+action = "tab::activate_4"
+
+[[keybindings]]
+key = "cmd-5"
+action = "tab::activate_5"
+
+[[keybindings]]
+key = "cmd-6"
+action = "tab::activate_6"
+
+[[keybindings]]
+key = "cmd-7"
+action = "tab::activate_7"
+
+[[keybindings]]
+key = "cmd-8"
+action = "tab::activate_8"
+
+[[keybindings]]
+key = "cmd-9"
+action = "tab::activate_9"
+
+[[keybindings]]
+key = "cmd-alt-left"
+action = "pane::focus_left"
+
+[[keybindings]]
+key = "cmd-alt-right"
+action = "pane::focus_right"
+
+[[keybindings]]
+key = "cmd-alt-up"
+action = "pane::focus_up"
+
+[[keybindings]]
+key = "cmd-alt-down"
+action = "pane::focus_down"
+
+[[keybindings]]
+key = "cmd-c"
+action = "terminal::copy"
+
+[[keybindings]]
+key = "cmd-v"
+action = "terminal::paste"
+
+[[keybindings]]
+key = "cmd-f"
+action = "terminal::find"

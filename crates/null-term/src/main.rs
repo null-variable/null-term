@@ -1,4 +1,5 @@
 mod gui;
+mod keymap;
 mod settings;
 mod tabs;
 mod windows;
