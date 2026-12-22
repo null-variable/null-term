@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 7;
-pub const MIN_PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
+pub const MIN_PROTOCOL: u16 = 8;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -44,6 +44,12 @@ pub enum Request {
         role: ClientRole,
     },
     GetState,
+    /// Replaces what this connection hears about, which is nothing at first. Earlier events are not
+    /// repeated, so ask for the state afterwards.
+    Subscribe {
+        panes: PaneFilter,
+        events: Vec<EventKind>,
+    },
     SpawnPane {
         target: SpawnTarget,
         cmd: Option<Vec<String>>,
@@ -138,6 +144,61 @@ pub enum Event {
     LayoutChanged {
         tabs: Vec<Tab>,
     },
+}
+
+impl Event {
+    pub fn kind(&self) -> EventKind {
+        match self {
+            Self::PaneDirty { .. } => EventKind::PaneDirty,
+            Self::TitleChanged { .. } => EventKind::TitleChanged,
+            Self::Bell { .. } => EventKind::Bell,
+            Self::ClipboardStore { .. } => EventKind::ClipboardStore,
+            Self::Exited { .. } => EventKind::Exited,
+            Self::LayoutChanged { .. } => EventKind::LayoutChanged,
+        }
+    }
+
+    /// The pane the event is about, if it is about a single one.
+    pub fn pane(&self) -> Option<PaneId> {
+        match self {
+            Self::PaneDirty { pane }
+            | Self::TitleChanged { pane, .. }
+            | Self::Bell { pane }
+            | Self::ClipboardStore { pane, .. }
+            | Self::Exited { pane, .. } => Some(*pane),
+            Self::LayoutChanged { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum EventKind {
+    PaneDirty,
+    TitleChanged,
+    Bell,
+    ClipboardStore,
+    Exited,
+    LayoutChanged,
+}
+
+impl EventKind {
+    pub const ALL: [Self; 6] = [
+        Self::PaneDirty,
+        Self::TitleChanged,
+        Self::Bell,
+        Self::ClipboardStore,
+        Self::Exited,
+        Self::LayoutChanged,
+    ];
+}
+
+/// Layout changes concern every pane and pass any filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum PaneFilter {
+    All,
+    Only(Vec<PaneId>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

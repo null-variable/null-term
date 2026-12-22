@@ -6,7 +6,9 @@ use anyhow::{Context, Result, bail};
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, KeyBinding, actions};
 use ipc::Client;
-use mux_protocol::{ClientRole, PaneInfo, Request, Response, SpawnTarget, Tab};
+use mux_protocol::{
+    ClientRole, EventKind, PaneFilter, PaneInfo, Request, Response, SpawnTarget, Tab,
+};
 use std::{
     io::{self, ErrorKind},
     path::Path,
@@ -105,6 +107,10 @@ pub fn connect(socket: &Path) -> io::Result<(Client, Events)> {
     let (sender, events) = mpsc::unbounded();
     let client = Client::connect(socket, ClientRole::Gui, move |event| {
         let _ = sender.unbounded_send(event);
+    })?;
+    client.call(Request::Subscribe {
+        panes: PaneFilter::All,
+        events: EventKind::ALL.to_vec(),
     })?;
     Ok((client, events))
 }

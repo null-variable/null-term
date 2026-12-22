@@ -2,8 +2,8 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    ClientRole, Event, Frame, GridSize, MuxError, PaneId, Request, Response, ScrollTo, SpawnTarget,
-    SplitDir, SplitTree, Tab, TextPoint, TextRange,
+    ClientRole, Event, EventKind, Frame, GridSize, MuxError, PaneFilter, PaneId, Request, Response,
+    ScrollTo, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange,
 };
 use std::{
     io,
@@ -30,13 +30,24 @@ fn start(name: &str, grace: Duration) -> (PathBuf, JoinHandle<()>) {
     )
 }
 
-fn attach(socket: &std::path::Path) -> (Client, Receiver<Option<Event>>) {
+fn connect(socket: &std::path::Path, role: ClientRole) -> (Client, Receiver<Option<Event>>) {
     let (tx, rx) = mpsc::channel();
-    let client = Client::connect(socket, ClientRole::Gui, move |event| {
+    let client = Client::connect(socket, role, move |event| {
         let _ = tx.send(event);
     })
     .unwrap();
     (client, rx)
+}
+
+fn attach(socket: &std::path::Path) -> (Client, Receiver<Option<Event>>) {
+    let (client, events) = connect(socket, ClientRole::Gui);
+    subscribe(&client, PaneFilter::All, &EventKind::ALL);
+    (client, events)
+}
+
+fn subscribe(client: &Client, panes: PaneFilter, events: &[EventKind]) {
+    let events = events.to_vec();
+    client.call(Request::Subscribe { panes, events }).unwrap();
 }
 
 fn spawn(client: &Client, argv: &[&str]) -> PaneId {
@@ -147,6 +158,35 @@ fn dirty_is_announced_once_until_the_next_frame() {
     scroll();
     scroll();
     assert_eq!(dirty(), 1);
+}
+
+#[test]
+fn clients_hear_only_what_they_subscribed_to() {
+    let (socket, _mux) = start("subscribe", Duration::from_secs(60));
+    let (client, events) = connect(&socket, ClientRole::Cli);
+    let first = spawn(&client, &["/bin/cat"]);
+    let second = spawn(&client, &["/bin/cat"]);
+    let scroll = |pane| {
+        let to = ScrollTo::Bottom;
+        client.call(Request::Scroll { pane, to }).unwrap();
+    };
+    // Events of a request arrive before its response.
+    let heard = || -> Vec<Event> { events.try_iter().flatten().collect() };
+    scroll(first);
+    assert!(heard().is_empty());
+
+    let only_first = PaneFilter::Only(vec![first]);
+    subscribe(&client, only_first.clone(), &[EventKind::PaneDirty]);
+    scroll(second);
+    scroll(first);
+    assert_eq!(heard(), [Event::PaneDirty { pane: first }]);
+
+    subscribe(&client, only_first, &[EventKind::LayoutChanged]);
+    frame(&client, first);
+    scroll(first);
+    spawn(&client, &["/bin/cat"]);
+    let tabs = tabs(&client);
+    assert_eq!(heard(), [Event::LayoutChanged { tabs }]);
 }
 
 #[test]

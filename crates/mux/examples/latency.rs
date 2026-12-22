@@ -2,7 +2,9 @@
 //! Drawing is not included. Unix only: `cargo run --release -p mux --example latency`
 
 use ipc::{Client, Listener};
-use mux_protocol::{ClientRole, Event, GridSize, PaneId, Request, Response, SpawnTarget};
+use mux_protocol::{
+    ClientRole, Event, EventKind, GridSize, PaneFilter, PaneId, Request, Response, SpawnTarget,
+};
 use std::{
     io::{Read, Write},
     sync::mpsc::{self, Receiver},
@@ -42,6 +44,12 @@ fn main() {
         let _ = sender.send(event);
     })
     .unwrap();
+    client
+        .call(Request::Subscribe {
+            panes: PaneFilter::All,
+            events: EventKind::ALL.to_vec(),
+        })
+        .unwrap();
     through_mux(&client, &events);
     in_flood(&client, &events);
     client.call(Request::Shutdown).unwrap();

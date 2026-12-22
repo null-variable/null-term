@@ -6,8 +6,9 @@ mod pane;
 
 use ipc::{Listener, Stream};
 use mux_protocol::{
-    ClientRole, Envelope, Event, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneId, PaneInfo,
-    Request, Response, SpawnTarget, SplitTree, Tab, TabId, WindowId, read_message, write_message,
+    ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter,
+    PaneId, PaneInfo, Request, Response, SpawnTarget, SplitTree, Tab, TabId, WindowId,
+    read_message, write_message,
 };
 use pane::Pane;
 use std::{
@@ -176,7 +177,7 @@ impl State {
 
     fn broadcast(&mut self, event: Event) {
         for client in self.clients.values_mut() {
-            if client.role != ClientRole::Gui {
+            if !client.hears(&event) {
                 continue;
             }
             let held = match event {
@@ -208,8 +209,20 @@ struct Client {
     // Upgrade to a bounded queue when clients other than the local GUI subscribe to events.
     outgoing: Sender<Envelope>,
     seq: u64,
+    panes: PaneFilter,
+    events: Vec<EventKind>,
     /// Events held back until the client asks for the pane's next frame.
     held: HashSet<(PaneId, Held)>,
+}
+
+impl Client {
+    fn hears(&self, event: &Event) -> bool {
+        let pane = match (&self.panes, event.pane()) {
+            (PaneFilter::Only(panes), Some(pane)) => panes.contains(&pane),
+            _ => true,
+        };
+        pane && self.events.contains(&event.kind())
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -301,6 +314,8 @@ impl Mux {
                     role,
                     outgoing: outgoing.clone(),
                     seq: 0,
+                    panes: PaneFilter::All,
+                    events: Vec::new(),
                     held: HashSet::new(),
                 },
             );
@@ -352,6 +367,13 @@ impl Mux {
                         })
                         .collect(),
                 })
+            }
+            Request::Subscribe { panes, events } => {
+                if let Some(client) = self.state.lock().unwrap().clients.get_mut(&client) {
+                    client.panes = panes;
+                    client.events = events;
+                }
+                Ok(Response::Ok)
             }
             Request::SpawnPane {
                 target,

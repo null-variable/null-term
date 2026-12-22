@@ -1,5 +1,5 @@
 {
-  "protocol": 7,
+  "protocol": 8,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -120,6 +120,34 @@
             },
             "required": [
               "Hello"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Replaces what this connection hears about, which is nothing at first. Earlier events are not\nrepeated, so ask for the state afterwards.",
+            "type": "object",
+            "properties": {
+              "Subscribe": {
+                "type": "object",
+                "properties": {
+                  "panes": {
+                    "$ref": "#/$defs/PaneFilter"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/EventKind"
+                    }
+                  }
+                },
+                "required": [
+                  "panes",
+                  "events"
+                ]
+              }
+            },
+            "required": [
+              "Subscribe"
             ],
             "additionalProperties": false
           },
@@ -419,6 +447,45 @@
           "Gui",
           "McpBridge",
           "Cli"
+        ]
+      },
+      "PaneFilter": {
+        "description": "Layout changes concern every pane and pass any filter.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "All"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Only": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "Only"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "EventKind": {
+        "type": "string",
+        "enum": [
+          "PaneDirty",
+          "TitleChanged",
+          "Bell",
+          "ClipboardStore",
+          "Exited",
+          "LayoutChanged"
         ]
       },
       "SpawnTarget": {
