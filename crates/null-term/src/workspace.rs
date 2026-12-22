@@ -888,13 +888,15 @@ mod tests {
         let cx = &mut cx;
         wait_for(&workspace, cx, &[1], (0, 0));
         let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
-        let script = "trap '' INT; printf '\\033[2J\\033[Hsel''ected\\n'; exec cat\r";
+        // Clearing with 2J instead would move the command into the scrollback, as the first line.
+        let script = "trap '' INT; printf '\\033[H\\033[Jsel''ected\\n'; exec cat\r";
         let data = script.into();
         client.call(Request::Input { pane, data }).unwrap();
         wait_for_text(&client, pane, "selected", cx);
         let select_and_press = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
-            let at = |x: f32| point(gpui::px(x), gpui::px(8.));
+            // On the first line. Dragging in the padding above it would scroll.
+            let at = |x: f32| point(gpui::px(x), gpui::px(20.));
             cx.simulate_mouse_down(at(1.), MouseButton::Left, Modifiers::none());
             cx.simulate_mouse_move(at(200.), MouseButton::Left, Modifiers::none());
             cx.simulate_mouse_up(at(200.), MouseButton::Left, Modifiers::none());
