@@ -58,6 +58,7 @@ pub struct Pane {
     input: Sender<Vec<u8>>,
     /// How many messages to `input` the program has yet to get.
     unwritten: Arc<AtomicUsize>,
+    #[cfg(unix)]
     output: Arc<Output>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -133,6 +134,7 @@ impl Pane {
             dismiss,
             input,
             unwritten: unwritten.clone(),
+            #[cfg(unix)]
             output: output.clone(),
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),
