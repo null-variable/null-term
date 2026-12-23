@@ -10,15 +10,15 @@ mod theme;
 pub use text_input::{TextChanged, TextInput};
 pub use theme::{appearance, set_appearance};
 
-use config::{Appearance, Config, FONT_SIZES};
+use config::{Appearance, Config, ConfirmPaste, FONT_SIZES};
 use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    Styled, Subscription, Task, UTF16Selection, Window, actions, canvas, div, px, rgb,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, PromptLevel, Render, ScrollDelta,
+    ScrollEvent, Styled, Subscription, Task, UTF16Selection, Window, actions, canvas, div, px, rgb,
 };
 pub use grid::duration;
 use grid::{Cell, Grid};
@@ -61,6 +61,7 @@ pub fn init(cx: &mut App) {
     let config = Config::default();
     set_appearance(config.dark, cx);
     set_copy_on_ctrl_c(config.copy_on_ctrl_c, cx);
+    set_confirm_paste(config.confirm_paste, cx);
 }
 
 struct CopyOnCtrlC(bool);
@@ -70,6 +71,14 @@ impl gpui::Global for CopyOnCtrlC {}
 /// Whether Ctrl+C copies while text is selected. It never does on macOS.
 pub fn set_copy_on_ctrl_c(copies: bool, cx: &mut App) {
     cx.set_global(CopyOnCtrlC(copies));
+}
+
+struct Confirm(ConfirmPaste);
+
+impl gpui::Global for Confirm {}
+
+pub fn set_confirm_paste(confirm: ConfirmPaste, cx: &mut App) {
+    cx.set_global(Confirm(confirm));
 }
 
 pub struct TerminalView {
@@ -546,7 +555,12 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.drag.is_some() {
             return;
         }
@@ -567,7 +581,7 @@ impl TerminalView {
         if event.button == MouseButton::Middle
             && let Some(text) = cx.read_from_primary().and_then(|item| item.text())
         {
-            self.send_input(input::paste(&text, self.grid.modes), cx);
+            self.paste(text, _window, cx);
         }
         if event.button != MouseButton::Left {
             return;
@@ -786,10 +800,34 @@ impl TerminalView {
         }
     }
 
-    fn paste_clipboard(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.send_input(input::paste(&text, self.grid.modes), cx);
+            self.paste(text, window, cx);
         }
+    }
+
+    /// Asks first if the settings say so.
+    fn paste(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let confirm = cx.global::<Confirm>().0;
+        let Some(warning) = input::paste_warning(&text, self.grid.modes, confirm) else {
+            self.send_input(input::paste(&text, self.grid.modes), cx);
+            return;
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Paste this text?",
+            Some(warning),
+            &["Paste", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if answer.await == Ok(0) {
+                let _ = view.update(cx, |view, cx| {
+                    view.send_input(input::paste(&text, view.grid.modes), cx);
+                });
+            }
+        })
+        .detach();
     }
 }
 

@@ -79,7 +79,9 @@ fn update(result: Result<Config, String>, cx: &mut App) {
             settings.config = config;
             settings.problem = None;
             let copies = settings.config.copy_on_ctrl_c;
+            let confirm = settings.config.confirm_paste;
             terminal_view::set_copy_on_ctrl_c(copies, cx);
+            terminal_view::set_confirm_paste(confirm, cx);
             keymap::apply(keys, cx);
         }
         Err(problem) => settings.problem = Some(problem.into()),

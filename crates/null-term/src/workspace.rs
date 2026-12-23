@@ -898,6 +898,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pasting_several_lines_asks_first(cx: &mut TestAppContext) {
+        let (client, mux) = start("paste", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let paste = |text: &str, cx: &mut VisualTestContext| {
+            let item = ClipboardItem::new_string(text.into());
+            cx.update(|_, cx| cx.write_to_clipboard(item));
+            cx.simulate_keystrokes(key("cmd-v", "ctrl-shift-v"));
+        };
+
+        paste("echo refused\necho refused", cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        paste("echo single; ", cx);
+        assert!(!cx.has_pending_prompt());
+        paste("echo first\necho agreed", cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Paste");
+        wait_for_text(&client, pane, "agreed", cx);
+
+        let range = TextRange {
+            start: TextPoint { line: 0, col: 0 },
+            end: TextPoint { line: 23, col: 0 },
+            block: false,
+        };
+        let Ok(Response::Text(text)) = client.call(Request::GetText { pane, range }) else {
+            panic!("no text");
+        };
+        assert!(
+            text.contains("single") && !text.contains("refused"),
+            "{text:?}"
+        );
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn the_find_bar_moves_between_matches(cx: &mut TestAppContext) {
         let (client, mux) = start("find", cx);
         let window = wait_for_windows(cx, 1)[0];

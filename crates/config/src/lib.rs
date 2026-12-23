@@ -93,6 +93,18 @@ impl Default for Notifications {
     }
 }
 
+/// Which pastes need the user's agreement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmPaste {
+    /// Several lines, and all that `WhenUnsafe` covers.
+    #[default]
+    MultiLine,
+    /// Control characters, and line breaks that the program would take for Enter.
+    WhenUnsafe,
+    Never,
+}
+
 /// The names of keys and actions are not checked here.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "KeyBindingTable")]
@@ -139,6 +151,7 @@ pub struct Config {
     pub notifications: Notifications,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
+    pub confirm_paste: ConfirmPaste,
     /// The defaults, then the user's. Later ones win.
     pub keybindings: Vec<KeyBinding>,
 }
@@ -165,6 +178,7 @@ struct ConfigFile {
 #[serde(default, deny_unknown_fields)]
 struct KeysTable {
     copy_on_ctrl_c: CopyOnCtrlC,
+    confirm_paste: ConfirmPaste,
 }
 
 #[derive(Default, PartialEq, Deserialize)]
@@ -294,6 +308,7 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         terminal,
         notifications: file.notifications,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
+        confirm_paste: file.keys.confirm_paste,
         keybindings,
     })
 }
@@ -462,6 +477,18 @@ mod tests {
             ..Notifications::default()
         };
         assert_eq!(set.notifications, expected);
+    }
+
+    #[test]
+    fn confirming_pastes_can_be_limited() {
+        let confirm = |value: &str| {
+            let text = format!("keys.confirm_paste = \"{value}\"");
+            load_files("paste", &[(FILE, &text)]).map(|config| config.confirm_paste)
+        };
+        assert_eq!(Config::default().confirm_paste, ConfirmPaste::MultiLine);
+        assert_eq!(confirm("when_unsafe"), Ok(ConfirmPaste::WhenUnsafe));
+        assert_eq!(confirm("never"), Ok(ConfirmPaste::Never));
+        assert!(confirm("no").unwrap_err().contains("line 1: "));
     }
 
     #[test]

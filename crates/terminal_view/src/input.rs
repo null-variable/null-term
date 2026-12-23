@@ -1,5 +1,6 @@
 //! Turns keys, pastes and wheel steps into the bytes xterm would send.
 
+use config::ConfirmPaste;
 use gpui::{Keystroke, Modifiers, MouseButton};
 use mux_protocol::Modes;
 
@@ -109,6 +110,24 @@ pub fn command(text: &str, modes: Modes) -> Option<Vec<u8>> {
     let is_key =
         |char: char| char.is_control() && !(modes.bracketed_paste && matches!(char, '\n' | '\t'));
     (!text.is_empty() && !text.contains(is_key)).then(|| paste(text, modes))
+}
+
+/// What to warn about before pasting, if anything.
+pub fn paste_warning(text: &str, modes: Modes, confirm: ConfirmPaste) -> Option<&'static str> {
+    if confirm == ConfirmPaste::Never {
+        return None;
+    }
+    let is_break = |char| matches!(char, '\n' | '\r');
+    if text.contains(|char: char| char.is_control() && !is_break(char) && char != '\t') {
+        return Some("The text has control characters, which can act like keys.");
+    }
+    if !modes.bracketed_paste {
+        return text
+            .contains(is_break)
+            .then_some("Each line break acts like Enter, so commands run right away.");
+    }
+    let several = text.trim_end_matches(is_break).contains(is_break);
+    (several && confirm == ConfirmPaste::MultiLine).then_some("The text has several lines.")
 }
 
 pub fn paste(text: &str, modes: Modes) -> Vec<u8> {
@@ -229,6 +248,29 @@ mod tests {
     fn text_and_app_shortcuts_are_left_alone() {
         for source in ["a", "shift-a", "space", "cmd-v", "cmd-enter"] {
             assert_eq!(press(source, Modes::default()), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn risky_pastes_need_confirmation() {
+        use ConfirmPaste::*;
+        let plain = Modes::default();
+        let bracketed = Modes {
+            bracketed_paste: true,
+            ..plain
+        };
+        // Whether each setting asks, in the order multi-line, when unsafe, never.
+        for (text, modes, asks) in [
+            ("ls\t한글", plain, [false, false, false]),
+            ("ls\n", plain, [true, true, false]),
+            ("ls\r", plain, [true, true, false]),
+            ("ls\r\n", bracketed, [false, false, false]),
+            ("a\nb", bracketed, [true, false, false]),
+            ("a\x03", bracketed, [true, true, false]),
+            ("\x1b[201~", bracketed, [true, true, false]),
+        ] {
+            let warns = |confirm| paste_warning(text, modes, confirm).is_some();
+            assert_eq!([MultiLine, WhenUnsafe, Never].map(warns), asks, "{text:?}");
         }
     }
 
