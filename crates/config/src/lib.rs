@@ -766,6 +766,31 @@ pub enum QuickTerminalMonitor {
     Primary,
 }
 
+/// Which new versions of the app are looked for.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Update {
+    /// Whether new versions are looked for and downloaded. They are never started unasked.
+    pub check: bool,
+    pub channel: UpdateChannel,
+}
+
+impl Default for Update {
+    fn default() -> Self {
+        Self {
+            check: true,
+            channel: UpdateChannel::Stable,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    Stable,
+    Nightly,
+}
+
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -775,6 +800,7 @@ pub struct Config {
     pub terminal: Terminal,
     pub notifications: Notifications,
     pub quick_terminal: QuickTerminal,
+    pub update: Update,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
@@ -799,6 +825,7 @@ struct ConfigFile {
     terminal: TerminalTable,
     notifications: Notifications,
     quick_terminal: QuickTerminal,
+    update: Update,
     hosts: Vec<Host>,
     keys: KeysTable,
     /// Win over the default ones.
@@ -1251,6 +1278,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         terminal,
         notifications: file.notifications,
         quick_terminal: file.quick_terminal,
+        update: file.update,
         hosts: file.hosts,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
@@ -1867,6 +1895,21 @@ mod tests {
         assert_eq!(load(""), Ok(QuickTerminal::default()));
         assert!(load("size = 0.05").unwrap_err().contains("quick terminal"));
         assert!(load("position = \"middle\"").is_err());
+    }
+
+    #[test]
+    fn updates_can_be_chosen() {
+        let load = |text: &str| {
+            let text = format!("[update]\n{text}");
+            load_files("update", &[(FILE, &text)]).map(|config| config.update)
+        };
+        let expected = Update {
+            check: false,
+            channel: UpdateChannel::Nightly,
+        };
+        assert_eq!(load("check = false\nchannel = \"nightly\""), Ok(expected));
+        assert_eq!(load(""), Ok(Update::default()));
+        assert!(load("channel = \"beta\"").is_err());
     }
 
     #[test]

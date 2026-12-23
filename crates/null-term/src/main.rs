@@ -14,7 +14,7 @@ mod workspace;
 
 use anyhow::{Context, Error, Result, bail};
 use ipc::{Client, Listener};
-use mux_protocol::{ClientRole, Request};
+use mux_protocol::{ClientRole, MIN_PROTOCOL, PROTOCOL, Request};
 use std::{io::ErrorKind, path::Path};
 
 fn main() -> Result<()> {
@@ -29,6 +29,11 @@ fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),
         ["mux"] => run_mux(),
+        // An update runs this in the new version before it offers to start that.
+        ["--self-check"] => {
+            println!("{} {MIN_PROTOCOL} {PROTOCOL}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         ["quick", "toggle"] => toggle_quick(),
         ["theme", "import", file] => import_theme(Path::new(file)),
         ["theme", "export", name, format] => export_theme(name, format),
