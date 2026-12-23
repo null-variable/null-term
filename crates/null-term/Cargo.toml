@@ -1,5 +1,6 @@
 [package]
 name = "null-term"
+description = "A GPU-native, AI-ready terminal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -38,3 +39,31 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
+
+# `packaging/linux/package.sh` builds both. Vulkan is opened at run time, so the tools do not
+# find it in the binary.
+[package.metadata.deb]
+maintainer = "null-variable"
+section = "utils"
+license-file = ["../../LICENSE", "0"]
+depends = "$auto, libvulkan1"
+assets = [
+    ["target/release/null-term", "usr/bin/", "755"],
+    ["../../packaging/linux/com.null-variable.null-term.desktop", "usr/share/applications/", "644"],
+    ["../../assets/icons/png/null-term-128.png", "usr/share/icons/hicolor/128x128/apps/com.null-variable.null-term.png", "644"],
+    ["../../assets/icons/png/null-term-512.png", "usr/share/icons/hicolor/512x512/apps/com.null-variable.null-term.png", "644"],
+    ["../../NOTICE", "usr/share/doc/null-term/", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/null-term", dest = "/usr/bin/null-term", mode = "755" },
+    { source = "../../packaging/linux/com.null-variable.null-term.desktop", dest = "/usr/share/applications/com.null-variable.null-term.desktop", mode = "644" },
+    { source = "../../assets/icons/png/null-term-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/com.null-variable.null-term.png", mode = "644" },
+    { source = "../../assets/icons/png/null-term-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/com.null-variable.null-term.png", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/null-term/LICENSE", mode = "644" },
+    { source = "../../NOTICE", dest = "/usr/share/licenses/null-term/NOTICE", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"

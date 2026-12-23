@@ -53,3 +53,18 @@ jobs:
       - run: cargo test --workspace --locked
       - if: runner.os == 'macOS' && github.event_name == 'push'
         run: packaging/macos/bundle.sh
+
+  package-linux:
+    if: github.event_name == 'push'
+    # The packages need at least the glibc of this system.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libfontconfig-dev rpm
+      - run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+      - run: packaging/linux/package.sh
+      - run: sudo apt-get install -y ./target/linux/*.deb

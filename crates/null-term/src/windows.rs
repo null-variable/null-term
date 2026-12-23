@@ -349,6 +349,8 @@ fn window_options(first: bool, cx: &App) -> (WindowOptions, Titlebar) {
         }),
         app_owns_titlebar_drag: !is_native,
         window_decorations: (!is_native).then_some(WindowDecorations::Client),
+        // Linux desktops find the icon by it.
+        app_id: Some(notifications::APP_ID.into()),
         ..Default::default()
     };
     (options, titlebar)
@@ -370,6 +372,7 @@ fn quick_options(cx: &App) -> WindowOptions {
         is_resizable: false,
         is_minimizable: false,
         window_decorations: Some(WindowDecorations::Client),
+        app_id: Some(notifications::APP_ID.into()),
         ..Default::default()
     }
 }

@@ -9,8 +9,8 @@ use config::Notifications;
 use gpui::{App, SystemNotification};
 use mux_protocol::{Event, PaneId};
 
-/// Also what an app bundle has to use.
-const APP_ID: &str = "com.null-variable.null-term";
+/// Also what an app bundle and the desktop entry have to use.
+pub const APP_ID: &str = "com.null-variable.null-term";
 /// Of the text in a notification. Systems show only a few lines.
 const MAX_CHARS: usize = 200;
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=null-term
+GenericName=Terminal
+Comment=A GPU-native, AI-ready terminal
+Exec=null-term
+Icon=com.null-variable.null-term
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;
+StartupWMClass=com.null-variable.null-term
