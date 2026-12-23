@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 pub const DARK: &str = "null-dark";
 pub const LIGHT: &str = "null-light";
@@ -14,8 +14,11 @@ pub struct Colors {
     pub cursor_text: u32,
     pub selection: u32,
     pub palette: [u32; 16],
+    /// Replacements for colors 16 to 255 of the xterm palette.
+    pub indexed: BTreeMap<u8, u32>,
     pub search_match: u32,
     pub current_match: u32,
+    pub link: u32,
     pub accent: u32,
     pub tab_bar: u32,
     pub active_tab: u32,
@@ -56,6 +59,27 @@ struct Terminal {
     cursor_text: Option<Color>,
     selection_background: Option<Color>,
     palette: Option<[Color; 16]>,
+    indexed: BTreeMap<Index, Color>,
+    search_match: Option<Color>,
+    current_match: Option<Color>,
+    link: Option<Color>,
+}
+
+/// A color of the xterm palette after the first 16.
+#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(try_from = "String")]
+struct Index(u8);
+
+impl TryFrom<String> for Index {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        text.parse()
+            .ok()
+            .filter(|index| *index >= 16)
+            .map(Index)
+            .ok_or_else(|| format!("\"{text}\" is not a color number from 16 to 255"))
+    }
 }
 
 /// Themes may also color parts of the UI that do not exist yet, so unknown keys are no error.
@@ -154,7 +178,14 @@ fn colors(chain: &[ThemeFile]) -> Colors {
     };
     let palette = chain.iter().find_map(|theme| theme.terminal.palette);
     let palette = palette.expect(COMPLETE).map(|color| color.0);
-    let cursor_text = chain.iter().find_map(|theme| theme.terminal.cursor_text);
+    let optional = |get: fn(&Terminal) -> Option<Color>| {
+        let color = chain.iter().find_map(|theme| get(&theme.terminal));
+        color.map(|color| color.0)
+    };
+    // The theme itself comes last, so that its colors win.
+    let indexed = chain.iter().rev().flat_map(|theme| &theme.terminal.indexed);
+    let indexed = indexed.map(|(index, color)| (index.0, color.0)).collect();
+    let accent = ui(|ui| ui.accent).unwrap_or(palette[4]);
     let foreground = terminal(|colors| colors.foreground);
     let background = terminal(|colors| colors.background);
     let is_light = luma(background) > luma(foreground);
@@ -163,12 +194,16 @@ fn colors(chain: &[ThemeFile]) -> Colors {
         foreground,
         background,
         cursor: terminal(|colors| colors.cursor),
-        cursor_text: cursor_text.map_or(background, |color| color.0),
+        cursor_text: optional(|colors| colors.cursor_text).unwrap_or(background),
         selection: terminal(|colors| colors.selection_background),
         palette,
-        search_match: mix(background, palette[3], 0.25),
-        current_match: mix(background, palette[3], 0.5),
-        accent: ui(|ui| ui.accent).unwrap_or(palette[4]),
+        indexed,
+        search_match: optional(|colors| colors.search_match)
+            .unwrap_or(mix(background, palette[3], 0.25)),
+        current_match: optional(|colors| colors.current_match)
+            .unwrap_or(mix(background, palette[3], 0.5)),
+        link: optional(|colors| colors.link).unwrap_or(accent),
+        accent,
         tab_bar: ui(|ui| ui.tab_bar.background).unwrap_or(mix(background, 0, shade)),
         active_tab: ui(|ui| ui.tab.active.background).unwrap_or(background),
         border: ui(|ui| ui.border).unwrap_or(mix(background, foreground, 0.08)),

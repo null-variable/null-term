@@ -1010,6 +1010,8 @@ mod tests {
             inherits = "parent"
             [terminal]
             cursor = "#010203"
+            link = "#444444"
+            indexed = { 16 = "#555555" }
             [ui]
             tab.active.background = "#1a1d26"
             status_bar.background = "#0b0d12"
@@ -1020,6 +1022,9 @@ mod tests {
             [terminal]
             cursor = "#ffffff"
             cursor_text = "#333333"
+            search_match = "#666666"
+            current_match = "#777777"
+            indexed = { 16 = "#888888", 255 = "#999999" }
             foreground = "#111111"
             [ui]
             border = "#222222"
@@ -1033,6 +1038,11 @@ mod tests {
         let light = Config::default().light.colors.clone();
         assert_eq!(colors.cursor, 0x010203);
         assert_eq!(colors.cursor_text, 0x333333);
+        assert_eq!(colors.link, 0x444444);
+        assert_eq!(light.link, light.accent);
+        assert_eq!(colors.search_match, 0x666666);
+        assert_eq!(colors.current_match, 0x777777);
+        assert_eq!(colors.indexed, [(16, 0x555555), (255, 0x999999)].into());
         assert_eq!(light.cursor_text, light.background);
         assert_eq!(colors.foreground, 0x111111);
         assert_eq!(colors.background, light.background);
@@ -1266,6 +1276,10 @@ mod tests {
                 "themes/mine.toml, line 2: \"red\" is not a color",
             ),
             (theme("terminal.palette = [\"#000000\"]"), "line 1: "),
+            (
+                theme("terminal.indexed.15 = \"#000000\""),
+                "\"15\" is not a color number from 16 to 255",
+            ),
             (theme("inherits = \"mine\""), "inherits itself"),
         ] {
             assert!(error.contains(expected), "{error:?} lacks {expected:?}");

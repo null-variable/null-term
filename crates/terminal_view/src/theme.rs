@@ -76,6 +76,7 @@ fn hex(color: Color, colors: &Colors) -> u32 {
         Color::Background => colors.background,
         Color::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
         Color::Indexed(index @ 0..=15) => colors.palette[index as usize],
+        Color::Indexed(index) if colors.indexed.contains_key(&index) => colors.indexed[&index],
         Color::Indexed(index @ 16..=231) => {
             let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
             let cube = index - 16;
@@ -107,6 +108,10 @@ mod tests {
         ] {
             assert_eq!(hex(Color::Indexed(index), dark), expected, "color {index}");
         }
+        let mut changed = dark.clone();
+        changed.indexed.insert(17, 0x123456);
+        assert_eq!(hex(Color::Indexed(17), &changed), 0x123456);
+        assert_eq!(hex(Color::Indexed(18), &changed), 0x000087);
     }
 
     #[test]

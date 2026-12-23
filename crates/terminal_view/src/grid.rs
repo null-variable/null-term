@@ -215,7 +215,7 @@ impl Grid {
         cell: Cell,
         window: &mut Window,
     ) {
-        let color = rgb(self.appearance.colors.accent);
+        let color = rgb(self.appearance.colors.link);
         for bounds in self.bounds_of(range, origin, cell, window.scale_factor()) {
             let start = point(bounds.left(), bounds.bottom() - px(1.));
             let line = Bounds::new(start, size(bounds.size.width, px(1.)));
