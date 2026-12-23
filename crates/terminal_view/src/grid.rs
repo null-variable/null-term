@@ -6,8 +6,9 @@ use crate::{
 };
 use config::{Appearance, Config};
 use gpui::{
-    App, BorderStyle, Bounds, Font, FontFallbacks, FontFeatures, Hsla, Pixels, Point, ShapedLine,
-    SharedString, TextAlign, TextRun, Window, fill, font, outline, point, px, rgb, size,
+    App, BorderStyle, Bounds, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Point,
+    ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font, outline, point, px, rgb,
+    size,
 };
 use mux_protocol::{
     CommandEnd, Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style,
@@ -686,14 +687,22 @@ fn features(settings: &config::Font) -> FontFeatures {
 }
 
 fn terminal_font(style: &Style, settings: &config::Font) -> Font {
-    let mut font = font(settings.family.clone());
+    let family = match (style.bold, style.italic) {
+        (false, false) => None,
+        (true, false) => settings.bold_family.as_ref(),
+        (false, true) => settings.italic_family.as_ref(),
+        (true, true) => settings.bold_italic_family.as_ref(),
+    };
+    let mut font = font(family.unwrap_or(&settings.family).clone());
     if !settings.fallback.is_empty() {
         font.fallbacks = Some(FontFallbacks::from_fonts(settings.fallback.clone()));
     }
     font.features = features(settings);
-    if style.bold {
-        font = font.bold();
-    }
+    font.weight = FontWeight(if style.bold {
+        settings.bold_weight
+    } else {
+        settings.weight
+    });
     if style.italic {
         font = font.italic();
     }
@@ -745,6 +754,37 @@ mod tests {
             tags(false, &["calt", "liga"]),
             expected(&[("calt", 1), ("clig", 0), ("liga", 1)])
         );
+    }
+
+    #[test]
+    fn each_style_has_its_own_font() {
+        let mut settings = config::Font {
+            family: "Mono".into(),
+            weight: 300.,
+            bold_weight: 600.,
+            ..config::Font::default()
+        };
+        let look = |settings: &config::Font, bold, italic| {
+            let style = Style {
+                bold,
+                italic,
+                ..Style::default()
+            };
+            let font = terminal_font(&style, settings);
+            (font.family.to_string(), font.weight.0)
+        };
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
+        let looks =
+            |settings: &config::Font| styles.map(|(bold, italic)| look(settings, bold, italic));
+        let expected = |families: [&str; 4]| {
+            let [plain, bold, italic, both] = families.map(String::from);
+            [(plain, 300.), (bold, 600.), (italic, 300.), (both, 600.)]
+        };
+        assert_eq!(looks(&settings), expected(["Mono"; 4]));
+        settings.bold_family = Some("B".into());
+        settings.italic_family = Some("I".into());
+        settings.bold_italic_family = Some("BI".into());
+        assert_eq!(looks(&settings), expected(["Mono", "B", "I", "BI"]));
     }
 
     #[test]

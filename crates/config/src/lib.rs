@@ -35,6 +35,7 @@ const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
 };
 pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
 const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
+const FONT_WEIGHTS: RangeInclusive<f32> = 100.0..=900.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
 const BLINK_INTERVALS: RangeInclusive<f32> = 100.0..=5000.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
@@ -59,6 +60,13 @@ pub struct Appearance {
 #[serde(default, deny_unknown_fields)]
 pub struct Font {
     pub family: String,
+    /// For bold, italic, and bold italic text. `family` where there is none.
+    pub bold_family: Option<String>,
+    pub italic_family: Option<String>,
+    pub bold_italic_family: Option<String>,
+    /// From 100 (thin) to 900 (black). The font's closest one is used.
+    pub weight: f32,
+    pub bold_weight: f32,
     pub size: f32,
     /// Of the font size.
     pub line_height: f32,
@@ -74,6 +82,11 @@ impl Default for Font {
     fn default() -> Self {
         Self {
             family: DEFAULT_FAMILY.into(),
+            bold_family: None,
+            italic_family: None,
+            bold_italic_family: None,
+            weight: 400.,
+            bold_weight: 700.,
             size: 13.,
             line_height: 1.2,
             fallback: Vec::new(),
@@ -645,6 +658,8 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     } = profile;
     check("font size", font.size, FONT_SIZES)?;
     check("line height", font.line_height, LINE_HEIGHTS)?;
+    check("font weight", font.weight, FONT_WEIGHTS)?;
+    check("bold font weight", font.bold_weight, FONT_WEIGHTS)?;
     for tag in &font.features {
         if tag.len() != 4 || !tag.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(format!(
@@ -798,6 +813,11 @@ mod tests {
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             [appearance.profiles.big.font]
             family = "Mono"
+            bold_family = "Mono B"
+            italic_family = "Mono I"
+            bold_italic_family = "Mono BI"
+            weight = 300
+            bold_weight = 600
             size = 20.5
             line_height = 1.5
             fallback = ["Hangul"]
@@ -810,6 +830,11 @@ mod tests {
             config.dark.font,
             Font {
                 family: "Mono".into(),
+                bold_family: Some("Mono B".into()),
+                italic_family: Some("Mono I".into()),
+                bold_italic_family: Some("Mono BI".into()),
+                weight: 300.,
+                bold_weight: 600.,
                 size: 20.5,
                 line_height: 1.5,
                 fallback: vec!["Hangul".into()],
@@ -1125,6 +1150,14 @@ mod tests {
             (
                 config("appearance.profiles.default.font.line_height = 0.5"),
                 "line height must be from 0.8 to 3",
+            ),
+            (
+                config("appearance.profiles.default.font.weight = 0"),
+                "the font weight must be from 100 to 900",
+            ),
+            (
+                config("appearance.profiles.default.font.bold_weight = 1000"),
+                "bold font weight must be from 100 to 900",
             ),
             (
                 config("appearance.profiles.default.font.features = [\"zero=1\"]"),
