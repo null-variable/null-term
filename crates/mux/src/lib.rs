@@ -2,6 +2,8 @@
 //!
 //! Lock order: never take the state lock while holding a pane's terminal lock.
 
+#[cfg(unix)]
+pub mod handoff;
 mod pane;
 
 use ipc::{Listener, Stream};
@@ -34,6 +36,7 @@ const MAX_GRID_SIDE: u16 = 4096;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
 struct Mux {
+    listener: Listener,
     socket: PathBuf,
     /// Where the shells find their scripts, if those could be written.
     scripts: Option<PathBuf>,
@@ -56,6 +59,7 @@ struct State {
 }
 
 /// What `Request::Configure` sets.
+#[cfg_attr(unix, derive(Clone, serde::Serialize, serde::Deserialize))]
 struct Settings {
     shell: Option<String>,
     scrollback: u32,
@@ -271,6 +275,17 @@ enum Held {
 
 /// Serves clients until a GUI asks for shutdown or none has been attached for `grace`.
 pub fn serve(listener: Listener, socket: PathBuf, grace: Duration) {
+    run_mux(listener, socket, State::default(), grace, |_| {});
+}
+
+/// Calls `start` before the first client.
+fn run_mux(
+    listener: Listener,
+    socket: PathBuf,
+    state: State,
+    grace: Duration,
+    start: impl FnOnce(&Arc<Mux>),
+) {
     let scripts = std::path::absolute(socket.with_extension("shell")).and_then(|dir| {
         pty::integration::install(&dir)?;
         Ok(dir)
@@ -279,15 +294,17 @@ pub fn serve(listener: Listener, socket: PathBuf, grace: Duration) {
         .inspect_err(|error| eprintln!("could not write the shell scripts: {error}"))
         .ok();
     let mux = Arc::new(Mux {
+        listener,
         socket,
         scripts,
-        state: Mutex::default(),
+        state: Mutex::new(state),
         changed: Condvar::new(),
     });
+    start(&mux);
     let accepting = mux.clone();
     thread::spawn(move || {
         loop {
-            match listener.accept() {
+            match accepting.listener.accept() {
                 Ok(stream) => {
                     let mux = accepting.clone();
                     thread::spawn(move || mux.serve_client(stream));
@@ -630,6 +647,10 @@ impl Mux {
                 self.state.lock().unwrap().fallback = Some(fallback);
                 Ok(Response::Ok)
             }
+            #[cfg(unix)]
+            Request::Handoff { program } => Err(io_error(self.hand_off(&program))),
+            #[cfg(not(unix))]
+            Request::Handoff { .. } => Err(io_error("sessions cannot move to another program")),
             Request::Shutdown => {
                 let mut state = self.state.lock().unwrap();
                 let other_gui = state

@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 27;
-pub const MIN_PROTOCOL: u16 = 27;
+pub const PROTOCOL: u16 = 28;
+pub const MIN_PROTOCOL: u16 = 28;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -154,6 +154,12 @@ pub enum Request {
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
     /// leaves the mux running for a grace period.
     Shutdown,
+    /// Has the mux go on as another version of null-term, with all sessions. That ends every
+    /// connection, so there is a response only if it fails and the mux stays as it is. Always fails
+    /// on Windows.
+    Handoff {
+        program: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread,
@@ -36,6 +36,9 @@ const LAST_OUTPUT: Duration = Duration::from_millis(500);
 const CONNECTION_FAILED: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\
     \x1b[?25h\x1b[0m\r\nThe connection failed. Press any key to close.";
 
+/// Starts the threads of a pane.
+type Start = Box<dyn FnOnce(&Arc<Mux>)>;
+
 pub struct Pane {
     pub id: PaneId,
     pub term: FairMutex<Terminal>,
@@ -53,10 +56,41 @@ pub struct Pane {
     /// Closes the pane once it has ended.
     dismiss: SyncSender<()>,
     input: Sender<Vec<u8>>,
+    /// How many messages to `input` the program has yet to get.
+    unwritten: Arc<AtomicUsize>,
+    output: Arc<Output>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// The user's shell, or `None` when the pane was opened for another program.
     shell: Option<u32>,
+    #[cfg(unix)]
+    pid: Option<u32>,
+}
+
+/// What the mux that replaces this one by `exec` needs to go on with a pane.
+#[cfg(unix)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SavedPane {
+    pub id: PaneId,
+    term: Vec<u8>,
+    title: String,
+    process: String,
+    cwd: Option<PathBuf>,
+    host: Option<String>,
+    ended: bool,
+    is_shell: bool,
+    /// The terminal, which stays open across `exec`.
+    fd: i32,
+    pid: u32,
+}
+
+#[cfg(unix)]
+impl SavedPane {
+    /// Fails if the terminal cannot be restored.
+    pub fn check(&self) -> anyhow::Result<()> {
+        Terminal::restore(&self.term)?;
+        Ok(())
+    }
 }
 
 impl Pane {
@@ -69,42 +103,137 @@ impl Pane {
         is_shell: bool,
         host: Option<String>,
     ) {
+        let (pane, run) = Self::new(id, Terminal::new(size), pty, is_shell, host, false);
+        mux.state.lock().unwrap().add_pane(pane, target);
+        run(mux);
+    }
+
+    /// The pane does nothing until the returned function is called, once the mux state has it.
+    fn new(
+        id: PaneId,
+        term: Terminal,
+        pty: Pty,
+        is_shell: bool,
+        host: Option<String>,
+        ended: bool,
+    ) -> (Arc<Self>, Start) {
         let (input, queued) = mpsc::channel();
         let (dismiss, dismissed) = mpsc::sync_channel(1);
+        let output = Arc::new(Output::default());
+        let unwritten = Arc::new(AtomicUsize::new(0));
         let pane = Arc::new(Self {
             id,
-            term: FairMutex::new(Terminal::new(size)),
+            term: FairMutex::new(term),
             title: Mutex::default(),
             process: Mutex::default(),
             cwd: Mutex::default(),
             host,
-            ended: AtomicBool::new(false),
+            ended: AtomicBool::new(ended),
             closing: AtomicBool::new(false),
             dismiss,
             input,
+            unwritten: unwritten.clone(),
+            output: output.clone(),
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),
             shell: pty.child.process_id().filter(|_| is_shell),
+            #[cfg(unix)]
+            pid: pty.child.process_id(),
         });
-        mux.state.lock().unwrap().add_pane(pane.clone(), target);
 
         // Threads hold weak references: the mux state alone decides how long a pane lives.
         let weak = Arc::downgrade(&pane);
         let (reader, writer, child) = (pty.reader, pty.writer, pty.child);
-        thread::spawn(move || write_loop(writer, queued));
-        let output = Arc::new(Output::default());
-        thread::spawn({
-            let output = output.clone();
-            move || read_loop(&output, reader)
-        });
-        let parser = thread::spawn({
-            let (mux, weak) = (mux.clone(), weak.clone());
-            move || parse_loop(&mux, &weak, &output)
-        });
-        thread::spawn({
+        let wait_for_output = pty.wait_for_output;
+        let run = move |mux: &Arc<Mux>| {
+            thread::spawn(move || write_loop(writer, queued, &unwritten));
+            thread::spawn({
+                let output = output.clone();
+                move || read_loop(&output, reader, &*wait_for_output)
+            });
+            let parser = thread::spawn({
+                let (mux, weak) = (mux.clone(), weak.clone());
+                move || parse_loop(&mux, &weak, &output)
+            });
             let mux = mux.clone();
-            move || wait_for_exit(&mux, id, child, &weak, &parser, &dismissed)
-        });
+            thread::spawn(move || {
+                if ended {
+                    // Its program is gone since before the mux was replaced.
+                    let _ = dismissed.recv();
+                    let pane = mux.state.lock().unwrap().remove_pane(id, SSH_FAILED);
+                    // Dropped only now, after the state lock is released.
+                    drop(pane);
+                } else {
+                    wait_for_exit(&mux, id, child, &weak, &parser, &dismissed);
+                }
+            });
+        };
+        (pane, Box::new(run))
+    }
+
+    /// Stops the output until `release`, with all input written and all output so far parsed.
+    /// Returns false, with the output going on, if that is not so by `deadline`. Do not hold the
+    /// state lock.
+    #[cfg(unix)]
+    pub fn hold(&self, mux: &Mux, deadline: Instant) -> bool {
+        let limit = deadline.saturating_duration_since(Instant::now());
+        if !self.output.hold(limit) {
+            return false;
+        }
+        // What a synchronized update holds back would not be saved.
+        let events = self.term.lock().end_sync();
+        mux.pane_changed(self, events);
+        while self.unwritten.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= deadline {
+                self.output.release();
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// Goes on after `hold`, and after `save` if the `exec` failed.
+    #[cfg(unix)]
+    pub fn release(&self) {
+        // Fails only if the terminal has no descriptor, and then `save` did not open it up either.
+        let _ = pty::adopt::keep_open(&**self.master.lock().unwrap(), false);
+        self.output.release();
+    }
+
+    /// Call between `hold` and an `exec`, which the terminal stays open across from now on.
+    #[cfg(unix)]
+    pub fn save(&self) -> anyhow::Result<SavedPane> {
+        use anyhow::Context;
+        Ok(SavedPane {
+            id: self.id,
+            term: self.term.lock().save(),
+            title: self.title.lock().unwrap().clone(),
+            process: self.process.lock().unwrap().clone(),
+            cwd: self.cwd.lock().unwrap().clone(),
+            host: self.host.clone(),
+            ended: self.ended.load(Ordering::SeqCst),
+            is_shell: self.shell.is_some(),
+            fd: pty::adopt::keep_open(&**self.master.lock().unwrap(), true)?,
+            pid: self.pid.context("the program has no process id")?,
+        })
+    }
+
+    /// Works like `new`.
+    ///
+    /// # Safety
+    ///
+    /// `saved` must come from the mux that this process was before `exec`, and be used only once.
+    #[cfg(unix)]
+    pub unsafe fn restore(saved: SavedPane) -> anyhow::Result<(Arc<Self>, Start)> {
+        let term = Terminal::restore(&saved.term)?;
+        // SAFETY: `save` left the descriptor open for this process, which knows of no other owner.
+        let pty = unsafe { pty::adopt::adopt(saved.fd, saved.pid) }?;
+        let (pane, run) = Self::new(saved.id, term, pty, saved.is_shell, saved.host, saved.ended);
+        *pane.title.lock().unwrap() = saved.title;
+        *pane.process.lock().unwrap() = saved.process;
+        *pane.cwd.lock().unwrap() = saved.cwd;
+        Ok((pane, run))
     }
 
     pub fn write(&self, data: Vec<u8>) {
@@ -113,6 +242,7 @@ impl Pane {
             let _ = self.dismiss.try_send(());
             return;
         }
+        self.unwritten.fetch_add(1, Ordering::SeqCst);
         let _ = self.input.send(data);
     }
 
@@ -156,15 +286,15 @@ impl Pane {
     }
 }
 
-fn write_loop(mut writer: Box<dyn Write + Send>, queued: Receiver<Vec<u8>>) {
+fn write_loop(
+    mut writer: Box<dyn Write + Send>,
+    queued: Receiver<Vec<u8>>,
+    unwritten: &AtomicUsize,
+) {
     for data in queued {
-        if writer
-            .write_all(&data)
-            .and_then(|()| writer.flush())
-            .is_err()
-        {
-            break;
-        }
+        // Fails only when the program is gone, and then there is nobody to miss it.
+        let _ = writer.write_all(&data).and_then(|()| writer.flush());
+        unwritten.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -179,11 +309,52 @@ struct Output {
 #[derive(Default)]
 struct Pending {
     bytes: Vec<u8>,
+    /// The reader may have bytes that are not in `bytes` yet.
+    reading: bool,
+    /// The parser still works on what it took last.
+    parsing: bool,
+    /// The reader has to leave further output in the terminal.
+    held: bool,
     /// Set by whichever side stops first.
     closed: bool,
 }
 
 impl Output {
+    /// Stops reading, and waits until everything read so far is parsed. Goes on reading and returns
+    /// false if that takes longer than `limit`. Do not hold a lock that the parser needs.
+    #[cfg(any(unix, test))]
+    fn hold(&self, limit: Duration) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        pending.held = true;
+        let is_busy =
+            |pending: &mut Pending| pending.reading || pending.parsing || !pending.bytes.is_empty();
+        let waited = self.changed.wait_timeout_while(pending, limit, is_busy);
+        let (mut pending, wait) = waited.unwrap();
+        if wait.timed_out() {
+            pending.held = false;
+            self.changed.notify_all();
+        }
+        !wait.timed_out()
+    }
+
+    /// Goes on reading after `hold`.
+    #[cfg(any(unix, test))]
+    fn release(&self) {
+        self.pending.lock().unwrap().held = false;
+        self.changed.notify_all();
+    }
+
+    fn start_read(&self) {
+        let pending = self.pending.lock().unwrap();
+        let is_held = |pending: &mut Pending| pending.held && !pending.closed;
+        self.changed.wait_while(pending, is_held).unwrap().reading = true;
+    }
+
+    fn end_read(&self) {
+        self.pending.lock().unwrap().reading = false;
+        self.changed.notify_all();
+    }
+
     /// Waits while the parser is behind. Returns false once it has stopped.
     fn push(&self, bytes: &[u8]) -> bool {
         let pending = self.pending.lock().unwrap();
@@ -205,7 +376,10 @@ impl Output {
     /// Returns false once all output has been taken.
     fn take(&self, bytes: &mut Vec<u8>, deadline: Option<Instant>) -> bool {
         bytes.clear();
-        let pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
+        if std::mem::take(&mut pending.parsing) {
+            self.changed.notify_all();
+        }
         let is_idle = |pending: &mut Pending| pending.bytes.is_empty() && !pending.closed;
         let mut pending = match deadline {
             None => self.changed.wait_while(pending, is_idle).unwrap(),
@@ -216,6 +390,7 @@ impl Output {
             }
         };
         std::mem::swap(&mut pending.bytes, bytes);
+        pending.parsing = !bytes.is_empty();
         self.changed.notify_all();
         !bytes.is_empty() || !pending.closed
     }
@@ -226,19 +401,19 @@ impl Output {
     }
 }
 
-fn read_loop(output: &Output, mut reader: Box<dyn Read + Send>) {
+fn read_loop(output: &Output, mut reader: Box<dyn Read + Send>, wait_for_output: &dyn Fn()) {
     let mut buffer = vec![0; READ_BUFFER];
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                if !output.push(&buffer[..read]) {
-                    break;
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
+    let mut goes_on = true;
+    while goes_on {
+        // Outside of the read, so that a quiet program does not keep `hold` waiting.
+        wait_for_output();
+        output.start_read();
+        goes_on = match reader.read(&mut buffer) {
+            Ok(0) => false,
+            Ok(read) => output.push(&buffer[..read]),
+            Err(error) => error.kind() == ErrorKind::Interrupted,
+        };
+        output.end_read();
     }
     output.close();
 }
@@ -371,6 +546,47 @@ mod tests {
         }
         writer.join().unwrap();
         assert!(received == sent);
+    }
+
+    #[test]
+    fn holding_the_output_loses_none_of_it() {
+        const PATIENCE: Duration = Duration::from_secs(10);
+        let output = Arc::new(Output::default());
+        let sent: Vec<u8> = (0..20 * MAX_PENDING).map(|i| (i % 251) as u8).collect();
+        let reader = thread::spawn({
+            let (output, source) = (output.clone(), std::io::Cursor::new(sent.clone()));
+            move || read_loop(&output, Box::new(source.take(u64::MAX)), &|| {})
+        });
+        let parsed = Arc::new(Mutex::new(Vec::new()));
+        let parser = thread::spawn({
+            let (output, parsed) = (output.clone(), parsed.clone());
+            move || {
+                let mut bytes = Vec::new();
+                while output.take(&mut bytes, None) {
+                    thread::sleep(Duration::from_millis(1));
+                    parsed.lock().unwrap().extend_from_slice(&bytes);
+                }
+            }
+        });
+        for _ in 0..5 {
+            assert!(output.hold(PATIENCE));
+            let held = parsed.lock().unwrap().len();
+            thread::sleep(Duration::from_millis(5));
+            assert_eq!(parsed.lock().unwrap().len(), held);
+            output.release();
+        }
+        reader.join().unwrap();
+        parser.join().unwrap();
+        assert!(*parsed.lock().unwrap() == sent);
+    }
+
+    #[test]
+    fn a_parser_that_does_not_finish_ends_the_hold() {
+        let output = Output::default();
+        assert!(output.push(b"text"));
+        assert!(!output.hold(Duration::from_millis(10)));
+        // Would block if it was still held.
+        output.start_read();
     }
 
     #[test]

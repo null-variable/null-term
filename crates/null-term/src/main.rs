@@ -30,6 +30,14 @@ fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),
         ["mux"] => run_mux(),
+        // A mux of another version runs these to have this one go on with its sessions.
+        #[cfg(unix)]
+        ["mux", "--can-resume"] => mux::handoff::can_resume(std::io::stdin()),
+        #[cfg(unix)]
+        ["mux", "--resume", state] => {
+            // SAFETY: only `mux::handoff` passes this, with a descriptor that it left open.
+            unsafe { mux::handoff::resume(state.parse()?, mux::REATTACH_GRACE) }
+        }
         // An update runs this in the new version before it offers to start that.
         ["--self-check"] => {
             println!("{} {MIN_PROTOCOL} {PROTOCOL}", env!("CARGO_PKG_VERSION"));

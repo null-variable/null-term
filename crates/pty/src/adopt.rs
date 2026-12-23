@@ -3,7 +3,7 @@
 //! The process stays the parent of the program that way, and so learns its exit code. Descriptors
 //! sent to another process would not allow that.
 
-use crate::Pty;
+use crate::{Pty, output_waiter};
 use anyhow::{Context, Result};
 use portable_pty::{Child, ChildKiller, ExitStatus, MasterPty, PtySize};
 use rustix::{
@@ -50,6 +50,7 @@ pub unsafe fn adopt(fd: RawFd, pid: u32) -> Result<Pty> {
     let pid = pid.try_into().ok().and_then(Pid::from_raw);
     let pid = pid.context("not a process id")?;
     Ok(Pty {
+        wait_for_output: output_waiter(&master)?,
         reader: master.try_clone_reader()?,
         writer: master.take_writer()?,
         master: Box::new(master),

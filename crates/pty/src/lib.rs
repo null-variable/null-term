@@ -21,6 +21,8 @@ pub const SPACE_EFFICIENT_MALLOC: &str = "MallocSpaceEfficient";
 pub struct Pty {
     pub master: Box<dyn MasterPty + Send>,
     pub reader: Box<dyn Read + Send>,
+    /// Blocks until `reader` has something to read or has ended. Returns at once on Windows.
+    pub wait_for_output: Box<dyn Fn() + Send>,
     pub writer: Box<dyn Write + Send>,
     pub child: Box<dyn Child + Send + Sync>,
 }
@@ -105,11 +107,34 @@ pub fn spawn(
         .spawn_command(command)
         .context("could not start the program")?;
     Ok(Pty {
+        wait_for_output: output_waiter(&*pair.master)?,
         reader: pair.master.try_clone_reader()?,
         writer: pair.master.take_writer()?,
         master: pair.master,
         child,
     })
+}
+
+#[cfg(unix)]
+fn output_waiter(master: &dyn MasterPty) -> Result<Box<dyn Fn() + Send>> {
+    use rustix::{
+        event::{PollFd, PollFlags, poll},
+        io::retry_on_intr,
+    };
+    let fd = master
+        .as_raw_fd()
+        .context("the terminal has no descriptor")?;
+    // SAFETY: `master` keeps it open during this call.
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+    Ok(Box::new(move || {
+        // After an error, the read that follows waits or fails itself.
+        let _ = retry_on_intr(|| poll(&mut [PollFd::new(&fd, PollFlags::IN)], None));
+    }))
+}
+
+#[cfg(not(unix))]
+fn output_waiter(_: &dyn MasterPty) -> Result<Box<dyn Fn() + Send>> {
+    Ok(Box::new(|| {}))
 }
 
 /// macOS now and then fails to open a pseudo terminal while other programs open theirs, so this

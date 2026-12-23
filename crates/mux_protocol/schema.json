@@ -1,5 +1,5 @@
 {
-  "protocol": 27,
+  "protocol": 28,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -668,6 +668,27 @@
             "description": "Ends every session, unless another GUI is still attached. A client that just disconnects\nleaves the mux running for a grace period.",
             "type": "string",
             "const": "Shutdown"
+          },
+          {
+            "description": "Has the mux go on as another version of null-term, with all sessions. That ends every\nconnection, so there is a response only if it fails and the mux stays as it is. Always fails\non Windows.",
+            "type": "object",
+            "properties": {
+              "Handoff": {
+                "type": "object",
+                "properties": {
+                  "program": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "program"
+                ]
+              }
+            },
+            "required": [
+              "Handoff"
+            ],
+            "additionalProperties": false
           }
         ]
       },

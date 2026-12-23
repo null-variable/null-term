@@ -8,6 +8,10 @@ pub use interprocess::local_socket::Stream;
 use interprocess::local_socket::{
     GenericFilePath, Listener as SocketListener, ListenerOptions, Name, prelude::*,
 };
+#[cfg(unix)]
+use rustix::io::{FdFlags, fcntl_setfd};
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::{
     fs::{self, File, TryLockError},
     io,
@@ -61,6 +65,40 @@ impl Listener {
             socket,
             _lock: lock,
         })
+    }
+
+    /// Sets whether the listener stays open across `exec`, for `adopt` to take the result.
+    #[cfg(unix)]
+    pub fn keep_open(&self, keep: bool) -> io::Result<[RawFd; 2]> {
+        let SocketListener::UdSocket(socket) = &self.socket;
+        let flags = if keep {
+            FdFlags::empty()
+        } else {
+            FdFlags::CLOEXEC
+        };
+        let fds = [socket.as_fd(), self._lock.as_fd()];
+        for fd in fds {
+            fcntl_setfd(fd, flags)?;
+        }
+        Ok(fds.map(|fd| fd.as_raw_fd()))
+    }
+
+    /// Takes over what `keep_open` left open. Unlike with `bind`, dropping it leaves the socket
+    /// file behind, which the next `bind` removes.
+    ///
+    /// # Safety
+    ///
+    /// `fds` must come from `keep_open` before an `exec`, and be used only once.
+    #[cfg(unix)]
+    pub unsafe fn adopt(fds: [RawFd; 2]) -> io::Result<Self> {
+        // SAFETY: the caller guarantees that they are open and have no other owner.
+        let [socket, lock] = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let listener = Self {
+            socket: SocketListener::UdSocket(socket.into()),
+            _lock: lock.into(),
+        };
+        listener.keep_open(false)?;
+        Ok(listener)
     }
 
     pub fn accept(&self) -> io::Result<Stream> {

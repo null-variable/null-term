@@ -9,5 +9,8 @@ publish.workspace = true
 interprocess.workspace = true
 mux_protocol.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true
