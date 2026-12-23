@@ -609,7 +609,8 @@ fn the_program_in_front_is_reported() {
         client.call(Request::Input { pane, data }).unwrap();
     };
     let shell = next();
-    input("cat\r");
+    // Nothing is printed when `cat` takes over, long after the echo of this line.
+    input("sleep 1; cat\r");
     // The shell may start others on its way to the prompt.
     while next() != "cat" {}
     let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
