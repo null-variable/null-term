@@ -55,6 +55,7 @@ pub struct Appearance {
     pub window: Window,
     pub pane: Pane,
     pub tab_bar: TabBar,
+    pub command_blocks: CommandBlocks,
     pub colors: Colors,
 }
 
@@ -269,6 +270,20 @@ impl TabBar {
     }
 }
 
+/// How shell commands that ended look.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommandBlocks {
+    /// How thick the line above each command is, in pixels.
+    pub separator: f32,
+    /// Instead of the theme's border color.
+    #[serde(deserialize_with = "theme::color")]
+    pub separator_color: Option<u32>,
+    /// Marks commands that failed, instead of the theme's red.
+    #[serde(deserialize_with = "theme::color")]
+    pub failed_color: Option<u32>,
+}
+
 /// Fails with the first name in braces that stands for nothing. Braces in the values stay.
 fn fill_in(template: &str, title: &str, process: &str) -> Result<String, String> {
     let (mut filled, mut rest) = (String::new(), template);
@@ -415,6 +430,7 @@ impl Looks {
             window: profile.window,
             pane: profile.pane,
             tab_bar: profile.tab_bar,
+            command_blocks: profile.command_blocks,
             colors: self.colors[theme].clone(),
         }
     }
@@ -575,6 +591,7 @@ struct Profile {
     window: Window,
     pane: Pane,
     tab_bar: TabBar,
+    command_blocks: CommandBlocks,
 }
 
 /// Where the settings are, unless the environment names no home.
@@ -689,6 +706,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         window,
         pane,
         tab_bar,
+        command_blocks,
         ..
     } = profile;
     check("font size", font.size, FONT_SIZES)?;
@@ -719,6 +737,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
     check("pane divider", pane.divider, DIVIDERS)?;
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
+    check("command separator", command_blocks.separator, DIVIDERS)?;
     fill_in(&tab_bar.title, "", "")
         .map(drop)
         .map_err(|name| format!("{FILE}: tab titles have no \"{{{name}}}\""))
@@ -849,6 +868,7 @@ mod tests {
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
+            command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f" }
             [appearance.profiles.big.font]
             family = "Mono"
             bold_family = "Mono B"
@@ -907,6 +927,14 @@ mod tests {
         assert_eq!(config.dark.pane.focused_border, 2.);
         assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
         assert_eq!(config.dark.pane.divider, 3.);
+        assert_eq!(
+            config.dark.command_blocks,
+            CommandBlocks {
+                separator: 1.5,
+                separator_color: Some(0x0a0b0c),
+                failed_color: Some(0x0d0e0f),
+            }
+        );
         assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);
         assert_eq!(config.dark.tab_bar.width, TabWidth::Full);
         assert_eq!(config.dark.tab_bar.color, Some(0x070809));
@@ -1308,6 +1336,10 @@ mod tests {
             (
                 config("appearance.profiles.default.pane.divider_color = \"red\""),
                 "\"red\" is not a color",
+            ),
+            (
+                config("appearance.profiles.default.command_blocks.separator = 21"),
+                "command separator must be from 0 to 20",
             ),
             (config("terminal.scrollback = -1"), "line 1: "),
             (config("terminal.shell = \"zsh\""), "not \"zsh\""),

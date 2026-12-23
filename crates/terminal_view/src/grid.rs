@@ -321,14 +321,22 @@ impl Grid {
         }
         // In the padding next to the prompts, as far as there is any.
         let padding = appearance.window.padding[1];
+        let blocks = &appearance.command_blocks;
+        let failed = blocks.failed_color.unwrap_or(colors.palette[1]);
         for (row, line) in self.lines.iter().enumerate() {
             let Some(end) = line.row.command else {
                 continue;
             };
+            if end.first_row && blocks.separator > 0. {
+                let row = cell.bounds(origin, (0, row as u16), cols, scale);
+                let line = Bounds::new(row.origin, size(row.size.width, px(blocks.separator)));
+                let color = blocks.separator_color.unwrap_or(colors.border);
+                window.paint_quad(fill(line, rgb(color)));
+            }
             let color = match end.exit_code {
                 None => continue,
                 Some(0) => colors.palette[2],
-                Some(_) => colors.palette[1],
+                Some(_) => failed,
             };
             let row = cell.bounds(origin, (0, row as u16), 1, scale);
             let start = point(row.left() - px(padding.min(8.)), row.top());
@@ -559,7 +567,8 @@ fn shape_row(
     if let Some((col, text)) = row.command.and_then(|end| place_end(row, end, cols)) {
         let colors = &appearance.colors;
         let color = if row.command.is_some_and(|end| end.failed()) {
-            colors.palette[1]
+            let color = appearance.command_blocks.failed_color;
+            color.unwrap_or(colors.palette[1])
         } else {
             colors.palette[8]
         };
