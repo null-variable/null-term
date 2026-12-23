@@ -43,6 +43,17 @@ pub enum TermEvent {
     ClipboardStore(String),
     /// The directory the shell is in now.
     Cwd(PathBuf),
+    /// The title is empty if the program gives none.
+    Notify {
+        title: String,
+        body: String,
+    },
+    CommandFinished {
+        /// Empty if the shell does not tell.
+        command: String,
+        exit_code: Option<i64>,
+        duration: Duration,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -228,33 +239,37 @@ impl Terminal {
     }
 
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
-        let (mut cwd, mut marks) = (None, Vec::new());
+        let (mut cwd, mut marks, mut notifications) = (None, Vec::new(), Vec::new());
         self.osc.scan(bytes, |osc, end| {
             cwd = osc::cwd(osc).or(cwd.take());
             marks.extend(osc::mark(osc).map(|mark| (mark, end)));
+            notifications.extend(osc::notification(osc));
         });
-        let (mut start, mut ended) = (0, false);
+        let (mut start, mut ended) = (0, Vec::new());
         for (mark, end) in marks {
             self.parser.advance(&mut self.term, &bytes[start..end]);
-            ended |= self.mark(mark);
+            ended.extend(self.mark(mark));
             start = end;
         }
         self.parser.advance(&mut self.term, &bytes[start..]);
         self.trim_packed();
         self.stamp_damage();
-        if ended {
+        if !ended.is_empty() {
             // The prompt may be anywhere on the screen.
             self.row_versions.fill(self.version);
         }
         let mut events = self.drain_events();
         events.extend(cwd.map(TermEvent::Cwd));
+        let notify = |(title, body)| TermEvent::Notify { title, body };
+        events.extend(notifications.into_iter().map(notify));
+        events.extend(ended);
         events
     }
 
-    /// Applies to what the program writes from here on. Returns whether a command ended.
-    fn mark(&mut self, mark: osc::Mark) -> bool {
+    /// Applies to what the program writes from here on. Returns the command that ended.
+    fn mark(&mut self, mark: osc::Mark) -> Option<TermEvent> {
         let mut link = None;
-        let mut has_ended = false;
+        let mut ended = None;
         match mark {
             // Shells repeat this when they draw the same prompt again.
             osc::Mark::Prompt => {
@@ -274,17 +289,22 @@ impl Terminal {
             osc::Mark::End(code) => {
                 // Without a command, shells repeat the exit code of the last one.
                 if let Some(prompt) = self.running.take() {
-                    has_ended = true;
                     let command = self.command_mut(prompt);
                     let duration = command.started.map(|started| started.elapsed());
-                    command.end = Some((code, duration.unwrap_or_default()));
+                    let duration = duration.unwrap_or_default();
+                    command.end = Some((code, duration));
+                    ended = Some(TermEvent::CommandFinished {
+                        command: command.text.clone(),
+                        exit_code: code,
+                        duration,
+                    });
                 }
                 self.prompt += 1;
             }
         }
         let cursor = &mut self.term.grid_mut().cursor;
         cursor.template.set_hyperlink(link);
-        has_ended
+        ended
     }
 
     fn command_mut(&mut self, prompt: u64) -> &mut Command {
@@ -1227,6 +1247,44 @@ mod tests {
             term.set_scrollback(0);
             assert_eq!(term.frame(0).scroll.history, 0, "{packed} {alt}");
         }
+    }
+
+    #[test]
+    fn programs_can_notify() {
+        let mut term = terminal(10, 2);
+        let notify = |title: &str, body: &str| TermEvent::Notify {
+            title: title.into(),
+            body: body.into(),
+        };
+        let output = "\x1b]9;done; 끝\x07\x1b]777;notify;Build;ok;1\x1b\\\x1b]777;notify;only\x07";
+        let expected = [
+            notify("", "done; 끝"),
+            notify("Build", "ok;1"),
+            notify("only", ""),
+        ];
+        assert_eq!(term.advance(output.as_bytes()), expected);
+        // Progress, a directory, nothing, and another extension.
+        let other = b"\x1b]9;4;1;50\x07\x1b]9;9;/tmp\x07\x1b]9;\x07\x1b]777;precmd\x07";
+        assert_eq!(term.advance(other), []);
+    }
+
+    #[test]
+    fn finished_commands_are_reported() {
+        let mut term = terminal(10, 2);
+        let start = b"\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;C;cmdline_url=make%20x\x07";
+        assert_eq!(term.advance(start), []);
+        let events = term.advance(b"\x1b]133;D;2\x07");
+        let [
+            TermEvent::CommandFinished {
+                command, exit_code, ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!((command.as_str(), *exit_code), ("make x", Some(2)));
+        // An empty command line repeats the exit code.
+        assert_eq!(term.advance(b"\x1b]133;A\x07$ \x1b]133;D;2\x07"), []);
     }
 
     #[test]

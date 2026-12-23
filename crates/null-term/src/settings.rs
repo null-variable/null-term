@@ -99,6 +99,12 @@ pub fn apply(cx: &mut App) {
     terminal_view::set_appearance(appearance.clone(), cx);
 }
 
+pub fn notifications(cx: &App) -> config::Notifications {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.config.notifications.clone())
+        .unwrap_or_default()
+}
+
 /// What is wrong with the settings, until it is fixed.
 pub fn problem(cx: &App) -> Option<SharedString> {
     cx.try_global::<Settings>()?.problem.clone()

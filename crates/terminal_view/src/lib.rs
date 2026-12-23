@@ -20,6 +20,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
     Styled, Subscription, Task, UTF16Selection, Window, actions, canvas, div, px, rgb,
 };
+pub use grid::duration;
 use grid::{Cell, Grid};
 use input::Mouse;
 use ipc::Client;

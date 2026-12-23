@@ -1,5 +1,5 @@
 {
-  "protocol": 17,
+  "protocol": 18,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -654,6 +654,8 @@
           "TitleChanged",
           "Bell",
           "ClipboardStore",
+          "Notify",
+          "CommandFinished",
           "Exited",
           "LayoutChanged"
         ]
@@ -1745,6 +1747,79 @@
             },
             "required": [
               "ClipboardStore"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A program asks for the user's attention.",
+            "type": "object",
+            "properties": {
+              "Notify": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "title": {
+                    "description": "Empty if the program gives none.",
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "title",
+                  "body"
+                ]
+              }
+            },
+            "required": [
+              "Notify"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A shell command ended.",
+            "type": "object",
+            "properties": {
+              "CommandFinished": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "command": {
+                    "description": "Empty if the shell does not tell.",
+                    "type": "string"
+                  },
+                  "exit_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64"
+                  },
+                  "duration_ms": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane",
+                  "command",
+                  "duration_ms"
+                ]
+              }
+            },
+            "required": [
+              "CommandFinished"
             ],
             "additionalProperties": false
           },

@@ -70,6 +70,29 @@ pub struct Terminal {
     pub shell_integration: bool,
 }
 
+/// What the system shows a notification for while null-term is in the background.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Notifications {
+    /// Shell commands that ran for at least `long_command_seconds`.
+    pub long_commands: bool,
+    pub long_command_seconds: u32,
+    /// What programs send with OSC 9 or OSC 777.
+    pub programs: bool,
+    pub bell: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            long_commands: true,
+            long_command_seconds: 10,
+            programs: false,
+            bell: false,
+        }
+    }
+}
+
 /// The names of keys and actions are not checked here.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "KeyBindingTable")]
@@ -113,6 +136,7 @@ pub struct Config {
     pub dark: Arc<Appearance>,
     pub light: Arc<Appearance>,
     pub terminal: Terminal,
+    pub notifications: Notifications,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
     /// The defaults, then the user's. Later ones win.
@@ -132,6 +156,7 @@ impl Default for Config {
 struct ConfigFile {
     appearance: AppearanceTable,
     terminal: TerminalTable,
+    notifications: Notifications,
     keys: KeysTable,
     keybindings: Vec<KeyBinding>,
 }
@@ -267,6 +292,7 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         dark,
         light,
         terminal,
+        notifications: file.notifications,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         keybindings,
     })
@@ -424,6 +450,18 @@ mod tests {
         let set = load_files("terminal", &[(FILE, &text)]).unwrap().terminal;
         assert_eq!((set.shell, set.scrollback), (Some(shell), 1_000_000));
         assert!(!set.shell_integration);
+    }
+
+    #[test]
+    fn notifications_can_be_chosen() {
+        let text = "[notifications]\nlong_command_seconds = 60\nbell = true";
+        let set = load_files("notifications", &[(FILE, text)]).unwrap();
+        let expected = Notifications {
+            long_command_seconds: 60,
+            bell: true,
+            ..Notifications::default()
+        };
+        assert_eq!(set.notifications, expected);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 mod gui;
 mod keymap;
+mod notifications;
 mod palette;
 mod settings;
 mod tabs;

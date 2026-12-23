@@ -609,6 +609,20 @@ impl Mux {
                 TermEvent::ClipboardStore(text) => {
                     self.broadcast(Event::ClipboardStore { pane: id, text });
                 }
+                TermEvent::Notify { title, body } => {
+                    let pane = id;
+                    self.broadcast(Event::Notify { pane, title, body });
+                }
+                TermEvent::CommandFinished {
+                    command,
+                    exit_code,
+                    duration,
+                } => self.broadcast(Event::CommandFinished {
+                    pane: id,
+                    command,
+                    exit_code,
+                    duration_ms: duration.as_millis() as u64,
+                }),
             }
         }
         self.broadcast(Event::PaneDirty { pane: id });

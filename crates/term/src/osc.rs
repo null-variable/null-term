@@ -118,6 +118,21 @@ pub(crate) fn find_prompt<'a>(cells: impl IntoIterator<Item = &'a Cell>) -> Opti
     links.find(is_prompt)
 }
 
+/// The title and body of a notification, from OSC 9 or OSC 777.
+pub(crate) fn notification(osc: &[u8]) -> Option<(String, String)> {
+    let osc = std::str::from_utf8(osc).ok()?;
+    if let Some(rest) = osc.strip_prefix("777;notify;") {
+        let (title, body) = rest.split_once(';').unwrap_or((rest, ""));
+        return Some((title.into(), body.into()));
+    }
+    let body = osc.strip_prefix("9;")?;
+    // ConEmu's commands also start with 9, such as 9;4;1;50 for progress.
+    let is_command = body
+        .split_once(';')
+        .is_some_and(|(number, _)| number.parse::<u8>().is_ok());
+    (!is_command && !body.is_empty()).then(|| (String::new(), body.into()))
+}
+
 /// The directory in an OSC 7 sequence, unless it is on another computer.
 pub(crate) fn cwd(osc: &[u8]) -> Option<PathBuf> {
     let url = std::str::from_utf8(osc.strip_prefix(b"7;")?).ok()?;

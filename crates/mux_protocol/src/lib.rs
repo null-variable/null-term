@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 17;
-pub const MIN_PROTOCOL: u16 = 17;
+pub const PROTOCOL: u16 = 18;
+pub const MIN_PROTOCOL: u16 = 18;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -179,6 +179,21 @@ pub enum Event {
         pane: PaneId,
         text: String,
     },
+    /// A program asks for the user's attention.
+    Notify {
+        pane: PaneId,
+        /// Empty if the program gives none.
+        title: String,
+        body: String,
+    },
+    /// A shell command ended.
+    CommandFinished {
+        pane: PaneId,
+        /// Empty if the shell does not tell.
+        command: String,
+        exit_code: Option<i64>,
+        duration_ms: u64,
+    },
     Exited {
         pane: PaneId,
         code: u32,
@@ -196,6 +211,8 @@ impl Event {
             Self::TitleChanged { .. } => EventKind::TitleChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
+            Self::Notify { .. } => EventKind::Notify,
+            Self::CommandFinished { .. } => EventKind::CommandFinished,
             Self::Exited { .. } => EventKind::Exited,
             Self::LayoutChanged { .. } => EventKind::LayoutChanged,
         }
@@ -208,6 +225,8 @@ impl Event {
             | Self::TitleChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
+            | Self::Notify { pane, .. }
+            | Self::CommandFinished { pane, .. }
             | Self::Exited { pane, .. } => Some(*pane),
             Self::LayoutChanged { .. } => None,
         }
@@ -221,16 +240,20 @@ pub enum EventKind {
     TitleChanged,
     Bell,
     ClipboardStore,
+    Notify,
+    CommandFinished,
     Exited,
     LayoutChanged,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::Bell,
         Self::ClipboardStore,
+        Self::Notify,
+        Self::CommandFinished,
         Self::Exited,
         Self::LayoutChanged,
     ];

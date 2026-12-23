@@ -1,6 +1,7 @@
 //! The window's content: a tab bar and the active tab's panes.
 
 use crate::{
+    notifications,
     palette::{Palette, PaletteEvent},
     settings,
     tabs::{OpenTab, Side, Tabs, dividers, neighbour, places},
@@ -93,6 +94,8 @@ struct OpenPalette {
 struct PaneView {
     view: Entity<TerminalView>,
     title: String,
+    /// Asked for attention in a hidden tab, which shows a mark until it is opened.
+    attention: bool,
     _focus: Subscription,
 }
 
@@ -153,8 +156,12 @@ impl Workspace {
             Some(Event::Bell { pane }) => {
                 if self.panes.contains_key(pane) {
                     window.play_system_bell();
+                    self.ask_attention(*pane, cx);
                 }
             }
+            Some(Event::Notify { pane, .. }) => self.ask_attention(*pane, cx),
+            // Only a notification, as every command would mark its tab.
+            Some(Event::CommandFinished { .. }) => {}
             Some(Event::ClipboardStore { pane, text }) => {
                 if self.panes.contains_key(pane) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -167,6 +174,31 @@ impl Workspace {
                 cx.notify();
             }
         }
+        if let Some(event) = event
+            && let Some(pane) = event.pane().and_then(|pane| self.panes.get(&pane))
+        {
+            let title = Some(pane.title.as_str()).filter(|title| !title.is_empty());
+            notifications::show(event, title.unwrap_or(DEFAULT_TITLE), cx);
+        }
+    }
+
+    fn ask_attention(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let mut shown = self.tabs.active().into_iter();
+        let is_shown = shown.any(|tab| tab.layout.panes().contains(&pane));
+        if let Some(pane) = self.panes.get_mut(&pane).filter(|_| !is_shown) {
+            pane.attention = true;
+            cx.notify();
+        }
+    }
+
+    /// Brings a pane to the front. Returns false if it is not in this window.
+    pub fn reveal(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let found = self.tabs.focus(pane);
+        if found {
+            self.show_active(window, cx);
+            window.activate_window();
+        }
+        found
     }
 
     /// Takes over this window's tabs. `titles` names the panes that are new to it.
@@ -212,6 +244,7 @@ impl Workspace {
         let view = PaneView {
             view,
             title,
+            attention: false,
             _focus: focus,
         };
         self.panes.insert(pane, view);
@@ -222,6 +255,9 @@ impl Workspace {
         if let Some(tab) = self.tabs.active() {
             for pane in tab.layout.panes() {
                 self.fetch_frame(pane, window, cx);
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.attention = false;
+                }
             }
             if let Some(pane) = self.panes.get(&tab.focused) {
                 let focus = pane.view.focus_handle(cx);
@@ -440,6 +476,9 @@ impl Workspace {
         let tabs = self.tabs.list().iter().enumerate().map(|(index, tab)| {
             let is_active = Some(tab.id) == active;
             let panes = tab.layout.panes();
+            let attention = panes
+                .iter()
+                .any(|pane| self.panes.get(pane).is_some_and(|pane| pane.attention));
             div()
                 .id(("tab", tab.id))
                 .flex()
@@ -458,6 +497,15 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(index, window, cx);
                 }))
+                .when(attention, |tab| {
+                    tab.child(
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(colors.accent)),
+                    )
+                })
                 .child(div().truncate().child(self.title(tab).to_owned()))
                 .child(
                     div()
@@ -724,6 +772,7 @@ mod tests {
         cx.update(|cx| {
             terminal_view::init(cx);
             keymap::init(cx);
+            notifications::init(cx);
             windows::open(client.clone(), state, events, cx);
         });
         (client, mux)
@@ -795,6 +844,57 @@ mod tests {
             assert!(start.elapsed() < PATIENCE, "{text} is not on screen");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[gpui::test]
+    fn notifications_lead_back_to_their_pane(cx: &mut TestAppContext) {
+        let (client, mux) = start("notifications", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+
+        // The hidden tab is marked, but nothing pops up while the window is in front.
+        let data = b"printf '\\033]9;done\\007'\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        let marked = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, _| this.panes[&pane].attention)
+        };
+        let start = Instant::now();
+        while !marked(cx) {
+            assert!(start.elapsed() < PATIENCE, "the tab is not marked");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let finish = |cx: &mut VisualTestContext| {
+            let event = Some(Event::CommandFinished {
+                pane,
+                command: "make".into(),
+                exit_code: Some(0),
+                duration_ms: 12_000,
+            });
+            workspace.update_in(cx, |this, window, cx| this.handle_event(&event, window, cx));
+        };
+        finish(cx);
+        assert_eq!(cx.shown_system_notifications(), []);
+
+        cx.deactivate_window();
+        finish(cx);
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].body, "make");
+        cx.simulate_system_notification_response(gpui::SystemNotificationResponse {
+            tag: shown[0].tag.clone(),
+            action_id: None,
+        });
+        wait_for(&workspace, cx, &[1, 1], (0, 0));
+        assert!(!marked(cx));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
     }
 
     #[gpui::test]

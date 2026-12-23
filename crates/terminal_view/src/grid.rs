@@ -561,7 +561,8 @@ fn place_end(row: &Row, end: CommandEnd, cols: u16) -> Option<(u16, String)> {
     (col >= used + 2).then_some((col, text))
 }
 
-fn duration(ms: u64) -> String {
+/// How long something took, in a few characters.
+pub fn duration(ms: u64) -> String {
     let secs = ms / 1000;
     match secs {
         0 => format!("{ms}ms"),

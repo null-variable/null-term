@@ -1,5 +1,5 @@
 use crate::{
-    keymap, settings,
+    keymap, notifications, settings,
     windows::{self, Events},
     workspace::spawn_shell,
 };
@@ -41,6 +41,7 @@ pub fn run() -> Result<()> {
 fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, cx: &mut App) {
     terminal_view::init(cx);
     keymap::init(cx);
+    notifications::init(cx);
     if let Some(dir) = config::dir() {
         let client = client.clone();
         let configure = move |terminal: &config::Terminal| {

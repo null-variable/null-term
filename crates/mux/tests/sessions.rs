@@ -564,6 +564,28 @@ fn new_shells_start_where_another_one_is() {
 }
 
 #[test]
+fn notifications_and_finished_commands_reach_clients() {
+    let (socket, _mux) = start("notify", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let script = r"printf '\033]777;notify;Build;done\007\033]133;C\007\033]133;D;3\007'; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    let next = |kind| loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if event.kind() == kind {
+            return event;
+        }
+    };
+    let (title, body) = ("Build".into(), "done".into());
+    let notified = Event::Notify { pane, title, body };
+    assert_eq!(next(EventKind::Notify), notified);
+    let finished = next(EventKind::CommandFinished);
+    let Event::CommandFinished { exit_code, .. } = finished else {
+        panic!("{finished:?}");
+    };
+    assert_eq!((finished.pane(), exit_code), (Some(pane), Some(3)));
+}
+
+#[test]
 fn panes_move_between_tabs() {
     let (socket, _mux) = start("move", Duration::from_secs(60));
     let (client, _events) = attach(&socket);
