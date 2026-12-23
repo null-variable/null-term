@@ -16,6 +16,10 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 
 `cargo run --release -p null-term` starts null-term. On macOS, `packaging/macos/bundle.sh` builds `null-term.app` and a `.dmg` in `target/macos`; system notifications work only from the app. On Linux, `packaging/linux/package.sh` builds a `.deb`, an `.rpm` and an AppImage in `target/linux`. On Windows, `packaging/windows/package.ps1` builds an `.msi` in `target/windows`.
 
+## Release
+
+Pushing an annotated tag `v<version>` that matches the version in `Cargo.toml` builds the packages into a draft release. Its message becomes the release notes. Publishing the draft offers the update to users. `.github/workflows/release.yml` lists the keys and certificates it needs.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

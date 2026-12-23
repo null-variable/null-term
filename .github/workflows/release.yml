@@ -1,0 +1,134 @@
+# Pushing a tag such as v0.2.0 builds the packages and puts them in a draft release. Publishing the
+# draft offers the update to users. The message of the tag becomes the notes in the app.
+#
+# Needs the variable NULL_TERM_UPDATE_KEY (see crates/updater/examples/manifest.rs) and the secrets
+# below. The macOS certificate is a base64 .p12 file, and the notary key a base64 .p8 file.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NULL_TERM_UPDATE_KEY: ${{ vars.NULL_TERM_UPDATE_KEY }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version, and builds need the update key
+        run: |
+          version=$(cargo pkgid --locked -p null-term | sed 's/.*[#@]//')
+          test "$GITHUB_REF_NAME" = "v$version"
+          test -n "$NULL_TERM_UPDATE_KEY"
+
+  macos:
+    needs: check
+    strategy:
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Import the certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY }}
+        run: |
+          test -n "$CERTIFICATE" && test -n "$NOTARY_KEY_BASE64"
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 16)
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          echo "$NOTARY_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+      - name: Build, sign and notarize
+        env:
+          SIGNING_IDENTITY: Developer ID Application
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: NOTARY_KEY="$RUNNER_TEMP/notary.p8" packaging/macos/bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: target/macos/*.dmg
+          if-no-files-found: error
+
+  linux:
+    needs: check
+    # The packages need at least the glibc of this system.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libfontconfig-dev rpm
+      - run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+      - run: packaging/linux/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/linux/*
+          if-no-files-found: error
+
+  # The .msi is not signed yet.
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: packaging/windows/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/windows/*.msi
+          if-no-files-found: error
+
+  draft:
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      # Only macOS installs updates itself so far.
+      - name: Sign the update manifest
+        env:
+          NULL_TERM_SIGNING_KEY: ${{ secrets.NULL_TERM_SIGNING_KEY }}
+        run: |
+          # The checkout has only the commit of the tag, not its message.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag --list "$GITHUB_REF_NAME" \
+            --format='%(contents:subject)%0a%(contents:body)' > notes.md
+          manifest() { cargo run --quiet --locked -p updater --example manifest -- "$@"; }
+          # Apps built with another key would refuse the manifest.
+          test "$(manifest key)" = "$NULL_TERM_UPDATE_KEY"
+          version=${GITHUB_REF_NAME#v}
+          manifest sign packages/manifest-stable.json "$(date -u +%F)" notes.md \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            "macos-aarch64=packages/null-term-$version-arm64.dmg" \
+            "macos-x86_64=packages/null-term-$version-x86_64.dmg"
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md packages/*
