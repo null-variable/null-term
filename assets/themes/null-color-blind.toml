@@ -1,0 +1,12 @@
+name = "Null Color Blind"
+kind = "dark"
+
+[terminal]
+foreground = "#e4e8ef"
+background = "#0f1117"
+cursor = "#70faf7"
+selection_background = "#2e3440"
+palette = [
+  "#3b4252", "#efa787", "#03920a", "#eaea1f", "#17a5fe", "#e359a1", "#70faf7", "#e5e9f0",
+  "#7d889e", "#f5c6b1", "#5bb860", "#f1f16d", "#68c4fe", "#ed93c2", "#a2fcfa", "#ffffff",
+]

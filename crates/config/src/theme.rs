@@ -106,6 +106,15 @@ pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {
         let built_in = match name.as_str() {
             DARK => Some(include_str!("../../../assets/themes/null-dark.toml")),
             LIGHT => Some(include_str!("../../../assets/themes/null-light.toml")),
+            "null-high-contrast-dark" => Some(include_str!(
+                "../../../assets/themes/null-high-contrast-dark.toml"
+            )),
+            "null-high-contrast-light" => Some(include_str!(
+                "../../../assets/themes/null-high-contrast-light.toml"
+            )),
+            "null-color-blind" => {
+                Some(include_str!("../../../assets/themes/null-color-blind.toml"))
+            }
             _ => None,
         };
         let theme: ThemeFile = match built_in {
@@ -166,6 +175,24 @@ pub fn mix(a: u32, b: u32, share: f32) -> u32 {
     u32::from_be_bytes(std::array::from_fn(|i| {
         (a[i] as f32 + (b[i] as f32 - a[i] as f32) * share).round() as u8
     }))
+}
+
+/// The contrast ratio of WCAG 2, from 1 to 21.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn luminance(color: u32) -> f32 {
+    let [_, r, g, b] = color.to_be_bytes().map(|channel| {
+        let channel = channel as f32 / 255.;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 fn luma(color: u32) -> u32 {

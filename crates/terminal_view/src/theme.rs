@@ -1,6 +1,6 @@
 //! The appearance in use, and what the mux's symbolic colors look like in it.
 
-use config::{Appearance, Colors, mix};
+use config::{Appearance, Colors, contrast, mix};
 use gpui::{App, Global, Hsla, rgb};
 use mux_protocol::{Color, Style};
 use std::sync::Arc;
@@ -59,24 +59,6 @@ pub fn readable(text: u32, background: u32, minimum_contrast: f32) -> u32 {
         }
     }
     moved(enough)
-}
-
-/// The contrast ratio of WCAG 2, from 1 to 21.
-fn contrast(a: u32, b: u32) -> f32 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-fn luminance(color: u32) -> f32 {
-    let [_, r, g, b] = color.to_be_bytes().map(|channel| {
-        let channel = channel as f32 / 255.;
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 fn hex(color: Color, colors: &Colors) -> u32 {

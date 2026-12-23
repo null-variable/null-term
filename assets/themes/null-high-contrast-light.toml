@@ -1,0 +1,16 @@
+name = "Null High Contrast Light"
+kind = "light"
+
+[terminal]
+foreground = "#000000"
+background = "#ffffff"
+cursor = "#0037b3"
+selection_background = "#b3d7ff"
+palette = [
+  "#000000", "#a30000", "#005c00", "#664700", "#0037b3", "#85007a", "#005566", "#595959",
+  "#4d4d4d", "#8a0000", "#004a00", "#523900", "#002c8f", "#6b0062", "#004452", "#404040",
+]
+
+[ui]
+border = "#595959"
+tab_bar.background = "#f0f0f0"

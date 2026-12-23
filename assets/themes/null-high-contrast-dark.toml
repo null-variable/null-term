@@ -1,0 +1,16 @@
+name = "Null High Contrast Dark"
+kind = "dark"
+
+[terminal]
+foreground = "#ffffff"
+background = "#000000"
+cursor = "#ffe04d"
+selection_background = "#264f78"
+palette = [
+  "#5c5c5c", "#ff8080", "#5fe05f", "#ffe04d", "#8ab8ff", "#ff8cff", "#4de6e6", "#f0f0f0",
+  "#a6a6a6", "#ffa3a3", "#8cf58c", "#fff08a", "#b3d1ff", "#ffb3ff", "#8cf5f5", "#ffffff",
+]
+
+[ui]
+border = "#8c8c8c"
+tab_bar.background = "#262626"

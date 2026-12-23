@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub use theme::{Colors, mix};
+pub use theme::{Colors, contrast, mix};
 use toml::{Table, Value};
 
 const FILE: &str = "config.toml";
@@ -824,6 +824,28 @@ mod tests {
 
         assert_eq!(running("vim", true, Some(true)).font.size, 40.);
         assert_eq!(running("vim", true, Some(false)).font.size, 10.);
+    }
+
+    #[test]
+    fn built_in_themes_are_readable() {
+        // The least contrast of text, and of the colors other than black.
+        for (name, text, color) in [
+            ("null-dark", 7., 1.),
+            ("null-light", 7., 1.),
+            ("null-high-contrast-dark", 15., 7.),
+            ("null-high-contrast-light", 15., 7.),
+            ("null-color-blind", 7., 4.5),
+        ] {
+            let config = format!("appearance.theme = \"{name}\"");
+            let config = load_files(name, &[(FILE, &config)]).unwrap();
+            let colors = &config.dark.colors;
+            let reached = contrast(colors.foreground, colors.background);
+            assert!(reached >= text, "{name}: {reached}");
+            for (index, each) in colors.palette.iter().enumerate().skip(1) {
+                let reached = contrast(*each, colors.background);
+                assert!(reached >= color, "{name}, color {index}: {reached}");
+            }
+        }
     }
 
     #[test]
