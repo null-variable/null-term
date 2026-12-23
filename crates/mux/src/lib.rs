@@ -8,7 +8,7 @@ use ipc::{Listener, Stream};
 use mux_protocol::{
     ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter,
     PaneId, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget, SplitTree, Tab, TabId,
-    WindowId, read_message, write_message,
+    WindowId, WindowState, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -43,6 +43,8 @@ struct State {
     next_id: u64,
     panes: BTreeMap<PaneId, Arc<Pane>>,
     tabs: Vec<Tab>,
+    /// What `Request::SaveWindows` set.
+    windows: Vec<WindowState>,
     clients: HashMap<u64, Client>,
     settings: Settings,
     stopping: bool,
@@ -399,13 +401,14 @@ impl Mux {
                 reason: "only valid at the start or end of a connection".into(),
             }),
             Request::GetState => {
-                let (tabs, panes) = {
+                let (tabs, windows, panes) = {
                     let state = self.state.lock().unwrap();
                     let panes: Vec<_> = state.panes.values().cloned().collect();
-                    (state.tabs.clone(), panes)
+                    (state.tabs.clone(), state.windows.clone(), panes)
                 };
                 Ok(Response::State {
                     tabs,
+                    windows,
                     panes: panes
                         .iter()
                         .map(|pane| PaneInfo {
@@ -583,6 +586,10 @@ impl Mux {
                     });
                 }
                 state.broadcast(Event::QuickToggled);
+                Ok(Response::Ok)
+            }
+            Request::SaveWindows { windows } => {
+                self.state.lock().unwrap().windows = windows;
                 Ok(Response::Ok)
             }
             Request::Shutdown => {

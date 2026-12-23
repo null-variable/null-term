@@ -1,5 +1,5 @@
 {
-  "protocol": 25,
+  "protocol": 26,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -612,6 +612,30 @@
             "const": "ToggleQuick"
           },
           {
+            "description": "Keeps how the windows look for the next GUI, replacing what was kept before.",
+            "type": "object",
+            "properties": {
+              "SaveWindows": {
+                "type": "object",
+                "properties": {
+                  "windows": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/WindowState"
+                    }
+                  }
+                },
+                "required": [
+                  "windows"
+                ]
+              }
+            },
+            "required": [
+              "SaveWindows"
+            ],
+            "additionalProperties": false
+          },
+          {
             "description": "Asks the mux to close this connection. There is no response.",
             "type": "string",
             "const": "Detach"
@@ -936,6 +960,62 @@
           "col"
         ]
       },
+      "WindowState": {
+        "description": "How a window looked when its GUI restarted, for the next GUI to open it the same way.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "display": {
+            "description": "The system's number for the display, which `bounds` can be relative to.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/$defs/WindowMode"
+          },
+          "bounds": {
+            "description": "Left, top, width and height, which a maximized or full-screen window returns to.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "focused": {
+            "description": "The focused pane of each tab, with the active tab's last.",
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "bounds",
+          "focused"
+        ]
+      },
+      "WindowMode": {
+        "type": "string",
+        "enum": [
+          "Windowed",
+          "Maximized",
+          "Fullscreen"
+        ]
+      },
       "Result_of_Response_or_MuxError": {
         "oneOf": [
           {
@@ -1021,11 +1101,19 @@
                     "items": {
                       "$ref": "#/$defs/PaneInfo"
                     }
+                  },
+                  "windows": {
+                    "description": "What `SaveWindows` kept. Some of the windows may be gone.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/WindowState"
+                    }
                   }
                 },
                 "required": [
                   "tabs",
-                  "panes"
+                  "panes",
+                  "windows"
                 ]
               }
             },

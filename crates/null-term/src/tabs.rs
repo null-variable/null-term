@@ -70,6 +70,16 @@ impl Tabs {
         found.is_some()
     }
 
+    /// The focused pane of each tab. Focusing them in this order brings back the active tab, whose
+    /// pane is last.
+    pub fn focused(&self) -> Vec<PaneId> {
+        let active = self.active().map(|tab| tab.focused);
+        let all = self.list.iter().map(|tab| tab.focused);
+        all.filter(|pane| Some(*pane) != active)
+            .chain(active)
+            .collect()
+    }
+
     /// Ignores an index past the last tab.
     pub fn activate(&mut self, index: usize) {
         if index < self.list.len() {

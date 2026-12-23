@@ -13,13 +13,15 @@ use mux_protocol::PaneId;
 
 const OFF: &str = "none";
 
-/// What the windows are asked to do with the quick terminal.
+/// What the windows are asked to do, mostly with the quick terminal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Order {
     Toggle,
     Hide,
     /// Shows it if this pane is in it.
     Reveal(PaneId),
+    /// Starts the app again, with the same windows and programs.
+    Restart,
 }
 
 pub struct Quick {

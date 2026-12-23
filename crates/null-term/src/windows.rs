@@ -1,6 +1,7 @@
 //! Keeps one GUI window open for each of the mux's windows.
 
 use crate::{
+    gui::Restarting,
     notifications,
     quick::{self, Order, Quick},
     workspace::{DEFAULT_TITLE, TAB_BAR_HEIGHT, Workspace, spawn_shell},
@@ -15,15 +16,25 @@ use futures::{
     stream,
 };
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, ClipboardItem, Pixels, TitlebarOptions, WindowBounds,
-    WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px, size,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, DisplayId, Pixels, TitlebarOptions,
+    WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use ipc::Client;
-use mux_protocol::{Event, PaneId, PaneInfo, QUICK_WINDOW, SpawnTarget, Tab, WindowId};
+use mux_protocol::{
+    Event, PaneId, PaneInfo, QUICK_WINDOW, Request, SpawnTarget, Tab, WindowId, WindowMode,
+    WindowState,
+};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub type Events = UnboundedReceiver<Option<Event>>;
 pub type Programs = HashMap<PaneId, Program>;
+
+/// What the mux has when the GUI starts.
+pub struct State {
+    pub tabs: Vec<Tab>,
+    pub panes: Vec<PaneInfo>,
+    pub windows: Vec<WindowState>,
+}
 
 /// What is known about the program in a pane.
 #[derive(Clone, Default)]
@@ -39,6 +50,8 @@ struct Windows {
     client: Arc<Client>,
     open: Vec<(WindowId, WindowHandle<Workspace>)>,
     programs: Programs,
+    /// How to open the windows from before a restart.
+    saved: Vec<WindowState>,
     /// The tabs of the quick terminal, also while it is hidden.
     quick_tabs: Vec<Tab>,
     /// Whether the quick terminal shows as soon as its first tab arrives.
@@ -51,12 +64,12 @@ enum Message {
 }
 
 /// `events` yields what [`Client::connect`] reported, ending with `None`.
-pub fn open(
-    client: Arc<Client>,
-    (tabs, panes): (Vec<Tab>, Vec<PaneInfo>),
-    events: Events,
-    cx: &mut App,
-) {
+pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
+    let State {
+        tabs,
+        panes,
+        windows: saved,
+    } = state;
     let (sender, orders) = mpsc::unbounded();
     cx.set_global(Quick {
         orders: sender,
@@ -78,6 +91,7 @@ pub fn open(
                 (pane.id, program)
             })
             .collect(),
+        saved,
         quick_tabs: Vec::new(),
         opening_quick: false,
     };
@@ -207,7 +221,32 @@ impl Windows {
                 }
             }
             Order::Reveal(_) => {}
+            Order::Restart => self.restart(cx).await,
         }
+    }
+
+    async fn restart(&mut self, cx: &mut AsyncApp) {
+        let windows = self
+            .open
+            .iter()
+            .filter(|(id, _)| *id != QUICK_WINDOW)
+            .filter_map(|(_, handle)| {
+                let state = handle.update(cx, |workspace, window, cx| workspace.state(window, cx));
+                state.ok()
+            })
+            .collect();
+        let (reply, response) = oneshot::channel();
+        self.client
+            .request(Request::SaveWindows { windows }, move |result| {
+                let _ = reply.send(result);
+            });
+        if let Ok(Err(error)) = response.await {
+            eprintln!("the windows will open in other places: {error}");
+        }
+        cx.update(|cx| {
+            cx.set_global(Restarting);
+            cx.restart();
+        });
     }
 
     async fn show_quick(&mut self, cx: &mut AsyncApp) {
@@ -301,13 +340,18 @@ impl Windows {
     /// After a failure, the next layout change tries again.
     async fn open_window(&mut self, id: WindowId, tabs: Vec<Tab>, cx: &mut AsyncApp) {
         let is_quick = id == QUICK_WINDOW;
-        let (options, titlebar) = if is_quick {
+        let saved = self.saved.iter().position(|saved| saved.id == id);
+        let saved = saved.map(|index| self.saved.swap_remove(index));
+        let (mut options, titlebar) = if is_quick {
             (cx.update(|cx| quick_options(cx)), Titlebar::Hidden)
         } else {
             // GPUI places later windows next to the active one.
             let first = self.open.is_empty();
             cx.update(|cx| window_options(first, cx))
         };
+        if let Some(saved) = &saved {
+            cx.update(|cx| restore_place(saved, &mut options, cx));
+        }
         let client = self.client.clone();
         let programs = self.programs.clone();
         let opening = cx.open_window(options, move |window, cx| {
@@ -325,7 +369,12 @@ impl Windows {
                 #[cfg(target_os = "macos")]
                 cx.observe_window_activation(window, |_, _, cx| follow_motion_setting(cx))
                     .detach();
-                Workspace::new(client, id, titlebar, tabs, &programs, window, cx)
+                let mut workspace =
+                    Workspace::new(client, id, titlebar, tabs, &programs, window, cx);
+                if let Some(saved) = saved {
+                    workspace.restore_focus(&saved.focused, window, cx);
+                }
+                workspace
             })
         });
         match opening.await {
@@ -354,6 +403,22 @@ fn window_options(first: bool, cx: &App) -> (WindowOptions, Titlebar) {
         ..Default::default()
     };
     (options, titlebar)
+}
+
+/// Leaves the options alone if the display is gone.
+fn restore_place(saved: &WindowState, options: &mut WindowOptions, cx: &App) {
+    let display = saved.display.map(DisplayId::new);
+    if display.is_some_and(|id| cx.find_display(id).is_none()) {
+        return;
+    }
+    let [x, y, width, height] = saved.bounds.map(px);
+    let bounds = Bounds::new(point(x, y), size(width, height));
+    options.display_id = display;
+    options.window_bounds = Some(match saved.mode {
+        WindowMode::Windowed => WindowBounds::Windowed(bounds),
+        WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+    });
 }
 
 fn quick_options(cx: &App) -> WindowOptions {

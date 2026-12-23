@@ -4,7 +4,7 @@ use ipc::{Client, Listener};
 use mux_protocol::{
     ClientRole, Color, Envelope, Event, EventKind, Frame, GridSize, MIN_PROTOCOL, MuxError,
     PROTOCOL, PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir, SpawnTarget, SplitDir,
-    SplitTree, Tab, TextPoint, TextRange, read_message, write_message,
+    SplitTree, Tab, TextPoint, TextRange, WindowMode, WindowState, read_message, write_message,
 };
 use std::{
     io,
@@ -147,12 +147,25 @@ fn session_survives_a_lost_gui_and_ends_on_shutdown() {
         })
         .unwrap();
     wait_for_text(&client, pane, "안녕");
+    let saved = vec![WindowState {
+        id: tabs(&client)[0].window,
+        display: Some(2),
+        mode: WindowMode::Maximized,
+        bounds: [10., 20., 800., 600.],
+        focused: vec![pane],
+    }];
+    client
+        .call(Request::SaveWindows {
+            windows: saved.clone(),
+        })
+        .unwrap();
     drop(client);
 
     let (client, events) = attach(&socket);
-    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+    let Response::State { panes, windows, .. } = client.call(Request::GetState).unwrap() else {
         panic!("expected state");
     };
+    assert_eq!(windows, saved);
     assert_eq!(panes.iter().map(|pane| pane.id).collect::<Vec<_>>(), [pane]);
     wait_for_text(&client, pane, "안녕");
 

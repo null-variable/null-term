@@ -1,6 +1,9 @@
 //! Turns the key bindings in the settings into GPUI's.
 
-use crate::{gui::Quit, workspace::*};
+use crate::{
+    gui::{Quit, Restart},
+    workspace::*,
+};
 use config::{Command, Config};
 use gpui::{Action, App, KeyBinding, Keystroke, NoAction};
 use terminal_view::{
@@ -28,7 +31,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 37] = [
+const COMMANDS: [(&str, &str); 38] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -77,6 +80,7 @@ const COMMANDS: [(&str, &str); 37] = [
     ("theme::next", "Theme: Next"),
     ("theme::previous", "Theme: Previous"),
     ("settings::open", "Settings: Open"),
+    ("app::restart", "App: Restart"),
     ("app::quit", "App: Quit"),
 ];
 
@@ -150,6 +154,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         // Leaves the key to the program.
         "none" => Box::new(NoAction {}),
         "app::quit" => Box::new(Quit),
+        "app::restart" => Box::new(Restart),
         "palette::toggle" => Box::new(TogglePalette),
         "quick_terminal::toggle" => Box::new(ToggleQuickTerminal),
         "theme::select" => Box::new(SelectTheme),

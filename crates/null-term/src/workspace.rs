@@ -15,13 +15,13 @@ use gpui::{
     Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
     Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge, StatefulInteractiveElement,
-    Styled, Subscription, Window, WindowBackgroundAppearance, WindowControlArea, actions, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
+    Styled, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
     Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget, SplitDir, Tab,
-    TabId, WindowId,
+    TabId, WindowId, WindowMode, WindowState,
 };
 use std::{collections::HashMap, sync::Arc};
 use terminal_view::TerminalView;
@@ -264,6 +264,36 @@ impl Workspace {
             window.activate_window();
         }
         found
+    }
+
+    /// What the next GUI needs to open this window the same way.
+    pub fn state(&self, window: &Window, cx: &App) -> WindowState {
+        let (mode, bounds) = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => (WindowMode::Windowed, bounds),
+            WindowBounds::Maximized(bounds) => (WindowMode::Maximized, bounds),
+            WindowBounds::Fullscreen(bounds) => (WindowMode::Fullscreen, bounds),
+        };
+        let (origin, size) = (bounds.origin, bounds.size);
+        WindowState {
+            id: self.id,
+            display: window.display(cx).map(|display| display.id().into()),
+            mode,
+            bounds: [origin.x, origin.y, size.width, size.height].map(f32::from),
+            focused: self.tabs.focused(),
+        }
+    }
+
+    /// Focuses what `state` found focused. Panes that are gone are skipped.
+    pub fn restore_focus(
+        &mut self,
+        focused: &[PaneId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for pane in focused {
+            self.tabs.focus(*pane);
+        }
+        self.show_active(window, cx);
     }
 
     /// Takes over this window's tabs. `programs` tells about the panes that are new to it.
@@ -1205,6 +1235,58 @@ mod tests {
             windows::open(client.clone(), state, events, cx);
         });
         (client, mux)
+    }
+
+    #[gpui::test]
+    fn a_restart_brings_the_windows_back(cx: &mut TestAppContext) {
+        let (client, mux) = start("restart", cx);
+        let first = wait_for_windows(cx, 1)[0];
+        let (workspace, mut in_first) = enter(first, cx);
+        wait_for(&workspace, &mut in_first, &[1], (0, 0));
+        in_first.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+        wait_for(&workspace, &mut in_first, &[2], (0, 1));
+        in_first.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&workspace, &mut in_first, &[2, 1], (1, 0));
+        in_first.simulate_keystrokes(key("cmd-1", "alt-1"));
+        wait_for(&workspace, &mut in_first, &[2, 1], (0, 1));
+        in_first.simulate_resize(gpui::size(px(700.), px(500.)));
+        let look = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| workspace.read(cx).state(window, cx))
+        };
+        let before = look(&workspace, &mut in_first);
+        assert_eq!(before.bounds[2..], [700., 500.]);
+
+        let mut restarted = cx.expect_restart();
+        cx.update(|cx| quick::order(Order::Restart, cx));
+        let start = Instant::now();
+        while restarted.try_recv().unwrap().is_none() {
+            assert!(start.elapsed() < PATIENCE, "it did not restart");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // Stands in for the new process.
+        let socket = format!("nt-gui-restart-{}.sock", std::process::id());
+        let (next, events) = connect(&std::env::temp_dir().join(socket)).unwrap();
+        let next = Arc::new(next);
+        let state = attach(&next).unwrap();
+        cx.update(|cx| windows::open(next.clone(), state, events, cx));
+        let windows = wait_for_windows(cx, 2);
+        let second = windows.into_iter().find(|window| *window != first).unwrap();
+        let (restored, mut in_second) = enter(second, cx);
+        wait_for(&restored, &mut in_second, &[2, 1], (0, 1));
+        assert_eq!(look(&restored, &mut in_second), before);
+
+        // The mux ends only for its last GUI.
+        cx.update(|cx| cx.set_global(crate::gui::Restarting));
+        client.request(Request::Detach, |_| {});
+        let start = Instant::now();
+        while !mux.is_finished() {
+            assert!(start.elapsed() < PATIENCE, "the mux is still running");
+            next.call(Request::Shutdown).ok();
+            thread::sleep(Duration::from_millis(10));
+        }
+        mux.join().unwrap();
     }
 
     #[gpui::test]

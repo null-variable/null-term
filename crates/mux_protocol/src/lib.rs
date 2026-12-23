@@ -4,15 +4,17 @@
 
 mod layout;
 
-pub use layout::{QUICK_WINDOW, SplitDir, SplitTree, Tab, TabId, WindowId};
+pub use layout::{
+    QUICK_WINDOW, SplitDir, SplitTree, Tab, TabId, WindowId, WindowMode, WindowState,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 25;
-pub const MIN_PROTOCOL: u16 = 25;
+pub const PROTOCOL: u16 = 26;
+pub const MIN_PROTOCOL: u16 = 26;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -138,6 +140,10 @@ pub enum Request {
     },
     /// Asks the GUI to show or hide the quick terminal. Fails if none is attached.
     ToggleQuick,
+    /// Keeps how the windows look for the next GUI, replacing what was kept before.
+    SaveWindows {
+        windows: Vec<WindowState>,
+    },
     /// Asks the mux to close this connection. There is no response.
     Detach,
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
@@ -157,6 +163,8 @@ pub enum Response {
     State {
         tabs: Vec<Tab>,
         panes: Vec<PaneInfo>,
+        /// What `SaveWindows` kept. Some of the windows may be gone.
+        windows: Vec<WindowState>,
     },
     Pane(PaneId),
     Frame(Frame),

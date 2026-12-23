@@ -1,14 +1,16 @@
 use crate::{
-    keymap, notifications, quick, settings,
-    windows::{self, Events},
+    keymap, notifications,
+    quick::{self, Order},
+    settings,
+    windows::{self, Events, State},
     workspace::spawn_shell,
 };
 use anyhow::{Context, Result, bail};
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, QuitMode, actions};
+use gpui::{App, Global, QuitMode, actions};
 use ipc::Client;
 use mux_protocol::{
-    ClientRole, EventKind, PaneFilter, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget, Tab,
+    ClientRole, EventKind, PaneFilter, QUICK_WINDOW, Request, Response, SpawnTarget,
 };
 use std::{
     io::{self, ErrorKind},
@@ -19,7 +21,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-actions!(app, [Quit]);
+actions!(app, [Quit, Restart]);
+
+/// Set once the app quits only to start again, so that the mux keeps the sessions.
+pub struct Restarting;
+
+impl Global for Restarting {}
 
 const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -51,7 +58,16 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, cx: &mut App) {
+fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
+    // Asked now, as the path of a program is lost once an update replaces its file. That of an
+    // AppImage's program is gone as soon as it quits.
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("APPIMAGE")
+        .map(Into::into)
+        .or_else(|| std::env::current_exe().ok())
+    {
+        cx.set_restart_path(path);
+    }
     terminal_view::init(cx);
     keymap::init(cx);
     notifications::init(cx);
@@ -67,6 +83,7 @@ fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, 
         settings::init(dir, configure, cx);
     }
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Restart, cx| quick::order(Order::Restart, cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && !quick::has_tabs(cx) {
             cx.quit();
@@ -75,11 +92,13 @@ fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, 
     .detach();
     // Quitting ends the sessions. A crash skips this, and the mux waits for a new GUI.
     let quitting = client.clone();
-    cx.on_app_quit(move |_| {
+    cx.on_app_quit(move |cx| {
         let (done, response) = oneshot::channel();
-        quitting.request(Request::Shutdown, move |_| {
-            let _ = done.send(());
-        });
+        if !cx.has_global::<Restarting>() {
+            quitting.request(Request::Shutdown, move |_| {
+                let _ = done.send(());
+            });
+        }
         async move {
             let _ = response.await;
         }
@@ -99,10 +118,10 @@ fn configure(terminal: &config::Terminal) -> Request {
 }
 
 /// Picks up the session a lost GUI left behind, or starts a shell.
-pub fn attach(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
+pub fn attach(client: &Client) -> Result<State> {
     let state = get_state(client)?;
     // The quick terminal alone would leave nothing to see.
-    if state.0.iter().any(|tab| tab.window != QUICK_WINDOW) {
+    if state.tabs.iter().any(|tab| tab.window != QUICK_WINDOW) {
         return Ok(state);
     }
     client
@@ -111,9 +130,17 @@ pub fn attach(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
     get_state(client)
 }
 
-fn get_state(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
+fn get_state(client: &Client) -> Result<State> {
     match client.call(Request::GetState)? {
-        Response::State { tabs, panes } => Ok((tabs, panes)),
+        Response::State {
+            tabs,
+            panes,
+            windows,
+        } => Ok(State {
+            tabs,
+            panes,
+            windows,
+        }),
         other => bail!("unexpected answer from the mux: {other:?}"),
     }
 }

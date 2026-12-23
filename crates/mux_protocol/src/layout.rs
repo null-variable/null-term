@@ -22,6 +22,28 @@ pub struct Tab {
     pub layout: SplitTree,
 }
 
+/// How a window looked when its GUI restarted, for the next GUI to open it the same way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WindowState {
+    pub id: WindowId,
+    /// The system's number for the display, which `bounds` can be relative to.
+    pub display: Option<u64>,
+    pub mode: WindowMode,
+    /// Left, top, width and height, which a maximized or full-screen window returns to.
+    pub bounds: [f32; 4],
+    /// The focused pane of each tab, with the active tab's last.
+    pub focused: Vec<PaneId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum WindowMode {
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(try_from = "Vec<Node>", into = "Vec<Node>")]

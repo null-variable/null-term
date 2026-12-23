@@ -107,7 +107,7 @@ impl Client {
                         if resync.as_ref().is_some_and(|resync| resync.id == id) =>
                     {
                         let heard = resync.take().map(|resync| resync.heard).unwrap_or_default();
-                        if let Ok(Response::State { tabs, panes }) = body {
+                        if let Ok(Response::State { tabs, panes, .. }) = body {
                             events_for(tabs, panes)
                                 .into_iter()
                                 .filter(|event| !heard.contains(&(event.kind(), event.pane())))
@@ -213,6 +213,7 @@ mod tests {
         }];
         let state = Response::State {
             tabs: tabs.clone(),
+            windows: Vec::new(),
             panes: [(1, "stale"), (2, "two")]
                 .map(|(id, title)| PaneInfo {
                     id,
