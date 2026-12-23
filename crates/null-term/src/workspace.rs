@@ -768,7 +768,9 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    const PATIENCE: Duration = Duration::from_secs(10);
+    /// Only a failing test waits this long. On a busy machine a shell can take over 20 seconds to
+    /// start.
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     fn key(on_mac: &'static str, elsewhere: &'static str) -> &'static str {
         if cfg!(target_os = "macos") {
