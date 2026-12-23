@@ -25,6 +25,7 @@ gethostname = "1"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 interprocess = "2.4"
+libc = "0.2"
 memchr = "2"
 notify = "9"
 percent-encoding = "2"

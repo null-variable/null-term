@@ -109,13 +109,14 @@ fn is_dark(cx: &App) -> bool {
 }
 
 /// How a pane looks under the rules in the settings.
-pub fn look(focused: bool, cx: &App) -> Appearance {
+pub fn look(focused: bool, process: &str, cx: &App) -> Appearance {
     let Some(settings) = cx.try_global::<Settings>() else {
         return Appearance::clone(&terminal_view::appearance(cx));
     };
     settings.config.looks.appearance(&Conditions {
         dark: is_dark(cx),
         focused: Some(focused),
+        process,
     })
 }
 

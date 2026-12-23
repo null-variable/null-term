@@ -20,6 +20,8 @@ const READ_BUFFER: usize = 64 * 1024;
 const MAX_PENDING: usize = 16 * 1024;
 /// Often enough to keep memory low, rarely enough not to slow down floods of output.
 const PACK_INTERVAL: Duration = Duration::from_secs(1);
+/// Leaves a shell time to start a command after echoing it.
+const PROCESS_CHECK: Duration = Duration::from_millis(100);
 /// Long enough for a program to save its work before it is told to end again.
 const CLOSE_RETRY: Duration = Duration::from_millis(500);
 const CLOSE_RETRIES: usize = 5;
@@ -28,6 +30,8 @@ pub struct Pane {
     pub id: PaneId,
     pub term: FairMutex<Terminal>,
     pub title: Mutex<String>,
+    /// The program that last had the terminal, as far as known.
+    pub process: Mutex<String>,
     /// As last reported by the shell.
     pub cwd: Mutex<Option<PathBuf>>,
     input: Sender<Vec<u8>>,
@@ -51,6 +55,7 @@ impl Pane {
             id,
             term: FairMutex::new(Terminal::new(size)),
             title: Mutex::default(),
+            process: Mutex::default(),
             cwd: Mutex::default(),
             input,
             master: Mutex::new(pty.master),
@@ -91,6 +96,10 @@ impl Pane {
     pub fn is_busy(&self) -> bool {
         let Some(shell) = self.shell else { return true };
         pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
+    }
+
+    pub fn foreground_name(&self) -> Option<String> {
+        pty::foreground_name(&**self.master.lock().unwrap())
     }
 
     /// Ends the program, asking again while it runs: a shell that has just taken the terminal back
@@ -206,16 +215,28 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
     // shortcut: scrolling up or resizing unpacks the scrollback until the next output. Upgrade by
     // waking this loop if panes left scrolled up turn out to matter.
     let mut pack_at: Option<Instant> = None;
-    while output.take(&mut bytes, pack_at) {
+    // shortcut: a program that takes the terminal later without any output goes unnoticed until
+    // there is some. Upgrade by checking on a timer if that turns out to matter.
+    let mut check_at: Option<Instant> = None;
+    let mut last_output = Instant::now();
+    while output.take(&mut bytes, pack_at.into_iter().chain(check_at).min()) {
         let Some(pane) = pane.upgrade() else { break };
-        if pack_at.is_some_and(|at| at <= Instant::now()) {
+        let now = Instant::now();
+        if pack_at.is_some_and(|at| at <= now) {
             pane.term.lock().pack();
             pack_at = None;
+        }
+        if check_at.is_some_and(|at| at <= now) {
+            mux.check_process(&pane);
+            // The latest output may be the echo of a command that has yet to start.
+            check_at = Some(last_output + PROCESS_CHECK).filter(|at| *at > now);
         }
         if bytes.is_empty() {
             continue;
         }
-        pack_at.get_or_insert_with(|| Instant::now() + PACK_INTERVAL);
+        last_output = now;
+        pack_at.get_or_insert(now + PACK_INTERVAL);
+        check_at.get_or_insert(now + PROCESS_CHECK);
         let (events, deadline) = {
             let mut term = pane.term.lock();
             (term.advance(&bytes), term.sync_deadline())

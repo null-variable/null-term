@@ -50,11 +50,14 @@ fn events_for(tabs: Vec<Tab>, panes: Vec<PaneInfo>) -> Vec<Event> {
         .iter()
         .map(|pane| Event::PaneDirty { pane: pane.id })
         .collect();
-    let titles = panes.into_iter().map(|pane| Event::TitleChanged {
-        pane: pane.id,
-        title: pane.title,
+    let programs = panes.into_iter().flat_map(|info| {
+        let (pane, title, name) = (info.id, info.title, info.process);
+        [
+            Event::TitleChanged { pane, title },
+            Event::ProcessChanged { pane, name },
+        ]
     });
-    titles
+    programs
         .chain([Event::LayoutChanged { tabs }])
         .chain(dirty)
         .collect()
@@ -66,8 +69,8 @@ pub struct Client {
 
 impl Client {
     /// Connects and says hello. `on_event` runs on the reader thread and gets `None` once, when
-    /// the connection ends. If events went missing, it also gets the titles, layout and dirty panes
-    /// of the current state as events, whatever the subscription.
+    /// the connection ends. If events went missing, it also gets the titles, programs, layout and
+    /// dirty panes of the current state as events, whatever the subscription.
     pub fn connect(
         path: &Path,
         role: ClientRole,
@@ -209,6 +212,7 @@ mod tests {
                 .map(|(id, title)| PaneInfo {
                     id,
                     title: title.into(),
+                    process: "sh".into(),
                     size: GridSize {
                         cols: 80,
                         rows: 24,
@@ -246,11 +250,17 @@ mod tests {
             let _ = tx.send(event);
         })
         .unwrap();
+        let process = |pane| Event::ProcessChanged {
+            pane,
+            name: "sh".into(),
+        };
         for expected in [
             title(1, "first"),
             Event::Bell { pane: 1 },
             title(1, "newer"),
+            process(1),
             title(2, "two"),
+            process(2),
             Event::LayoutChanged { tabs },
             Event::PaneDirty { pane: 1 },
             Event::PaneDirty { pane: 2 },

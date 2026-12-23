@@ -219,11 +219,13 @@ impl TryFrom<KeyBindingTable> for KeyBinding {
 
 /// What the rules for the appearance look at.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Conditions {
+pub struct Conditions<'a> {
     /// Whether the system is in dark mode.
     pub dark: bool,
     /// Whether the pane is the one in its tab that gets the keys. `None` outside of panes.
     pub focused: Option<bool>,
+    /// The program that has the pane's terminal. Empty if unknown and outside of panes.
+    pub process: &'a str,
 }
 
 /// The profile and the rules that change it. Everything in here has been checked.
@@ -355,6 +357,8 @@ struct Rule {
 struct When {
     os_appearance: Option<Mode>,
     focused: Option<bool>,
+    /// As the system names it, which is cut off after 15 bytes on Linux and 16 on macOS.
+    process: Option<String>,
 }
 
 impl When {
@@ -362,6 +366,7 @@ impl When {
         self.os_appearance
             .is_none_or(|mode| (mode == Mode::Dark) == conditions.dark)
             && (self.focused.is_none() || self.focused == conditions.focused)
+            && (self.process.as_deref()).is_none_or(|name| name == conditions.process)
     }
 }
 
@@ -549,8 +554,11 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
     let file: ConfigFile = parse(text, FILE)?;
     let looks = looks(file.appearance, &parse(text, FILE)?, dir)?;
     let outside = |dark| {
-        let focused = None;
-        Arc::new(looks.appearance(&Conditions { dark, focused }))
+        Arc::new(looks.appearance(&Conditions {
+            dark,
+            focused: None,
+            process: "",
+        }))
     };
     let (dark, light) = (outside(true), outside(false));
     let terminal = terminal(file.terminal)?;
@@ -758,9 +766,19 @@ mod tests {
             [[appearance.rules]]
             when = { os_appearance = "dark", focused = true }
             profile = { cursor = { shape = "bar" } }
+            [[appearance.rules]]
+            when = { process = "vim", focused = true }
+            profile = { font = { size = 40 } }
         "#;
         let config = load_files("rules", &[(FILE, text)]).unwrap();
-        let look = |dark, focused| config.looks.appearance(&Conditions { dark, focused });
+        let running = |process, dark, focused| {
+            config.looks.appearance(&Conditions {
+                dark,
+                focused,
+                process,
+            })
+        };
+        let look = |dark, focused| running("sh", dark, focused);
         let defaults = Config::default();
         assert_eq!(*config.dark, look(true, None));
         assert_eq!(config.dark.font.size, 20.);
@@ -779,6 +797,9 @@ mod tests {
         // The later rule wins where both set something.
         let back = look(false, Some(false));
         assert_eq!((back.font.size, back.pane.inactive_dim), (30., 0.5));
+
+        assert_eq!(running("vim", true, Some(true)).font.size, 40.);
+        assert_eq!(running("vim", true, Some(false)).font.size, 10.);
     }
 
     #[test]

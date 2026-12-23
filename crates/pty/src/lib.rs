@@ -124,6 +124,44 @@ pub fn foreground(_: &dyn MasterPty) -> Option<u32> {
     None
 }
 
+/// The name of the program that has the terminal, which the system cuts off after 15 or 16 bytes.
+/// `None` where that is unknown, as when the first program of a pipeline has already ended.
+pub fn foreground_name(master: &dyn MasterPty) -> Option<String> {
+    process_name(foreground(master)?)
+}
+
+#[cfg(target_os = "macos")]
+fn process_name(pid: u32) -> Option<String> {
+    let pid = pid.try_into().ok()?;
+    let size = size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+    // Unlike `proc_name`, this also works for programs of other users, such as sudo.
+    // SAFETY: the buffer is as large as the size says.
+    let read = unsafe {
+        let buffer = info.as_mut_ptr().cast();
+        libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, buffer, size)
+    };
+    if read != size {
+        return None;
+    }
+    // SAFETY: the call filled all of it, and any bytes are valid in its integers.
+    let info = unsafe { info.assume_init() };
+    let name = info.pbsi_comm.iter().map(|byte| *byte as u8);
+    let name: Vec<u8> = name.take_while(|byte| *byte != 0).collect();
+    Some(String::from_utf8_lossy(&name).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end_matches('\n').into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_name(_: u32) -> Option<String> {
+    None
+}
+
 fn pty_size(size: GridSize) -> PtySize {
     PtySize {
         rows: size.rows,

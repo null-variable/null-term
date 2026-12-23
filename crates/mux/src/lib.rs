@@ -404,6 +404,7 @@ impl Mux {
                         .map(|pane| PaneInfo {
                             id: pane.id,
                             title: pane.title.lock().unwrap().clone(),
+                            process: pane.process.lock().unwrap().clone(),
                             size: pane.term.lock().size(),
                         })
                         .collect(),
@@ -590,6 +591,20 @@ impl Mux {
 
     fn broadcast(&self, event: Event) {
         self.state.lock().unwrap().broadcast(event);
+    }
+
+    /// Publishes which program has a pane's terminal, if that is another one than before.
+    fn check_process(&self, pane: &Pane) {
+        let Some(name) = pane.foreground_name() else {
+            return;
+        };
+        let old = std::mem::replace(&mut *pane.process.lock().unwrap(), name.clone());
+        if old != name {
+            self.broadcast(Event::ProcessChanged {
+                pane: pane.id,
+                name,
+            });
+        }
     }
 
     /// Publishes what a pane's terminal did after parsing output.

@@ -5,7 +5,7 @@ use crate::{
     palette::{Palette, PaletteEvent},
     settings::{self, Settings},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
-    windows::Titles,
+    windows::{Program, Programs},
 };
 use config::Appearance;
 use futures::channel::oneshot;
@@ -96,7 +96,7 @@ struct OpenPalette {
 
 struct PaneView {
     view: Entity<TerminalView>,
-    title: String,
+    program: Program,
     /// Asked for attention in a hidden tab, which shows a mark until it is opened.
     attention: bool,
     _focus: Subscription,
@@ -107,7 +107,7 @@ impl Workspace {
         client: Arc<Client>,
         id: WindowId,
         tabs: Vec<Tab>,
-        titles: &Titles,
+        programs: &Programs,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -130,7 +130,7 @@ impl Workspace {
             palette: None,
             backdrop: WindowBackgroundAppearance::Opaque,
         };
-        this.set_tabs(tabs, titles, window, cx);
+        this.set_tabs(tabs, programs, window, cx);
         this
     }
 
@@ -154,9 +154,15 @@ impl Workspace {
             }
             Some(Event::TitleChanged { pane, title }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
-                    pane.title = title.clone();
+                    pane.program.title = title.clone();
                     self.show_title(window);
                     cx.notify();
+                }
+            }
+            Some(Event::ProcessChanged { pane, name }) => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.program.name = name.clone();
+                    self.apply_looks(cx);
                 }
             }
             Some(Event::Bell { pane }) => {
@@ -183,7 +189,7 @@ impl Workspace {
         if let Some(event) = event
             && let Some(pane) = event.pane().and_then(|pane| self.panes.get(&pane))
         {
-            let title = Some(pane.title.as_str()).filter(|title| !title.is_empty());
+            let title = Some(pane.program.title.as_str()).filter(|title| !title.is_empty());
             notifications::show(event, title.unwrap_or(DEFAULT_TITLE), cx);
         }
     }
@@ -207,11 +213,11 @@ impl Workspace {
         found
     }
 
-    /// Takes over this window's tabs. `titles` names the panes that are new to it.
+    /// Takes over this window's tabs. `programs` tells about the panes that are new to it.
     pub fn set_tabs(
         &mut self,
         tabs: Vec<Tab>,
-        titles: &Titles,
+        programs: &Programs,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -219,8 +225,8 @@ impl Workspace {
         self.panes.retain(|pane, _| open.contains(pane));
         for pane in open {
             if !self.panes.contains_key(&pane) {
-                let title = titles.get(&pane).cloned().unwrap_or_default();
-                self.add_view(pane, title, window, cx);
+                let program = programs.get(&pane).cloned().unwrap_or_default();
+                self.add_view(pane, program, window, cx);
             }
         }
         self.tabs.update(tabs);
@@ -235,7 +241,7 @@ impl Workspace {
     fn add_view(
         &mut self,
         pane: PaneId,
-        title: String,
+        program: Program,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -250,7 +256,7 @@ impl Workspace {
         });
         let view = PaneView {
             view,
-            title,
+            program,
             attention: false,
             _focus: focus,
         };
@@ -262,7 +268,7 @@ impl Workspace {
         for tab in self.tabs.list() {
             for id in tab.layout.panes() {
                 if let Some(pane) = self.panes.get(&id) {
-                    let look = settings::look(id == tab.focused, cx);
+                    let look = settings::look(id == tab.focused, &pane.program.name, cx);
                     pane.view.update(cx, |view, cx| view.set_look(look, cx));
                 }
             }
@@ -300,7 +306,7 @@ impl Workspace {
     fn title(&self, tab: &OpenTab) -> &str {
         self.panes
             .get(&tab.focused)
-            .map(|pane| pane.title.as_str())
+            .map(|pane| pane.program.title.as_str())
             .filter(|title| !title.is_empty())
             .unwrap_or(DEFAULT_TITLE)
     }
@@ -860,7 +866,7 @@ mod tests {
             })
             .unwrap();
         let start = Instant::now();
-        while workspace.update(cx, |this, _| this.panes[&pane].title != "moved") {
+        while workspace.update(cx, |this, _| this.panes[&pane].program.title != "moved") {
             assert!(start.elapsed() < PATIENCE, "the title did not arrive");
             cx.run_until_parked();
             thread::sleep(Duration::from_millis(10));
@@ -873,7 +879,9 @@ mod tests {
             .unwrap();
         assert_eq!(wait_for_windows(cx, 1), [second]);
         wait_for(&other, &mut in_second, &[1, 1, 1], (1, 0));
-        other.update(cx, |this, _| assert_eq!(this.panes[&pane].title, "moved"));
+        other.update(cx, |this, _| {
+            assert_eq!(this.panes[&pane].program.title, "moved")
+        });
 
         // The close button ends the window's programs, which the mux then reports.
         assert!(!in_second.simulate_close());
@@ -904,11 +912,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn rules_follow_the_focused_pane(cx: &mut TestAppContext) {
+    fn rules_follow_the_focused_pane_and_its_program(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("nt-rules-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let rule = "[[appearance.rules]]\nwhen.focused = false\nprofile.font.size = 20\n";
-        std::fs::write(dir.join("config.toml"), rule).unwrap();
+        let rules = r#"
+            [[appearance.rules]]
+            when.focused = false
+            profile.font.size = 20
+            [[appearance.rules]]
+            when.process = "cat"
+            profile.font.size = 30
+        "#;
+        std::fs::write(dir.join("config.toml"), rules).unwrap();
         let (client, mux) = start("rules", cx);
         cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
         let window = wait_for_windows(cx, 1)[0];
@@ -929,6 +944,19 @@ mod tests {
         cx.simulate_keystrokes(key("cmd-alt-left", "ctrl-alt-left"));
         wait_for(&workspace, cx, &[2], (0, 0));
         assert_eq!(sizes(cx), [13., 20.]);
+
+        // Windows does not tell which program has the terminal.
+        if cfg!(unix) {
+            let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+            let data = b"cat\r".to_vec();
+            client.call(Request::Input { pane, data }).unwrap();
+            let start = Instant::now();
+            while sizes(cx) != [30., 20.] {
+                assert!(start.elapsed() < PATIENCE, "the rule for cat did not apply");
+                cx.run_until_parked();
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

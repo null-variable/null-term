@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 19;
-pub const MIN_PROTOCOL: u16 = 19;
+pub const PROTOCOL: u16 = 20;
+pub const MIN_PROTOCOL: u16 = 20;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -172,6 +172,11 @@ pub enum Event {
         pane: PaneId,
         title: String,
     },
+    /// Another program has the terminal now.
+    ProcessChanged {
+        pane: PaneId,
+        name: String,
+    },
     Bell {
         pane: PaneId,
     },
@@ -209,6 +214,7 @@ impl Event {
         match self {
             Self::PaneDirty { .. } => EventKind::PaneDirty,
             Self::TitleChanged { .. } => EventKind::TitleChanged,
+            Self::ProcessChanged { .. } => EventKind::ProcessChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
@@ -223,6 +229,7 @@ impl Event {
         match self {
             Self::PaneDirty { pane }
             | Self::TitleChanged { pane, .. }
+            | Self::ProcessChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
@@ -238,6 +245,7 @@ impl Event {
 pub enum EventKind {
     PaneDirty,
     TitleChanged,
+    ProcessChanged,
     Bell,
     ClipboardStore,
     Notify,
@@ -247,9 +255,10 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::PaneDirty,
         Self::TitleChanged,
+        Self::ProcessChanged,
         Self::Bell,
         Self::ClipboardStore,
         Self::Notify,
@@ -319,6 +328,8 @@ pub enum ClientRole {
 pub struct PaneInfo {
     pub id: PaneId,
     pub title: String,
+    /// The program that has the terminal. Empty until known, and always on Windows.
+    pub process: String,
     pub size: GridSize,
 }
 

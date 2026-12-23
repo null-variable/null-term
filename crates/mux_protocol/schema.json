@@ -1,5 +1,5 @@
 {
-  "protocol": 19,
+  "protocol": 20,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -652,6 +652,7 @@
         "enum": [
           "PaneDirty",
           "TitleChanged",
+          "ProcessChanged",
           "Bell",
           "ClipboardStore",
           "Notify",
@@ -1126,6 +1127,10 @@
           "title": {
             "type": "string"
           },
+          "process": {
+            "description": "The program that has the terminal. Empty until known, and always on Windows.",
+            "type": "string"
+          },
           "size": {
             "$ref": "#/$defs/GridSize"
           }
@@ -1133,6 +1138,7 @@
         "required": [
           "id",
           "title",
+          "process",
           "size"
         ]
       },
@@ -1703,6 +1709,33 @@
             },
             "required": [
               "TitleChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Another program has the terminal now.",
+            "type": "object",
+            "properties": {
+              "ProcessChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "name"
+                ]
+              }
+            },
+            "required": [
+              "ProcessChanged"
             ],
             "additionalProperties": false
           },

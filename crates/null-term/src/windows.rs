@@ -11,12 +11,19 @@ use mux_protocol::{Event, PaneId, PaneInfo, Tab, WindowId};
 use std::{collections::HashMap, sync::Arc};
 
 pub type Events = UnboundedReceiver<Option<Event>>;
-pub type Titles = HashMap<PaneId, String>;
+pub type Programs = HashMap<PaneId, Program>;
+
+/// What is known about the program in a pane.
+#[derive(Clone, Default)]
+pub struct Program {
+    pub title: String,
+    pub name: String,
+}
 
 struct Windows {
     client: Arc<Client>,
     open: Vec<(WindowId, WindowHandle<Workspace>)>,
-    titles: Titles,
+    programs: Programs,
 }
 
 /// `events` yields what [`Client::connect`] reported, ending with `None`.
@@ -29,9 +36,12 @@ pub fn open(
     let mut windows = Windows {
         client,
         open: Vec::new(),
-        titles: panes
+        programs: panes
             .into_iter()
-            .map(|pane| (pane.id, pane.title))
+            .map(|pane| {
+                let (title, name) = (pane.title, pane.process);
+                (pane.id, Program { title, name })
+            })
             .collect(),
     };
     cx.spawn(async move |cx| {
@@ -79,8 +89,14 @@ impl Windows {
             self.arrange(tabs, cx).await;
             return;
         }
-        if let Some(Event::TitleChanged { pane, title }) = &event {
-            self.titles.insert(*pane, title.clone());
+        match &event {
+            Some(Event::TitleChanged { pane, title }) => {
+                self.programs.entry(*pane).or_default().title = title.clone();
+            }
+            Some(Event::ProcessChanged { pane, name }) => {
+                self.programs.entry(*pane).or_default().name = name.clone();
+            }
+            _ => {}
         }
         for (_, handle) in &self.open {
             // Fails only for a window that has just closed.
@@ -92,7 +108,7 @@ impl Windows {
 
     async fn arrange(&mut self, tabs: Vec<Tab>, cx: &mut AsyncApp) {
         let panes: Vec<_> = tabs.iter().flat_map(|tab| tab.layout.panes()).collect();
-        self.titles.retain(|pane, _| panes.contains(pane));
+        self.programs.retain(|pane, _| panes.contains(pane));
         let mut layout: Vec<(WindowId, Vec<Tab>)> = Vec::new();
         for tab in tabs {
             match layout.iter_mut().find(|(id, _)| *id == tab.window) {
@@ -108,9 +124,9 @@ impl Windows {
         for (id, tabs) in layout {
             let handle = self.open.iter().find(|(open, _)| *open == id);
             if let Some((_, handle)) = handle {
-                let titles = &self.titles;
+                let programs = &self.programs;
                 let _ = handle.update(cx, |workspace, window, cx| {
-                    workspace.set_tabs(tabs, titles, window, cx);
+                    workspace.set_tabs(tabs, programs, window, cx);
                 });
             } else {
                 self.open_window(id, tabs, cx).await;
@@ -138,11 +154,11 @@ impl Windows {
             ..Default::default()
         };
         let client = self.client.clone();
-        let titles = self.titles.clone();
+        let programs = self.programs.clone();
         let opening = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "macos")]
             present_without_waiting(window);
-            cx.new(|cx| Workspace::new(client, id, tabs, &titles, window, cx))
+            cx.new(|cx| Workspace::new(client, id, tabs, &programs, window, cx))
         });
         match opening.await {
             Ok(handle) => self.open.push((id, handle)),

@@ -585,6 +585,41 @@ fn notifications_and_finished_commands_reach_clients() {
     assert_eq!((finished.pane(), exit_code), (Some(pane), Some(3)));
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn the_program_in_front_is_reported() {
+    let (socket, _mux) = start("process", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let mut request = spawn_request(SpawnTarget::NewTab { window: None }, &[]);
+    if let Request::SpawnPane { cmd, env, .. } = &mut request {
+        *cmd = None;
+        *env = vec![("SHELL".into(), "/bin/sh".into())];
+    }
+    let Response::Pane(pane) = client.call(request).unwrap() else {
+        panic!("expected a pane");
+    };
+    let next = || loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if let Event::ProcessChanged { name, .. } = event {
+            return name;
+        }
+    };
+    let input = |data: &str| {
+        let data = data.into();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    let shell = next();
+    input("cat\r");
+    // The shell may start others on its way to the prompt.
+    while next() != "cat" {}
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+        panic!("expected the state");
+    };
+    assert_eq!(panes[0].process, "cat");
+    input("\x04");
+    assert_eq!(next(), shell);
+}
+
 #[test]
 fn panes_move_between_tabs() {
     let (socket, _mux) = start("move", Duration::from_secs(60));
