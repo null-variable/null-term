@@ -92,6 +92,8 @@ pub struct TerminalView {
     layout: Option<(Bounds<Pixels>, Cell)>,
     /// Text an input method is still composing. Never sent to the program.
     preedit: Option<String>,
+    /// Turns the cursor off or on again. Dropping it cancels that.
+    blink: Option<Task<()>>,
     drag: Option<Drag>,
     /// Cell last reported to a program that follows the mouse.
     reported: Option<(u16, u16)>,
@@ -163,6 +165,7 @@ impl TerminalView {
             size: None,
             layout: None,
             preedit: None,
+            blink: None,
             drag: None,
             reported: None,
             fetch: Fetch::Idle,
@@ -199,6 +202,10 @@ impl TerminalView {
             };
             let _ = view.update_in(cx, |view, window, cx| {
                 let changed = !frame.changed.is_empty();
+                if frame.cursor != view.grid.cursor {
+                    // Keeps the cursor visible while typing.
+                    view.show_cursor();
+                }
                 view.grid.apply(frame);
                 if changed {
                     view.refresh_search(cx);
@@ -221,6 +228,29 @@ impl TerminalView {
             });
         })
         .detach();
+    }
+
+    fn show_cursor(&mut self) {
+        self.grid.blinked_off = false;
+        self.blink = None;
+    }
+
+    /// Call on every paint. Each one asks for the next change only, so panes out of sight do not
+    /// keep a timer running.
+    fn blink(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if !focused || self.preedit.is_some() || !self.grid.blinks() {
+            self.show_cursor();
+        } else if self.blink.is_none() {
+            let interval = Duration::from_secs_f32(self.look.cursor.blink_interval / 1000.);
+            self.blink = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(interval).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.grid.blinked_off = !view.grid.blinked_off;
+                    view.blink = None;
+                    cx.notify();
+                });
+            }));
+        }
     }
 
     fn open_search(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
@@ -886,6 +916,7 @@ impl Render for TerminalView {
                     }
                 });
                 painted.update(cx, |view, cx| {
+                    view.blink(focused, cx);
                     let preedit = view.preedit.as_deref();
                     view.grid
                         .paint(bounds.origin, cell, focused, preedit, window, cx);

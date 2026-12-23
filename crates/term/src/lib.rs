@@ -583,7 +583,11 @@ impl Terminal {
     }
 
     fn cursor(&self) -> Option<Cursor> {
-        let shape = match self.term.cursor_style().shape {
+        let style = self.term.cursor_style();
+        // Programs restore the cursor with a sequence that also turns blinking off, so that alone
+        // is no choice.
+        let chosen = style.blinking || style.shape != VtCursorShape::HollowBlock;
+        let shape = match style.shape {
             _ if !self.term.mode().contains(TermMode::SHOW_CURSOR) => CursorShape::Hidden,
             VtCursorShape::Block => CursorShape::Block,
             VtCursorShape::Underline => CursorShape::Underline,
@@ -598,6 +602,7 @@ impl Terminal {
             row: row as u16,
             col: point.column.0 as u16,
             shape,
+            blink: chosen.then_some(style.blinking),
         })
     }
 
@@ -1308,6 +1313,21 @@ mod tests {
         assert_eq!(shape("\x1b[6 q"), CursorShape::Beam);
         assert_eq!(shape("\x1b[?25l"), CursorShape::Hidden);
         assert_eq!(shape("\x1b[?25h\x1b[0 q"), CursorShape::Default);
+    }
+
+    #[test]
+    fn the_cursor_blinks_as_the_user_likes_until_a_program_chooses() {
+        let mut term = terminal(10, 2);
+        let mut blink = |output: &str| {
+            term.advance(output.as_bytes());
+            term.frame(0).cursor.unwrap().blink
+        };
+        assert_eq!(blink("$ "), None);
+        assert_eq!(blink("\x1b[?12h"), Some(true));
+        assert_eq!(blink("\x1b[?12l\x1b[?25h"), None);
+        assert_eq!(blink("\x1b[5 q"), Some(true));
+        assert_eq!(blink("\x1b[6 q"), Some(false));
+        assert_eq!(blink("\x1b[0 q"), None);
     }
 
     #[test]

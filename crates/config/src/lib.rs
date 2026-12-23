@@ -36,6 +36,7 @@ const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
 pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
 const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
+const BLINK_INTERVALS: RangeInclusive<f32> = 100.0..=5000.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
 const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
 const DIVIDERS: RangeInclusive<f32> = 0.0..=20.0;
@@ -107,6 +108,10 @@ pub struct Cursor {
     pub inactive_shape: CursorShape,
     /// Of bars and underlines, in pixels.
     pub thickness: f32,
+    /// Programs can choose this too.
+    pub blink: bool,
+    /// How long the cursor stays on, and then off, in milliseconds.
+    pub blink_interval: f32,
 }
 
 impl Default for Cursor {
@@ -115,6 +120,8 @@ impl Default for Cursor {
             shape: CursorShape::Block,
             inactive_shape: CursorShape::HollowBlock,
             thickness: 2.,
+            blink: false,
+            blink_interval: 500.,
         }
     }
 }
@@ -632,6 +639,11 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     }
     check("minimum contrast", text.minimum_contrast, CONTRASTS)?;
     check("cursor thickness", cursor.thickness, CURSOR_THICKNESSES)?;
+    check(
+        "cursor blink interval",
+        cursor.blink_interval,
+        BLINK_INTERVALS,
+    )?;
     for padding in window.padding {
         check("window padding", padding, PADDINGS)?;
     }
@@ -763,7 +775,7 @@ mod tests {
             [appearance.profiles.default]
             font = { size = 10 }
             [appearance.profiles.big]
-            cursor = { shape = "bar", inactive_shape = "underline", thickness = 3 }
+            cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600 }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
             pane = { inactive_dim = 0.25, divider = 3 }
             tab_bar = { position = "bottom", title = "{process}: {title}" }
@@ -795,6 +807,8 @@ mod tests {
                 shape: CursorShape::Bar,
                 inactive_shape: CursorShape::Underline,
                 thickness: 3.,
+                blink: true,
+                blink_interval: 600.,
             }
         );
         assert_eq!(
@@ -1093,6 +1107,10 @@ mod tests {
             (
                 config("appearance.profiles.default.cursor.thickness = 0"),
                 "cursor thickness must be from 1 to 10",
+            ),
+            (
+                config("appearance.profiles.default.cursor.blink_interval = 0"),
+                "cursor blink interval must be from 100 to 5000",
             ),
             (
                 config("appearance.profiles.default.cursor.shape = \"beam\""),

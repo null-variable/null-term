@@ -59,6 +59,8 @@ impl Cell {
 pub struct Grid {
     pub version: FrameVersion,
     pub cursor: Option<Cursor>,
+    /// The cursor is in the part of its blinking where it does not show.
+    pub blinked_off: bool,
     pub modes: Modes,
     pub scroll: ScrollInfo,
     pub selection: Option<Selection>,
@@ -77,6 +79,7 @@ impl Default for Grid {
         Self {
             version: FrameVersion::default(),
             cursor: None,
+            blinked_off: false,
             modes: Modes::default(),
             scroll: ScrollInfo::default(),
             selection: None,
@@ -262,6 +265,14 @@ impl Grid {
         (at(first), at(last))
     }
 
+    /// Whether the cursor blinks while its pane has the keyboard focus.
+    pub fn blinks(&self) -> bool {
+        self.cursor.is_some_and(|cursor| {
+            cursor.shape != CursorShape::Hidden
+                && cursor.blink.unwrap_or(self.appearance.cursor.blink)
+        })
+    }
+
     /// Call before painting.
     pub fn set_appearance(&mut self, appearance: Arc<Appearance>) {
         if !Arc::ptr_eq(&appearance, &self.appearance) {
@@ -369,6 +380,7 @@ impl Grid {
         let thickness = px(settings.thickness);
         let shape = match cursor.shape {
             CursorShape::Hidden => return,
+            _ if self.blinked_off => return,
             _ if !focused => settings.inactive_shape,
             CursorShape::Default => settings.shape,
             CursorShape::Block => config::CursorShape::Block,
@@ -825,6 +837,29 @@ mod tests {
         assert_eq!(span(2.5, Unit::Word), (2, 3));
         assert_eq!(span(10.5, Unit::Word), (10, 11));
         assert_eq!(span(3., Unit::Line), (0, 12));
+    }
+
+    #[test]
+    fn programs_overrule_the_setting_for_blinking() {
+        let mut grid = Grid::default();
+        assert!(!grid.blinks());
+        let mut blinks = |setting, shape, blink| {
+            let mut appearance = Appearance::clone(&grid.appearance);
+            appearance.cursor.blink = setting;
+            grid.set_appearance(Arc::new(appearance));
+            grid.cursor = Some(Cursor {
+                row: 0,
+                col: 0,
+                shape,
+                blink,
+            });
+            grid.blinks()
+        };
+        assert!(blinks(true, CursorShape::Default, None));
+        assert!(!blinks(false, CursorShape::Default, None));
+        assert!(!blinks(true, CursorShape::Block, Some(false)));
+        assert!(blinks(false, CursorShape::Block, Some(true)));
+        assert!(!blinks(true, CursorShape::Hidden, None));
     }
 
     #[test]

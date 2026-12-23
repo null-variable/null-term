@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 20;
-pub const MIN_PROTOCOL: u16 = 20;
+pub const PROTOCOL: u16 = 21;
+pub const MIN_PROTOCOL: u16 = 21;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -496,6 +496,8 @@ pub struct Cursor {
     pub row: u16,
     pub col: u16,
     pub shape: CursorShape,
+    /// `None` if the program did not choose, so the user's setting applies.
+    pub blink: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

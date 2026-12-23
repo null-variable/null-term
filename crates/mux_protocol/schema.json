@@ -1,5 +1,5 @@
 {
-  "protocol": 20,
+  "protocol": 21,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1435,6 +1435,13 @@
           },
           "shape": {
             "$ref": "#/$defs/CursorShape"
+          },
+          "blink": {
+            "description": "`None` if the program did not choose, so the user's setting applies.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
