@@ -1,3 +1,6 @@
+// Without this, Windows opens a console window next to the app's.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod gui;
 mod keymap;
 mod notifications;
@@ -16,6 +19,13 @@ use std::{io::ErrorKind, path::Path};
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    // The GUI stays out of the console, as closing that would end it.
+    #[cfg(windows)]
+    if !args.is_empty() {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: takes no pointers. Fails when there is no console to print to.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),
         ["mux"] => run_mux(),

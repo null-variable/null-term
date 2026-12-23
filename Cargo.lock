@@ -3648,6 +3648,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "config",
+ "embed-resource",
  "futures",
  "global-hotkey",
  "gpui",
