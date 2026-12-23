@@ -1,5 +1,7 @@
 //! Spawns programs on a pseudo terminal.
 
+#[cfg(unix)]
+pub mod adopt;
 pub mod integration;
 
 use anyhow::{Context, Result};

@@ -10,6 +10,9 @@ anyhow.workspace = true
 mux_protocol.workspace = true
 portable-pty.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 

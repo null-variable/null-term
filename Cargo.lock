@@ -4715,6 +4715,7 @@ dependencies = [
  "libc",
  "mux_protocol",
  "portable-pty",
+ "rustix",
 ]
 
 [[package]]
