@@ -51,3 +51,5 @@ jobs:
           sudo apt-get install -y libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libfontconfig-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - if: runner.os == 'macOS' && github.event_name == 'push'
+        run: packaging/macos/bundle.sh

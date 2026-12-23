@@ -12,6 +12,10 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 
 > Status: early development. No release yet.
 
+## Build
+
+`cargo run --release -p null-term` starts null-term. On macOS, `packaging/macos/bundle.sh` builds `null-term.app` and a `.dmg` in `target/macos`; system notifications work only from the app.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

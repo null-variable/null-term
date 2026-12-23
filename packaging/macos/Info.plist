@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- `bundle.sh` adds the versions. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>null-term</string>
+	<key>CFBundleIconFile</key>
+	<string>null-term</string>
+	<!-- Also APP_ID in crates/null-term/src/notifications.rs. -->
+	<key>CFBundleIdentifier</key>
+	<string>com.null-variable.null-term</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>null-term</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- macOS asks on behalf of null-term when a program in a pane wants one of these. Without a
+	     reason here, it ends the program instead. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in null-term wants to control another app.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A program running in null-term wants to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in null-term wants to use the microphone.</string>
+</dict>
+</plist>
