@@ -190,6 +190,7 @@ impl Workspace {
             Some(Event::CwdChanged { pane, cwd }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.cwd = Some(cwd.clone());
+                    self.apply_looks(cx);
                     self.show_title(window, cx);
                     cx.notify();
                 }
@@ -297,7 +298,8 @@ impl Workspace {
         for tab in self.tabs.list() {
             for id in tab.layout.panes() {
                 if let Some(pane) = self.panes.get(&id) {
-                    let look = settings::look(id == tab.focused, &pane.program.name, cx);
+                    let Program { name, cwd, .. } = &pane.program;
+                    let look = settings::look(id == tab.focused, name, cwd.as_deref(), cx);
                     pane.view.update(cx, |view, cx| view.set_look(look, cx));
                 }
             }

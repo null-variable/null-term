@@ -631,6 +631,8 @@ pub struct Conditions<'a> {
     pub focused: Option<bool>,
     /// The program that has the pane's terminal. Empty if unknown and outside of panes.
     pub process: &'a str,
+    /// The directory the pane is in. `None` if unknown and outside of panes.
+    pub cwd: Option<&'a Path>,
 }
 
 /// The profile and the rules that change it. Everything in here has been checked.
@@ -798,6 +800,46 @@ struct When {
     focused: Option<bool>,
     /// As the system names it, which is cut off after 15 bytes on Linux and 16 on macOS.
     process: Option<String>,
+    /// A full path, or one that starts with `~/`, where `*` stands for any part of a name. Matches
+    /// in that directory and everywhere below it.
+    #[schemars(with = "Option<String>")]
+    workspace: Option<Directories>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+struct Directories(glob::Pattern);
+
+impl TryFrom<String> for Directories {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let full = match text.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+                // The name of the home directory is not a pattern.
+                env::home_dir().and_then(|home| Some(glob::Pattern::escape(home.to_str()?) + rest))
+            }
+            _ => Some(text.clone()),
+        };
+        let full = full
+            .filter(|full| Path::new(full).is_absolute())
+            .ok_or_else(|| format!("\"{text}\" is not a full path"))?;
+        let full = full.trim_end_matches(std::path::is_separator);
+        glob::Pattern::new(full)
+            .map(Self)
+            .map_err(|error| format!("\"{text}\" is not a valid pattern: {error}"))
+    }
+}
+
+impl Directories {
+    fn contain(&self, path: &Path) -> bool {
+        let options = glob::MatchOptions {
+            require_literal_separator: true,
+            ..glob::MatchOptions::new()
+        };
+        path.ancestors()
+            .any(|path| self.0.matches_path_with(path, options))
+    }
 }
 
 impl When {
@@ -806,6 +848,9 @@ impl When {
             .is_none_or(|mode| (mode == Mode::Dark) == conditions.dark)
             && (self.focused.is_none() || self.focused == conditions.focused)
             && (self.process.as_deref()).is_none_or(|name| name == conditions.process)
+            && (self.workspace.as_ref()).is_none_or(|directories| {
+                conditions.cwd.is_some_and(|cwd| directories.contain(cwd))
+            })
     }
 }
 
@@ -1104,6 +1149,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
             dark,
             focused: None,
             process: "",
+            cwd: None,
         }))
     };
     let (dark, light) = (outside(true), outside(false));
@@ -1405,6 +1451,7 @@ mod tests {
                 dark,
                 focused,
                 process,
+                cwd: None,
             })
         };
         let look = |dark, focused| running("sh", dark, focused);
@@ -1429,6 +1476,44 @@ mod tests {
 
         assert_eq!(running("vim", true, Some(true)).font.size, 40.);
         assert_eq!(running("vim", true, Some(false)).font.size, 10.);
+    }
+
+    #[test]
+    fn workspace_rules_match_in_and_below_the_directory() {
+        let text = r#"
+            [[appearance.rules]]
+            when = { workspace = "~/work/null-*" }
+            profile = { font = { size = 30 } }
+        "#;
+        let config = load_files("workspace", &[(FILE, text)]).unwrap();
+        let matches = |cwd: Option<&Path>| {
+            let look = config.looks.appearance(&Conditions {
+                dark: true,
+                focused: Some(true),
+                process: "",
+                cwd,
+            });
+            look.font.size == 30.
+        };
+        let work = env::home_dir().unwrap().join("work");
+        for (cwd, expected) in [
+            (work.join("null-term"), true),
+            (work.join("null-term").join("src"), true),
+            (work.clone(), false),
+            (work.join("other"), false),
+            (work.join("other").join("null-term"), false),
+        ] {
+            assert_eq!(matches(Some(&cwd)), expected, "{}", cwd.display());
+        }
+        assert!(!matches(None));
+
+        for (pattern, problem) in [
+            ("work/*", "is not a full path"),
+            ("~/work/[", "is not a valid pattern"),
+        ] {
+            let error = Directories::try_from(pattern.to_owned()).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
     }
 
     #[test]
@@ -1466,6 +1551,7 @@ mod tests {
                 dark: true,
                 focused,
                 process: "",
+                cwd: None,
             })
         };
         for focused in [None, Some(true)] {
