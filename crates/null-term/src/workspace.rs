@@ -7,7 +7,7 @@ use crate::{
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::{Program, Programs},
 };
-use config::{Appearance, TabBarPosition};
+use config::{Appearance, TabBarPosition, TabWidth};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, FocusHandle,
@@ -515,14 +515,28 @@ impl Workspace {
             let attention = panes
                 .iter()
                 .any(|pane| self.panes.get(pane).is_some_and(|pane| pane.attention));
+            let focused = self.panes.get(&tab.focused);
+            let color = focused.and_then(|pane| pane.view.read(cx).look().tab_bar.color);
+            let line = color.map(|color| {
+                let line = div().absolute().left_0().right_0().h(px(2.)).bg(rgb(color));
+                if at_bottom {
+                    line.bottom_0()
+                } else {
+                    line.top_0()
+                }
+            });
             div()
                 .id(("tab", tab.id))
+                .relative()
                 .flex()
                 .items_center()
                 .gap_2()
                 .h_full()
                 .min_w_0()
-                .max_w(px(220.))
+                .map(|tab| match appearance.tab_bar.width {
+                    TabWidth::Content => tab.max_w(px(220.)),
+                    TabWidth::Full => tab.flex_1(),
+                })
                 .px_3()
                 .border_r_1()
                 .border_color(rgb(colors.border))
@@ -542,7 +556,8 @@ impl Workspace {
                             .bg(rgb(colors.accent)),
                     )
                 })
-                .child(div().truncate().child(self.title(tab, cx)))
+                .children(line)
+                .child(div().flex_auto().truncate().child(self.title(tab, cx)))
                 .child(
                     div()
                         .id(("close-tab", tab.id))
@@ -1387,7 +1402,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nt-tab-bar-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = "appearance.profiles.default.tab_bar = \
-                      { position = \"bottom\", title = \"here: {title}\" }";
+                      { position = \"bottom\", width = \"full\", title = \"here: {title}\" }";
         std::fs::write(dir.join("config.toml"), config).unwrap();
         let (client, mux) = start("tab-bar", cx);
         cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
@@ -1406,6 +1421,11 @@ mod tests {
         wait_for(&workspace, cx, &[1, 1], (1, 0));
         cx.simulate_click(point(px(20.), height - px(16.)), Modifiers::none());
         wait_for(&workspace, cx, &[1, 1], (0, 0));
+        // Two tabs share the bar, so the second one starts in the middle.
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let second = point(width * 0.5 + px(20.), height - px(16.));
+        cx.simulate_click(second, Modifiers::none());
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

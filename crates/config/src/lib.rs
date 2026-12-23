@@ -226,6 +226,11 @@ impl Default for Pane {
 pub struct TabBar {
     /// The same for all panes.
     pub position: TabBarPosition,
+    /// The same for all panes.
+    pub width: TabWidth,
+    /// Marks the tab whose focused pane has this setting.
+    #[serde(deserialize_with = "theme::color")]
+    pub color: Option<u32>,
     /// For tabs and windows, with `{title}` and `{process}` of the focused pane.
     pub title: String,
 }
@@ -234,6 +239,8 @@ impl Default for TabBar {
     fn default() -> Self {
         Self {
             position: TabBarPosition::Top,
+            width: TabWidth::Content,
+            color: None,
             title: "{title}".into(),
         }
     }
@@ -245,6 +252,15 @@ pub enum TabBarPosition {
     Top,
     Bottom,
     Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWidth {
+    /// As wide as the title needs, up to a limit.
+    Content,
+    /// The tabs share the whole bar.
+    Full,
 }
 
 impl TabBar {
@@ -831,7 +847,7 @@ mod tests {
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600 }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
-            tab_bar = { position = "bottom", title = "{process}: {title}" }
+            tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             [appearance.profiles.big.font]
             family = "Mono"
@@ -892,6 +908,8 @@ mod tests {
         assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
         assert_eq!(config.dark.pane.divider, 3.);
         assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);
+        assert_eq!(config.dark.tab_bar.width, TabWidth::Full);
+        assert_eq!(config.dark.tab_bar.color, Some(0x070809));
         // What a program puts in its title is not a template.
         let title = config.dark.tab_bar.title("{process} }{", "vim");
         assert_eq!(title, "vim: {process} }{");
