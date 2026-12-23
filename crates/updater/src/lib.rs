@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use ed25519_dalek::Signature;
 pub use ed25519_dalek::VerifyingKey;
 pub use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -24,7 +24,7 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// What a channel offers, as published in its `manifest-<channel>.json`.
 /// Unknown fields are ignored, so that later releases can add some.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: Version,
     pub release_date: String,
@@ -38,7 +38,7 @@ pub struct Manifest {
     pub min_updatable_from: Version,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Package {
     pub url: String,
     /// In lowercase hex.
@@ -48,13 +48,18 @@ pub struct Package {
 
 /// Reads a public key from its 64 hex digits.
 pub fn parse_key(hex: &str) -> Result<VerifyingKey> {
+    VerifyingKey::from_bytes(&parse_hex(hex)?).context("malformed update key")
+}
+
+/// Reads the bytes of a public or secret key.
+pub fn parse_hex(hex: &str) -> Result<[u8; 32]> {
     let is_hex = hex.len() == 64 && hex.bytes().all(|digit| digit.is_ascii_hexdigit());
     ensure!(is_hex, "the update key must have 64 hex digits");
     let mut bytes = [0; 32];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[index * 2..][..2], 16)?;
     }
-    VerifyingKey::from_bytes(&bytes).context("malformed update key")
+    Ok(bytes)
 }
 
 /// The key of this computer's package in `Manifest::packages`.
