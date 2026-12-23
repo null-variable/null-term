@@ -405,6 +405,7 @@ impl Mux {
                             id: pane.id,
                             title: pane.title.lock().unwrap().clone(),
                             process: pane.process.lock().unwrap().clone(),
+                            cwd: pane.cwd.lock().unwrap().clone(),
                             size: pane.term.lock().size(),
                         })
                         .collect(),
@@ -619,7 +620,12 @@ impl Mux {
                         self.broadcast(Event::TitleChanged { pane: id, title });
                     }
                 }
-                TermEvent::Cwd(dir) => *pane.cwd.lock().unwrap() = Some(dir),
+                TermEvent::Cwd(cwd) => {
+                    let old = pane.cwd.lock().unwrap().replace(cwd.clone());
+                    if old.as_ref() != Some(&cwd) {
+                        self.broadcast(Event::CwdChanged { pane: id, cwd });
+                    }
+                }
                 TermEvent::Bell => self.broadcast(Event::Bell { pane: id }),
                 TermEvent::ClipboardStore(text) => {
                     self.broadcast(Event::ClipboardStore { pane: id, text });

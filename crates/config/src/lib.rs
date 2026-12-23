@@ -247,7 +247,8 @@ pub struct TabBar {
     /// Marks the tab whose focused pane has this setting.
     #[serde(deserialize_with = "theme::color")]
     pub color: Option<u32>,
-    /// For tabs and windows, with `{title}` and `{process}` of the focused pane.
+    /// For tabs and windows, with `{title}`, `{process}` and `{cwd}` of the focused pane.
+    /// `{cwd_short}` is only the name of the directory.
     pub title: String,
 }
 
@@ -280,8 +281,8 @@ pub enum TabWidth {
 }
 
 impl TabBar {
-    pub fn title(&self, title: &str, process: &str) -> String {
-        fill_in(&self.title, title, process).expect("the template was checked")
+    pub fn title(&self, title: &str, process: &str, cwd: Option<&Path>) -> String {
+        fill_in(&self.title, title, process, cwd).expect("the template was checked")
     }
 }
 
@@ -361,20 +362,40 @@ pub struct CommandBlocks {
 }
 
 /// Fails with the first name in braces that stands for nothing. Braces in the values stay.
-fn fill_in(template: &str, title: &str, process: &str) -> Result<String, String> {
+fn fill_in(
+    template: &str,
+    title: &str,
+    process: &str,
+    cwd: Option<&Path>,
+) -> Result<String, String> {
+    let cwd = cwd.map(from_home).unwrap_or_default();
     let (mut filled, mut rest) = (String::new(), template);
     while let Some((before, after)) = rest.split_once('{')
         && let Some((name, after)) = after.split_once('}')
     {
         filled += before;
-        filled += match name {
-            "title" => title,
-            "process" => process,
+        filled += &match name {
+            "title" => title.into(),
+            "process" => process.into(),
+            "cwd" => cwd.to_string_lossy(),
+            // The root has no name.
+            "cwd_short" => cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy(),
             _ => return Err(name.to_owned()),
         };
         rest = after;
     }
     Ok(filled + rest)
+}
+
+/// Shortens the home directory to `~`.
+fn from_home(path: &Path) -> PathBuf {
+    let home = env::home_dir().filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        // Joining nothing would add a slash.
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => Path::new("~").join(rest),
+        None => path.into(),
+    }
 }
 
 /// How the mux runs terminals.
@@ -830,7 +851,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     check("pane divider", pane.divider, DIVIDERS)?;
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
     check("command separator", command_blocks.separator, DIVIDERS)?;
-    fill_in(&tab_bar.title, "", "")
+    fill_in(&tab_bar.title, "", "", None)
         .map(drop)
         .map_err(|name| format!("{FILE}: tab titles have no \"{{{name}}}\""))
 }
@@ -1046,8 +1067,21 @@ mod tests {
         assert_eq!(config.dark.tab_bar.width, TabWidth::Full);
         assert_eq!(config.dark.tab_bar.color, Some(0x070809));
         // What a program puts in its title is not a template.
-        let title = config.dark.tab_bar.title("{process} }{", "vim");
+        let title = config.dark.tab_bar.title("{process} }{", "vim", None);
         assert_eq!(title, "vim: {process} }{");
+        let tab_bar = TabBar {
+            title: "{cwd_short} {cwd}".into(),
+            ..TabBar::default()
+        };
+        let home = env::home_dir().unwrap();
+        let inside = Path::new("~").join("a").join("b");
+        for (cwd, expected) in [
+            (home.join("a").join("b"), format!("b {}", inside.display())),
+            (home, "~ ~".into()),
+            ("/".into(), "/ /".into()),
+        ] {
+            assert_eq!(tab_bar.title("", "", Some(&cwd)), expected);
+        }
         assert_eq!(
             config.dark.text,
             Text {

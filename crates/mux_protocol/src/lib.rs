@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 21;
-pub const MIN_PROTOCOL: u16 = 21;
+pub const PROTOCOL: u16 = 22;
+pub const MIN_PROTOCOL: u16 = 22;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -177,6 +177,11 @@ pub enum Event {
         pane: PaneId,
         name: String,
     },
+    /// The shell is in another directory now.
+    CwdChanged {
+        pane: PaneId,
+        cwd: PathBuf,
+    },
     Bell {
         pane: PaneId,
     },
@@ -215,6 +220,7 @@ impl Event {
             Self::PaneDirty { .. } => EventKind::PaneDirty,
             Self::TitleChanged { .. } => EventKind::TitleChanged,
             Self::ProcessChanged { .. } => EventKind::ProcessChanged,
+            Self::CwdChanged { .. } => EventKind::CwdChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
@@ -230,6 +236,7 @@ impl Event {
             Self::PaneDirty { pane }
             | Self::TitleChanged { pane, .. }
             | Self::ProcessChanged { pane, .. }
+            | Self::CwdChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
@@ -246,6 +253,7 @@ pub enum EventKind {
     PaneDirty,
     TitleChanged,
     ProcessChanged,
+    CwdChanged,
     Bell,
     ClipboardStore,
     Notify,
@@ -255,10 +263,11 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
+        Self::CwdChanged,
         Self::Bell,
         Self::ClipboardStore,
         Self::Notify,
@@ -330,6 +339,8 @@ pub struct PaneInfo {
     pub title: String,
     /// The program that has the terminal. Empty until known, and always on Windows.
     pub process: String,
+    /// As last reported by the shell.
+    pub cwd: Option<PathBuf>,
     pub size: GridSize,
 }
 

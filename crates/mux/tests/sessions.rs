@@ -567,7 +567,7 @@ fn new_shells_start_where_another_one_is() {
 fn notifications_and_finished_commands_reach_clients() {
     let (socket, _mux) = start("notify", Duration::from_secs(60));
     let (client, events) = attach(&socket);
-    let script = r"printf '\033]777;notify;Build;done\007\033]133;C\007\033]133;D;3\007'; exec cat";
+    let script = r"printf '\033]7;file:///a%%20b\007\033]777;notify;Build;done\007\033]133;C\007\033]133;D;3\007'; exec cat";
     let pane = spawn(&client, &["/bin/sh", "-c", script]);
     let next = |kind| loop {
         let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
@@ -575,6 +575,16 @@ fn notifications_and_finished_commands_reach_clients() {
             return event;
         }
     };
+    let cwd = PathBuf::from("/a b");
+    let moved = Event::CwdChanged {
+        pane,
+        cwd: cwd.clone(),
+    };
+    assert_eq!(next(EventKind::CwdChanged), moved);
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+        panic!("expected the state");
+    };
+    assert_eq!(panes[0].cwd, Some(cwd));
     let (title, body) = ("Build".into(), "done".into());
     let notified = Event::Notify { pane, title, body };
     assert_eq!(next(EventKind::Notify), notified);

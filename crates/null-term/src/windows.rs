@@ -8,7 +8,7 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{Event, PaneId, PaneInfo, Tab, WindowId};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub type Events = UnboundedReceiver<Option<Event>>;
 pub type Programs = HashMap<PaneId, Program>;
@@ -18,6 +18,7 @@ pub type Programs = HashMap<PaneId, Program>;
 pub struct Program {
     pub title: String,
     pub name: String,
+    pub cwd: Option<PathBuf>,
 }
 
 struct Windows {
@@ -39,8 +40,8 @@ pub fn open(
         programs: panes
             .into_iter()
             .map(|pane| {
-                let (title, name) = (pane.title, pane.process);
-                (pane.id, Program { title, name })
+                let (title, name, cwd) = (pane.title, pane.process, pane.cwd);
+                (pane.id, Program { title, name, cwd })
             })
             .collect(),
     };
@@ -102,6 +103,9 @@ impl Windows {
             }
             Some(Event::ProcessChanged { pane, name }) => {
                 self.programs.entry(*pane).or_default().name = name.clone();
+            }
+            Some(Event::CwdChanged { pane, cwd }) => {
+                self.programs.entry(*pane).or_default().cwd = Some(cwd.clone());
             }
             _ => {}
         }

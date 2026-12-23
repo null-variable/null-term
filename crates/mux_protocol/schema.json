@@ -1,5 +1,5 @@
 {
-  "protocol": 21,
+  "protocol": 22,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -653,6 +653,7 @@
           "PaneDirty",
           "TitleChanged",
           "ProcessChanged",
+          "CwdChanged",
           "Bell",
           "ClipboardStore",
           "Notify",
@@ -1130,6 +1131,13 @@
           "process": {
             "description": "The program that has the terminal. Empty until known, and always on Windows.",
             "type": "string"
+          },
+          "cwd": {
+            "description": "As last reported by the shell.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "size": {
             "$ref": "#/$defs/GridSize"
@@ -1743,6 +1751,33 @@
             },
             "required": [
               "ProcessChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The shell is in another directory now.",
+            "type": "object",
+            "properties": {
+              "CwdChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "cwd": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "cwd"
+                ]
+              }
+            },
+            "required": [
+              "CwdChanged"
             ],
             "additionalProperties": false
           },

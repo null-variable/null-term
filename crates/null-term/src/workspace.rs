@@ -171,6 +171,13 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            Some(Event::CwdChanged { pane, cwd }) => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.program.cwd = Some(cwd.clone());
+                    self.show_title(window, cx);
+                    cx.notify();
+                }
+            }
             Some(Event::Bell { pane }) => {
                 if self.panes.contains_key(pane) {
                     window.play_system_bell();
@@ -313,8 +320,9 @@ impl Workspace {
         self.panes
             .get(&tab.focused)
             .map(|pane| {
-                let Program { title, name } = &pane.program;
-                pane.view.read(cx).look().tab_bar.title(title, name)
+                let Program { title, name, cwd } = &pane.program;
+                let tab_bar = &pane.view.read(cx).look().tab_bar;
+                tab_bar.title(title, name, cwd.as_deref())
             })
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_TITLE.into())
@@ -1429,7 +1437,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nt-tab-bar-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = "appearance.profiles.default.tab_bar = \
-                      { position = \"bottom\", width = \"full\", title = \"here: {title}\" }";
+                      { position = \"bottom\", width = \"full\", title = \"here: {cwd_short}\" }";
         std::fs::write(dir.join("config.toml"), config).unwrap();
         let (client, mux) = start("tab-bar", cx);
         cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
@@ -1439,6 +1447,15 @@ mod tests {
         wait_for(&workspace, cx, &[1], (0, 0));
         let title = cx.window_title().unwrap();
         assert!(title.starts_with("here: "), "{title}");
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = b"printf '\\033]7;file:///a/moved\\007'; exec cat\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        let start = Instant::now();
+        while cx.window_title().unwrap() != "here: moved" {
+            assert!(start.elapsed() < PATIENCE, "the directory did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
 
         cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
         wait_for(&workspace, cx, &[1, 1], (1, 0));
