@@ -152,7 +152,7 @@ fn places(fit: Fit, area: Bounds<Pixels>, image: &RenderImage) -> Vec<Bounds<Pix
 }
 
 /// Whether the window has drawn a picture that is still in use.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn is_drawn(window: &Window, cx: &mut App) -> bool {
     let used = cx.default_global::<Used>().0.clone();
     used.iter().any(|picture| {
