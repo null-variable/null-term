@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub use theme::Colors;
+pub use theme::{Colors, mix};
 use toml::{Table, Value};
 
 const FILE: &str = "config.toml";
@@ -36,12 +36,14 @@ const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
 const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
+const CONTRASTS: RangeInclusive<f32> = 1.0..=21.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub font: Font,
+    pub text: Text,
     pub cursor: Cursor,
     pub window: Window,
     pub pane: Pane,
@@ -72,6 +74,22 @@ impl Default for Font {
             fallback: Vec::new(),
             ligatures: false,
             features: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Text {
+    /// Between text and the background of its cell, as WCAG counts it from 1 to 21. Colors that are
+    /// too close get lighter or darker. Faint text is still drawn fainter than this.
+    pub minimum_contrast: f32,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            minimum_contrast: 1.,
         }
     }
 }
@@ -258,6 +276,7 @@ impl Looks {
         };
         Appearance {
             font: profile.font,
+            text: profile.text,
             cursor: profile.cursor,
             window: profile.window,
             pane: profile.pane,
@@ -416,6 +435,7 @@ struct Profile {
     /// Instead of the theme for all profiles.
     theme: Option<ThemeChoice>,
     font: Font,
+    text: Text,
     cursor: Cursor,
     window: Window,
     pane: Pane,
@@ -528,6 +548,7 @@ fn looks(table: AppearanceTable, file: &Table, dir: &Path) -> Result<Looks, Stri
 fn check_profile(profile: &Profile) -> Result<(), String> {
     let Profile {
         font,
+        text,
         cursor,
         window,
         pane,
@@ -542,6 +563,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
             ));
         }
     }
+    check("minimum contrast", text.minimum_contrast, CONTRASTS)?;
     check("cursor thickness", cursor.thickness, CURSOR_THICKNESSES)?;
     for padding in window.padding {
         check("window padding", padding, PADDINGS)?;
@@ -673,6 +695,7 @@ mod tests {
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3 }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
             pane = { inactive_dim = 0.25 }
+            text = { minimum_contrast = 4.5 }
             [appearance.profiles.big.font]
             family = "Mono"
             size = 20.5
@@ -711,6 +734,7 @@ mod tests {
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);
+        assert_eq!(config.dark.text.minimum_contrast, 4.5);
     }
 
     #[test]
@@ -982,6 +1006,10 @@ mod tests {
             (
                 config("appearance.profiles.default.window.opacity = 1.5"),
                 "window opacity must be from 0 to 1",
+            ),
+            (
+                config("appearance.profiles.default.text.minimum_contrast = 0"),
+                "minimum contrast must be from 1 to 21",
             ),
             (
                 config("appearance.profiles.default.pane.inactive_dim = -0.1"),

@@ -497,7 +497,13 @@ fn shape_row(
         decorations: Vec::new(),
     };
     for run in &row.runs {
-        let (color, background) = theme::colors(&run.style, &appearance.colors);
+        // Shapes continue the background of a neighbouring cell, so their color has to stay.
+        let contrast = if run.text.chars().all(|c| c == ' ' || is_shape(c)) {
+            1.
+        } else {
+            appearance.text.minimum_contrast
+        };
+        let (color, background) = theme::colors(&run.style, &appearance.colors, contrast);
         if let Some(background) = background {
             match layout.backgrounds.last_mut() {
                 Some((col, cols, last)) if *last == background && *col + *cols == run.col => {
@@ -539,6 +545,7 @@ fn shape_row(
         } else {
             colors.palette[8]
         };
+        let color = theme::readable(color, colors.background, appearance.text.minimum_contrast);
         let (style, color) = (Style::default(), rgb(color).into());
         let text = shape_text(
             text,
@@ -551,6 +558,11 @@ fn shape_row(
         layout.texts.push((col, text));
     }
     layout
+}
+
+/// Lines, blocks, and the separators of Powerline prompts.
+fn is_shape(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}')
 }
 
 /// What to show at the right edge about a command that ended, and its column. `None` if the prompt

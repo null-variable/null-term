@@ -161,7 +161,7 @@ fn colors(chain: &[ThemeFile]) -> Colors {
 }
 
 /// `share` is how much of `b` the result has.
-fn mix(a: u32, b: u32, share: f32) -> u32 {
+pub fn mix(a: u32, b: u32, share: f32) -> u32 {
     let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
     u32::from_be_bytes(std::array::from_fn(|i| {
         (a[i] as f32 + (b[i] as f32 - a[i] as f32) * share).round() as u8
