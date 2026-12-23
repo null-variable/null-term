@@ -24,6 +24,7 @@ futures = "0.3"
 gethostname = "1"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 interprocess = "2.4"
 libc = "0.2"
 memchr = "2"

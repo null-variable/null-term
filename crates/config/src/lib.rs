@@ -44,6 +44,7 @@ const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
 const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
 const DIVIDERS: RangeInclusive<f32> = 0.0..=20.0;
 const ANGLES: RangeInclusive<f32> = 0.0..=360.0;
+const IMAGE_BLURS: RangeInclusive<f32> = 0.0..=100.0;
 const CONTRASTS: RangeInclusive<f32> = 1.0..=21.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
@@ -281,6 +282,43 @@ pub struct Background {
     pub gradient_color: Option<u32>,
     /// Where the gradient leads, in degrees clockwise from the top.
     pub gradient_angle: f32,
+    /// Drawn over the color. A full path, or one that starts with `~/`.
+    #[serde(deserialize_with = "full_path")]
+    pub image: Option<PathBuf>,
+    /// Of the image, from 0 to 1.
+    pub opacity: f32,
+    pub fit: Fit,
+    /// How far the image is blurred, in its own pixels.
+    pub blur: f32,
+}
+
+/// How an image fills a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Covers the pane. What does not fit is cut off.
+    Fill,
+    /// As large as it can be without being cut off.
+    Fit,
+    /// Repeated in its own size.
+    Tile,
+    /// Once in its own size.
+    Center,
+}
+
+fn full_path<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<PathBuf>, D::Error> {
+    let path = PathBuf::from(String::deserialize(from)?);
+    let full = match path.strip_prefix("~") {
+        Ok(rest) => env::home_dir().map(|home| home.join(rest)),
+        Err(_) => Some(path.clone()),
+    };
+    match full.filter(|path| path.is_absolute()) {
+        Some(full) => Ok(Some(full)),
+        None => Err(serde::de::Error::custom(format!(
+            "\"{}\" is not a full path",
+            path.display()
+        ))),
+    }
 }
 
 impl Default for Background {
@@ -288,6 +326,10 @@ impl Default for Background {
         Self {
             gradient_color: None,
             gradient_angle: 180.,
+            image: None,
+            opacity: 1.,
+            fit: Fit::Fill,
+            blur: 0.,
         }
     }
 }
@@ -760,6 +802,12 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     }
     check("window opacity", window.opacity, FRACTIONS)?;
     check("gradient angle", background.gradient_angle, ANGLES)?;
+    check(
+        "opacity of the background image",
+        background.opacity,
+        FRACTIONS,
+    )?;
+    check("blur of the background image", background.blur, IMAGE_BLURS)?;
     check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
     check("pane divider", pane.divider, DIVIDERS)?;
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
@@ -894,7 +942,7 @@ mod tests {
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
-            background = { gradient_color = "#101112", gradient_angle = 45 }
+            background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3 }
             command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f" }
             [appearance.profiles.big.font]
             family = "Mono"
@@ -959,6 +1007,10 @@ mod tests {
             Background {
                 gradient_color: Some(0x101112),
                 gradient_angle: 45.,
+                image: Some(env::home_dir().unwrap().join("p.png")),
+                opacity: 0.5,
+                fit: Fit::Tile,
+                blur: 3.,
             }
         );
         assert_eq!(
@@ -1378,6 +1430,14 @@ mod tests {
             (
                 config("appearance.profiles.default.background.gradient_angle = 361"),
                 "gradient angle must be from 0 to 360",
+            ),
+            (
+                config("appearance.profiles.default.background.image = \"p.png\""),
+                "\"p.png\" is not a full path",
+            ),
+            (
+                config("appearance.profiles.default.background.blur = 101"),
+                "must be from 0 to 100",
             ),
             (config("terminal.scrollback = -1"), "line 1: "),
             (config("terminal.shell = \"zsh\""), "not \"zsh\""),

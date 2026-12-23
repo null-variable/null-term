@@ -1,6 +1,6 @@
 //! Applies the user's settings, again whenever their files change.
 
-use crate::keymap;
+use crate::{keymap, picture};
 use config::{Appearance, Conditions, Config};
 use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{App, Global, SharedString, WindowAppearance};
@@ -77,6 +77,7 @@ fn update(result: Result<Config, String>, cx: &mut App) {
     match result {
         Ok((keys, config)) => {
             (settings.configure)(&config.terminal);
+            let looks_change = settings.config.looks != config.looks;
             settings.config = config;
             settings.problem = None;
             let copies = settings.config.copy_on_ctrl_c;
@@ -84,6 +85,9 @@ fn update(result: Result<Config, String>, cx: &mut App) {
             terminal_view::set_copy_on_ctrl_c(copies, cx);
             terminal_view::set_confirm_paste(confirm, cx);
             keymap::apply(keys, cx);
+            if looks_change {
+                picture::forget(cx);
+            }
         }
         Err(problem) => settings.problem = Some(problem.into()),
     }

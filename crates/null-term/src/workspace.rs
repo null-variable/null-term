@@ -3,6 +3,7 @@
 use crate::{
     notifications,
     palette::{Palette, PaletteEvent},
+    picture,
     settings::{self, Settings},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::{Program, Programs},
@@ -646,7 +647,18 @@ impl Render for Workspace {
         let divider_color = appearance.pane.divider_color.unwrap_or(colors.border);
         let focused = self.focused_pane();
         let is_split = places.len() > 1;
-        let panes = places.into_iter().filter_map(|(id, at, look)| {
+        let mut problems = Vec::new();
+        let mut pictures = Vec::new();
+        for (_, _, look) in &places {
+            pictures.push(picture::behind(look, window, cx).unwrap_or_else(|problem| {
+                if !problems.contains(&problem) {
+                    problems.push(problem);
+                }
+                None
+            }));
+        }
+        let places = places.into_iter().zip(pictures);
+        let panes = places.filter_map(|((id, at, look), picture)| {
             let view = self.panes.get(&id)?.view.clone();
             // Over the pane, so that moving the focus does not resize the terminal.
             let border = (is_split && Some(id) == focused).then(|| {
@@ -667,6 +679,7 @@ impl Render for Workspace {
                 .border_color(rgb(divider_color))
                 .when(at.x > 0., |pane| pane.border_l(px(divider)))
                 .when(at.y > 0., |pane| pane.border_t(px(divider)))
+                .children(picture)
                 // Inside the border, so that the dividers do not fade.
                 .child(
                     div()
@@ -778,7 +791,7 @@ impl Render for Workspace {
             .children(above)
             .child(panes)
             .children(below)
-            .children(notices.into_iter().flatten().map(|notice| {
+            .children(notices.into_iter().flatten().chain(problems).map(|notice| {
                 div()
                     .flex_none()
                     .px(px(14.))
@@ -1440,6 +1453,36 @@ mod tests {
         let second = point(width * 0.5 + px(20.), height - px(16.));
         cx.simulate_click(second, Modifiers::none());
         wait_for(&workspace, cx, &[1, 1], (1, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn pictures_are_drawn_behind_panes(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-behind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("picture.png");
+        image::RgbaImage::new(4, 4).save(&path).unwrap();
+        let config = format!(
+            "appearance.profiles.default.background.image = '{}'",
+            path.display()
+        );
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("behind", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
+        let start = Instant::now();
+        while !cx.update(|window, cx| picture::is_drawn(window, cx)) {
+            assert!(start.elapsed() < PATIENCE, "the picture was not drawn");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

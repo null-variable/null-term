@@ -3582,6 +3582,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "ipc",
  "mux",
  "mux_protocol",

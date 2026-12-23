@@ -2,6 +2,7 @@ mod gui;
 mod keymap;
 mod notifications;
 mod palette;
+mod picture;
 mod settings;
 mod tabs;
 mod windows;

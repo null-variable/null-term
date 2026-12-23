@@ -12,6 +12,7 @@ config.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+image.workspace = true
 ipc.workspace = true
 mux.workspace = true
 mux_protocol.workspace = true
