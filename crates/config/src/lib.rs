@@ -41,6 +41,8 @@ const FONT_OFFSETS: RangeInclusive<f32> = -20.0..=20.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
 const BLINK_INTERVALS: RangeInclusive<f32> = 100.0..=5000.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
+const WINDOW_SIZES: RangeInclusive<f32> = 200.0..=10000.0;
+const WINDOW_POSITIONS: RangeInclusive<f32> = 0.0..=10000.0;
 const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
 const DIVIDERS: RangeInclusive<f32> = 0.0..=20.0;
 const ANGLES: RangeInclusive<f32> = 0.0..=360.0;
@@ -184,6 +186,11 @@ pub struct Window {
     pub opacity: f32,
     /// Whether the system blurs what is behind a translucent window, where it can.
     pub blur: bool,
+    /// Width and height of the first window, in pixels. Later ones open like the active window.
+    pub size: [f32; 2],
+    /// Of the first window, from the left and the top of the main screen. In the middle if there is
+    /// none or it is not on the screen.
+    pub position: Option<[f32; 2]>,
 }
 
 impl Default for Window {
@@ -192,6 +199,8 @@ impl Default for Window {
             padding: [12., 14.],
             opacity: 1.,
             blur: false,
+            size: [960., 640.],
+            position: None,
         }
     }
 }
@@ -800,6 +809,12 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     for padding in window.padding {
         check("window padding", padding, PADDINGS)?;
     }
+    for length in window.size {
+        check("window size", length, WINDOW_SIZES)?;
+    }
+    for offset in window.position.into_iter().flatten() {
+        check("window position", offset, WINDOW_POSITIONS)?;
+    }
     check("window opacity", window.opacity, FRACTIONS)?;
     check("gradient angle", background.gradient_angle, ANGLES)?;
     check(
@@ -938,7 +953,7 @@ mod tests {
             font = { size = 10 }
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600 }
-            window = { padding = [0, 4.5], opacity = 0.9, blur = true }
+            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20] }
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
@@ -995,6 +1010,8 @@ mod tests {
                 padding: [0., 4.5],
                 opacity: 0.9,
                 blur: true,
+                size: [800., 600.],
+                position: Some([10., 20.]),
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);
@@ -1438,6 +1455,14 @@ mod tests {
             (
                 config("appearance.profiles.default.background.blur = 101"),
                 "must be from 0 to 100",
+            ),
+            (
+                config("appearance.profiles.default.window.size = [100, 600]"),
+                "window size must be from 200 to 10000",
+            ),
+            (
+                config("appearance.profiles.default.window.position = [0, -1]"),
+                "window position must be from 0 to 10000",
             ),
             (config("terminal.scrollback = -1"), "line 1: "),
             (config("terminal.shell = \"zsh\""), "not \"zsh\""),

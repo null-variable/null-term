@@ -3,8 +3,8 @@
 use crate::workspace::Workspace;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
-    px, size,
+    App, AppContext, AsyncApp, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use ipc::Client;
 use mux_protocol::{Event, PaneId, PaneInfo, Tab, WindowId};
@@ -141,10 +141,7 @@ impl Windows {
     async fn open_window(&mut self, id: WindowId, tabs: Vec<Tab>, cx: &mut AsyncApp) {
         // GPUI places later windows next to the active one.
         let first = self.open.is_empty();
-        let bounds = first.then(|| {
-            let size = size(px(960.), px(640.));
-            WindowBounds::Windowed(cx.update(|cx| Bounds::centered(None, size, cx)))
-        });
+        let bounds = first.then(|| WindowBounds::Windowed(cx.update(|cx| first_bounds(cx))));
         let options = WindowOptions {
             window_bounds: bounds,
             titlebar: Some(TitlebarOptions {
@@ -164,5 +161,18 @@ impl Windows {
             Ok(handle) => self.open.push((id, handle)),
             Err(error) => eprintln!("could not open a window: {error:#}"),
         }
+    }
+}
+
+fn first_bounds(cx: &App) -> Bounds<Pixels> {
+    let settings = &terminal_view::appearance(cx).window;
+    let [width, height] = settings.size.map(px);
+    let size = size(width, height);
+    let screen = cx.primary_display().map(|screen| screen.bounds().size);
+    match (settings.position.map(|offsets| offsets.map(px)), screen) {
+        (Some([x, y]), Some(screen)) if x < screen.width && y < screen.height => {
+            Bounds::new(point(x, y), size)
+        }
+        _ => Bounds::centered(None, size, cx),
     }
 }

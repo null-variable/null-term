@@ -1460,6 +1460,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_first_window_opens_where_the_settings_say(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config =
+            "appearance.profiles.default.window = { size = [700, 500], position = [30, 40] }";
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("window", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (_, mut cx) = enter(window, cx);
+        let bounds = cx.update(|window, _| window.bounds());
+        assert_eq!(bounds.origin, point(px(30.), px(40.)));
+        assert_eq!(bounds.size, gpui::size(px(700.), px(500.)));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
     fn pictures_are_drawn_behind_panes(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("nt-behind-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
