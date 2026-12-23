@@ -21,6 +21,7 @@ mux_protocol.workspace = true
 notify.workspace = true
 pty.workspace = true
 terminal_view.workspace = true
+updater.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

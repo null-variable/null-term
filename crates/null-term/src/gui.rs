@@ -1,7 +1,7 @@
 use crate::{
     keymap, notifications,
     quick::{self, Order},
-    settings,
+    settings, update,
     windows::{self, Events, State},
     workspace::spawn_shell,
 };
@@ -93,6 +93,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     // Quitting ends the sessions. A crash skips this, and the mux waits for a new GUI.
     let quitting = client.clone();
     cx.on_app_quit(move |cx| {
+        update::install(cx);
         let (done, response) = oneshot::channel();
         if !cx.has_global::<Restarting>() {
             quitting.request(Request::Shutdown, move |_| {
@@ -107,6 +108,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
 
     windows::open(client, state, events, cx);
     quick::init(cx);
+    update::init(cx);
 }
 
 fn configure(terminal: &config::Terminal) -> Request {

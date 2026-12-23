@@ -264,6 +264,12 @@ pub fn quick_terminal(cx: &App) -> config::QuickTerminal {
         .unwrap_or_default()
 }
 
+pub fn updates(cx: &App) -> config::Update {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.config.update.clone())
+        .unwrap_or_default()
+}
+
 /// What is wrong with the settings, until it is fixed.
 pub fn problem(cx: &App) -> Option<SharedString> {
     cx.try_global::<Settings>()?.problem.clone()

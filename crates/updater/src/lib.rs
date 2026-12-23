@@ -4,8 +4,9 @@
 pub mod macos;
 
 use anyhow::{Context, Result, bail, ensure};
-use ed25519_dalek::{Signature, VerifyingKey};
-use semver::Version;
+use ed25519_dalek::Signature;
+pub use ed25519_dalek::VerifyingKey;
+pub use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -43,6 +44,17 @@ pub struct Package {
     /// In lowercase hex.
     pub sha256: String,
     pub size: u64,
+}
+
+/// Reads a public key from its 64 hex digits.
+pub fn parse_key(hex: &str) -> Result<VerifyingKey> {
+    let is_hex = hex.len() == 64 && hex.bytes().all(|digit| digit.is_ascii_hexdigit());
+    ensure!(is_hex, "the update key must have 64 hex digits");
+    let mut bytes = [0; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..][..2], 16)?;
+    }
+    VerifyingKey::from_bytes(&bytes).context("malformed update key")
 }
 
 /// The key of this computer's package in `Manifest::packages`.
@@ -213,6 +225,15 @@ mod tests {
         let other = SigningKey::from_bytes(&[2; 32]).sign(JSON.as_bytes());
         assert!(Manifest::verify(JSON.as_bytes(), &other.to_bytes(), &key).is_err());
         assert!(Manifest::verify(JSON.as_bytes(), &signature[..63], &key).is_err());
+    }
+
+    #[test]
+    fn a_key_is_read_from_hex() {
+        let key = SigningKey::from_bytes(&[1; 32]).verifying_key();
+        let hex: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(parse_key(&hex).unwrap(), key);
+        assert!(parse_key(&hex[1..]).is_err());
+        assert!(parse_key(&"g".repeat(64)).is_err());
     }
 
     #[test]

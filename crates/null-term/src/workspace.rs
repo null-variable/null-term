@@ -7,6 +7,7 @@ use crate::{
     quick::{self, Order},
     settings::{self, Settings},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
+    update::{self, Status, Update},
     windows::{Program, Programs},
 };
 use config::{Appearance, Host, TabBarPosition, TabWidth, Titlebar};
@@ -109,6 +110,10 @@ pub struct Workspace {
     /// Whether a question about closing is open, which takes the keyboard from the window.
     asking: bool,
     palette: Option<OpenPalette>,
+    /// Whether the update's badge shows its details.
+    update_open: bool,
+    /// Makes the badge of an update smaller, after the user put it off.
+    update_later: bool,
     /// What the window was last told to show behind it.
     backdrop: WindowBackgroundAppearance,
 }
@@ -145,6 +150,7 @@ impl Workspace {
             this.show_title(window, cx);
         })
         .detach();
+        cx.observe_global::<Update>(|_, cx| cx.notify()).detach();
         if id == QUICK_WINDOW {
             cx.observe_window_activation(window, |this, window, cx| {
                 let left = !window.is_window_active() && !this.asking;
@@ -169,6 +175,8 @@ impl Workspace {
             disconnected: false,
             asking: false,
             palette: None,
+            update_open: false,
+            update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
         };
         this.set_tabs(tabs, programs, window, cx);
@@ -882,6 +890,105 @@ fn background(look: &Appearance) -> Background {
 
 const PANE_TITLE_HEIGHT: f32 = 22.;
 
+impl Workspace {
+    /// Over the bottom right corner, so that an update does not resize the terminals.
+    fn update_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (label, details, version) = match update::status(cx) {
+            Status::Idle => return None,
+            Status::Ready { version, notes, .. } => {
+                (format!("Update ready · v{version}"), notes, Some(version))
+            }
+            Status::Failed(reason) => ("Update failed".into(), reason, None),
+        };
+        let appearance = terminal_view::appearance(cx);
+        let colors = &appearance.colors;
+        let (accent, foreground) = (rgb(colors.accent), rgb(colors.foreground));
+        let small = self.update_later && version.is_some();
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .cursor_pointer()
+                .hover(move |button| button.text_color(accent))
+                .child(label)
+        };
+        let panel = self.update_open.then(|| {
+            let main = match version.clone() {
+                Some(_) => button("update-restart", "Restart to Update")
+                    .on_click(|_, _, cx| quick::order(Order::Restart, cx)),
+                None => {
+                    button("update-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| {
+                        this.update_open = false;
+                        update::retry(cx);
+                    }))
+                }
+            };
+            let notes = version.clone().map(|version| {
+                button("update-notes", "Release Notes")
+                    .on_click(move |_, _, cx| cx.open_url(&update::release_url(&version)))
+            });
+            let later = button("update-later", "Later").on_click(cx.listener(|this, _, _, cx| {
+                this.update_open = false;
+                this.update_later = true;
+                cx.notify();
+            }));
+            div()
+                .debug_selector(|| "update-panel".into())
+                .w(px(320.))
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .bg(rgb(colors.tab_bar))
+                .border_1()
+                .border_color(rgb(colors.border))
+                .text_color(foreground)
+                .children(version.map(|version| format!("null-term v{version}")))
+                .children(
+                    details
+                        .lines()
+                        .take(5)
+                        .map(|line| div().child(line.to_owned())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(14.))
+                        .child(main)
+                        .children(notes)
+                        .child(later),
+                )
+        });
+        let badge = div()
+            .id("update-badge")
+            .debug_selector(|| "update-badge".into())
+            .cursor_pointer()
+            .px(px(if small { 5. } else { 10. }))
+            .py(px(if small { 1. } else { 4. }))
+            .bg(accent)
+            .text_color(rgb(colors.background))
+            .child(if small { "Update".into() } else { label })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.update_open = !this.update_open;
+                cx.notify();
+            }));
+        Some(
+            div()
+                .absolute()
+                .right(px(8.))
+                .bottom(px(8.))
+                .occlude()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .children(panel)
+                .child(badge),
+        )
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = terminal_view::appearance(cx);
@@ -1112,6 +1219,7 @@ impl Render for Workspace {
                     .text_size(px(12.))
                     .child(notice)
             }))
+            .children(self.update_badge(cx))
             .children(window_border)
             .children(resize_grips(window))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
@@ -1286,6 +1394,63 @@ mod tests {
             next.call(Request::Shutdown).ok();
             thread::sleep(Duration::from_millis(10));
         }
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn an_update_waits_for_the_user(cx: &mut TestAppContext) {
+        let (client, mux) = start("update", cx);
+        let first = wait_for_windows(cx, 1)[0];
+        let (workspace, mut in_first) = enter(first, cx);
+        wait_for(&workspace, &mut in_first, &[1], (0, 0));
+        assert!(in_first.debug_bounds("update-badge").is_none());
+
+        let (retry, mut retries) = futures::channel::mpsc::unbounded();
+        in_first.update(|_, cx| {
+            cx.set_global(Update {
+                status: Status::Failed("no space".into()),
+                retry,
+                app: "/nowhere/null-term.app".into(),
+            });
+        });
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            cx.run_until_parked();
+        };
+        click("update-badge", &mut in_first);
+        click("update-retry", &mut in_first);
+        assert!(retries.try_recv().is_ok());
+        assert!(in_first.debug_bounds("update-badge").is_none());
+
+        in_first.update(|_, cx| {
+            cx.global_mut::<Update>().status = Status::Ready {
+                version: "9.0.0".into(),
+                notes: "Faster.".into(),
+                unpacked: "/nowhere/new.app".into(),
+            };
+        });
+        in_first.run_until_parked();
+        let full = in_first.debug_bounds("update-badge").unwrap();
+        assert!(in_first.debug_bounds("update-panel").is_none());
+        click("update-badge", &mut in_first);
+        assert!(in_first.debug_bounds("update-panel").is_some());
+        click("update-later", &mut in_first);
+        assert!(in_first.debug_bounds("update-panel").is_none());
+        let small = in_first.debug_bounds("update-badge").unwrap();
+        assert!(small.size.width < full.size.width);
+
+        let mut restarted = in_first.expect_restart();
+        click("update-badge", &mut in_first);
+        click("update-restart", &mut in_first);
+        let start = Instant::now();
+        while restarted.try_recv().unwrap().is_none() {
+            assert!(start.elapsed() < PATIENCE, "it did not restart");
+            in_first.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
     }
 

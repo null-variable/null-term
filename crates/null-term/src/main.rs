@@ -9,6 +9,7 @@ mod picture;
 mod quick;
 mod settings;
 mod tabs;
+mod update;
 mod windows;
 mod workspace;
 
