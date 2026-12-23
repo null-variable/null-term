@@ -2,9 +2,9 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    ClientRole, Envelope, Event, EventKind, Frame, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL,
-    PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree,
-    Tab, TextPoint, TextRange, read_message, write_message,
+    ClientRole, Color, Envelope, Event, EventKind, Frame, GridSize, MIN_PROTOCOL, MuxError,
+    PROTOCOL, PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir, SpawnTarget, SplitDir,
+    SplitTree, Tab, TextPoint, TextRange, read_message, write_message,
 };
 use std::{
     io,
@@ -100,6 +100,27 @@ fn wait_for_text(client: &Client, pane: PaneId, wanted: &str) {
             return;
         }
         assert!(start.elapsed() < PATIENCE, "no {wanted:?} in {text:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until PowerShell shows a typed line in its own colors. Before it reads keys, the tty echoes
+/// them without any, and turns Enter into a line break.
+fn wait_for_colored(client: &Client, pane: PaneId, line: &str) {
+    // Blanks at the end of a row are left out.
+    let wanted = line.replace(' ', "");
+    let start = Instant::now();
+    loop {
+        let rows = frame(client, pane).changed;
+        let runs: Vec<_> = rows.iter().flat_map(|(_, row)| &row.runs).collect();
+        let shown = (0..runs.len()).any(|first| {
+            let text: String = runs[first..].iter().map(|run| run.text.as_str()).collect();
+            runs[first].style.fg != Color::Foreground && text.replace(' ', "") == wanted
+        });
+        if shown {
+            return;
+        }
+        assert!(start.elapsed() < PATIENCE, "no {line:?} in {runs:?}");
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -412,7 +433,8 @@ fn new_shells_start_where_another_one_is() {
     let dir = home.join("a %41 한글");
     std::fs::create_dir_all(&dir).unwrap();
     // The user's own startup files still run, and see nothing of ours.
-    let startup = "echo star''ted ${ZDOTDIR-unset}\n";
+    // A long host name in the prompt would push the output off the screen.
+    let startup = "PS1='$ '\necho star''ted ${ZDOTDIR-unset}\n";
     for file in [".zshrc", ".bash_profile"] {
         std::fs::write(home.join(file), startup).unwrap();
     }
@@ -471,13 +493,22 @@ fn new_shells_start_where_another_one_is() {
             let first = open(shell, None);
             match name {
                 "zsh" | "bash" => wait_for_text(&client, first, "started unset"),
-                // Takes an Enter typed before its prompt as a line break.
                 "pwsh" => wait_for_text(&client, first, "PS "),
                 _ => {}
             }
-            enter(first, &format!("cd '{}'", dir.display()));
+            let run = |line: &str| {
+                if name == "pwsh" {
+                    let data = line.into();
+                    client.call(Request::Input { pane: first, data }).unwrap();
+                    wait_for_colored(&client, first, line);
+                    enter(first, "");
+                } else {
+                    enter(first, line);
+                }
+            };
+            run(&format!("cd '{}'", dir.display()));
             // Runs after the prompt that reports the directory.
-            enter(first, "echo mo''ved");
+            run("echo mo''ved");
             wait_for_text(&client, first, "moved");
             let second = open("/bin/sh", Some(first));
             enter(second, "echo \"<${PWD##*/}>\"");
@@ -487,7 +518,7 @@ fn new_shells_start_where_another_one_is() {
 
             // Apple's bash is too old to tell when a command starts.
             if integrated && !(name == "bash" && cfg!(target_os = "macos")) {
-                enter(first, "sh -c 'exit 3'");
+                run("sh -c 'exit 3'");
                 let start = Instant::now();
                 loop {
                     let rows = frame(&client, first).changed;
@@ -502,7 +533,7 @@ fn new_shells_start_where_another_one_is() {
                     thread::sleep(Duration::from_millis(10));
                 }
 
-                enter(first, "seq 1 20");
+                run("seq 1 20");
                 wait_for_text(&client, first, "181920");
                 let to = ScrollTo::Prompt(SearchDir::Backward);
                 client.call(Request::Scroll { pane: first, to }).unwrap();
@@ -514,7 +545,7 @@ fn new_shells_start_where_another_one_is() {
                 let to = ScrollTo::Bottom;
                 client.call(Request::Scroll { pane: first, to }).unwrap();
                 let command = "echo 'a;b %41 한글'";
-                enter(first, command);
+                run(command);
                 let start = Instant::now();
                 loop {
                     let last = client.call(Request::GetCommand { pane: first }).unwrap();
