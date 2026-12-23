@@ -29,7 +29,7 @@ pub fn replace(current: &Path, new: &Path, old: &Path) -> Result<()> {
 }
 
 /// Runs `fill` with an empty `dir`, which is gone again if that fails.
-pub(crate) fn fill_dir(dir: &Path, fill: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn fill_dir<T>(dir: &Path, fill: impl FnOnce() -> Result<T>) -> Result<T> {
     // What an interrupted run left may be incomplete.
     remove(dir)?;
     fs::create_dir_all(dir).context("could not create a directory for the update")?;
@@ -40,9 +40,9 @@ pub(crate) fn fill_dir(dir: &Path, fill: impl FnOnce() -> Result<()>) -> Result<
     result
 }
 
-/// Fails unless `program` runs here, has `version` and can talk to a mux that speaks
-/// `mux_protocol`.
-pub(crate) fn self_check(program: &Path, version: &Version, mux_protocol: u16) -> Result<()> {
+/// Fails unless `program` runs here and has `version`. Returns whether it can talk to a mux that
+/// speaks `mux_protocol`.
+pub(crate) fn self_check(program: &Path, version: &Version, mux_protocol: u16) -> Result<bool> {
     let mut child = Command::new(program)
         .arg("--self-check")
         .stdin(Stdio::null())
@@ -77,11 +77,7 @@ pub(crate) fn self_check(program: &Path, version: &Version, mux_protocol: u16) -
         found == version.to_string(),
         "the package has version {found} instead of {version}"
     );
-    ensure!(
-        (min..=max).contains(&mux_protocol),
-        "{version} cannot take over the running sessions"
-    );
-    Ok(())
+    Ok((min..=max).contains(&mux_protocol))
 }
 
 fn remove(path: &Path) -> Result<()> {

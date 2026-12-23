@@ -4,6 +4,7 @@ use crate::{
     gui::Restarting,
     notifications,
     quick::{self, Order, Quick},
+    update,
     workspace::{DEFAULT_TITLE, TAB_BAR_HEIGHT, Workspace, spawn_shell},
 };
 use config::Titlebar;
@@ -226,6 +227,11 @@ impl Windows {
     }
 
     async fn restart(&mut self, cx: &mut AsyncApp) {
+        // Without `Restarting`, quitting ends the mux.
+        if cx.update(|cx| update::ends_sessions(cx)) {
+            cx.update(|cx| cx.restart());
+            return;
+        }
         let windows = self
             .open
             .iter()
@@ -242,6 +248,9 @@ impl Windows {
             });
         if let Ok(Err(error)) = response.await {
             eprintln!("the windows will open in other places: {error}");
+        }
+        if !update::hand_off(&self.client, cx).await {
+            return;
         }
         cx.update(|cx| {
             cx.set_global(Restarting);

@@ -896,6 +896,7 @@ impl Workspace {
         let status = update::status(cx);
         let command = matches!(status, Status::Available { .. }).then_some(update::UPGRADE_COMMAND);
         let has_panel = !matches!(status, Status::Updated(_));
+        let ends_sessions = update::ends_sessions(cx);
         let (label, details, version) = match status {
             Status::Idle => return None,
             Status::Available { version, notes } => (
@@ -928,8 +929,15 @@ impl Workspace {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.into()));
                     })
                 }
-                (None, Some(_)) => button("update-restart", "Restart to Update")
-                    .on_click(|_, _, cx| quick::order(Order::Restart, cx)),
+                (None, Some(_)) => {
+                    let label = if ends_sessions {
+                        "End Sessions and Update"
+                    } else {
+                        "Restart to Update"
+                    };
+                    button("update-restart", label)
+                        .on_click(|_, _, cx| quick::order(Order::Restart, cx))
+                }
                 (None, None) => {
                     button("update-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| {
                         this.update_open = false;
@@ -965,6 +973,7 @@ impl Workspace {
                         .map(|line| div().child(line.to_owned())),
                 )
                 .children(command)
+                .children(ends_sessions.then_some("This update ends all running sessions."))
                 .child(
                     div()
                         .flex()
@@ -1463,6 +1472,7 @@ mod tests {
                 version: "9.0.0".into(),
                 notes: "Faster.".into(),
                 unpacked: "/nowhere/new.app".into(),
+                speaks_to_mux: true,
             };
         });
         in_first.run_until_parked();

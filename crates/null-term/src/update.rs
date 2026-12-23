@@ -2,15 +2,19 @@
 //! that quits, so both a restart and the next start bring it up.
 
 use crate::settings;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use config::UpdateChannel;
 use futures::{
     StreamExt,
-    channel::mpsc::{self, UnboundedSender},
+    channel::{
+        mpsc::{self, UnboundedSender},
+        oneshot,
+    },
     future::select,
 };
-use gpui::{App, Global, SharedString};
-use mux_protocol::PROTOCOL;
+use gpui::{App, AsyncApp, Global, SharedString};
+use ipc::Client;
+use mux_protocol::{PROTOCOL, Request};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -52,6 +56,8 @@ pub enum Status {
         notes: SharedString,
         /// Where the new app waits.
         unpacked: PathBuf,
+        /// Otherwise the mux has to be replaced as well.
+        speaks_to_mux: bool,
     },
     /// The user has to run `UPGRADE_COMMAND`.
     Available {
@@ -130,10 +136,11 @@ pub fn init(cx: &mut App) {
             }
             let preparing = async move { prepare(&manifest) };
             let status = match cx.background_executor().spawn(preparing).await {
-                Ok(unpacked) => Status::Ready {
+                Ok((unpacked, speaks_to_mux)) => Status::Ready {
                     version,
                     notes,
                     unpacked,
+                    speaks_to_mux,
                 },
                 Err(error) => {
                     eprintln!("could not update: {error:#}");
@@ -167,16 +174,10 @@ pub fn install(cx: &mut App) -> Option<Vec<String>> {
         return None;
     };
     let app = cx.global::<Update>().app.as_ref()?;
-    let result = versions().and_then(|versions| {
-        let old = app_in(&versions, env!("CARGO_PKG_VERSION"));
-        platform::replace(app, &unpacked, &old)?;
-        // Without it, the new version only does not tell that it is new.
-        let _ = fs::write(versions.join(INSTALLED), version.to_string());
-        Ok(platform::program(&old))
-    });
+    let result = versions().and_then(|versions| put_in(&versions, app, &unpacked, &version));
     match result {
-        Ok(program) => Some(vec![
-            program.to_str()?.into(),
+        Ok(old) => Some(vec![
+            platform::program(&old).to_str()?.into(),
             ROLL_BACK.into(),
             app.to_str()?.into(),
             version.to_string(),
@@ -186,6 +187,85 @@ pub fn install(cx: &mut App) -> Option<Vec<String>> {
             None
         }
     }
+}
+
+/// Puts the new version at `app`, and returns where the old one is now.
+fn put_in(versions: &Path, app: &Path, unpacked: &Path, version: &str) -> Result<PathBuf> {
+    let old = app_in(versions, env!("CARGO_PKG_VERSION"));
+    platform::replace(app, unpacked, &old)?;
+    // Without it, the new version only does not tell that it is new.
+    let _ = fs::write(versions.join(INSTALLED), version);
+    Ok(old)
+}
+
+/// Whether the version that is ready can start only once all sessions have ended. Windows cannot
+/// move them to another mux.
+pub fn ends_sessions(cx: &App) -> bool {
+    let speaks_to_mux = !matches!(
+        status(cx),
+        Status::Ready {
+            speaks_to_mux: false,
+            ..
+        }
+    );
+    cfg!(windows) && !speaks_to_mux
+}
+
+/// Installs the version that is ready and has the mux go on as that, if it cannot talk to the mux
+/// as it is. Returns false if that failed, and then this version stays.
+///
+/// There is no rollback afterwards, as this version cannot talk to the new mux either.
+pub async fn hand_off(client: &Client, cx: &mut AsyncApp) -> bool {
+    let ready = cx.update(|cx| {
+        let Status::Ready {
+            version,
+            unpacked,
+            speaks_to_mux: false,
+            ..
+        } = status(cx)
+        else {
+            return None;
+        };
+        let update = cx.global_mut::<Update>();
+        let app = update.app.clone()?;
+        // Quitting must not install it once more.
+        update.status = Status::Idle;
+        Some((app, unpacked, version))
+    });
+    let Some((app, unpacked, version)) = ready else {
+        return true;
+    };
+    let result = match versions() {
+        Ok(versions) => replace_mux(client, &versions, &app, &unpacked, &version).await,
+        Err(error) => Err(error),
+    };
+    let Err(error) = result else { return true };
+    eprintln!("could not replace the mux: {error:#}");
+    let status = Status::Failed(format!("{error:#}").into());
+    cx.update(|cx| cx.global_mut::<Update>().status = status);
+    false
+}
+
+async fn replace_mux(
+    client: &Client,
+    versions: &Path,
+    app: &Path,
+    unpacked: &Path,
+    version: &str,
+) -> Result<()> {
+    // First, as this version could not reach the new mux if installing failed later.
+    let old = put_in(versions, app, unpacked, version)?;
+    let (reply, response) = oneshot::channel();
+    let program = platform::program(app);
+    client.request(Request::Handoff { program }, move |result| {
+        let _ = reply.send(result);
+    });
+    // On success the connection ends without an answer.
+    if let Ok(Err(error)) = response.await {
+        platform::replace(app, &old, unpacked).context("could not put the old version back")?;
+        bail!("the sessions could not move to the new version: {error}");
+    }
+    Ok(())
 }
 
 /// Runs in the replaced version, after the new one in `app` did not reach the mux.
@@ -244,7 +324,8 @@ fn find(channel: UpdateChannel, key: &VerifyingKey) -> Result<Option<Manifest>> 
     Ok(is_update.then_some(manifest))
 }
 
-fn prepare(manifest: &Manifest) -> Result<PathBuf> {
+/// Returns where the new app is, and whether it can talk to the running mux.
+fn prepare(manifest: &Manifest) -> Result<(PathBuf, bool)> {
     let versions = versions()?;
     fs::create_dir_all(&versions).context("could not create a directory for updates")?;
     let package = manifest
@@ -403,6 +484,35 @@ mod tests {
         // The old version starts again after a rollback.
         fs::write(dir.join(INSTALLED), "9.0.0").unwrap();
         assert!(!is_first_start(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_old_version_stays_if_the_mux_cannot_be_replaced() {
+        let dir = std::env::temp_dir().join(format!("nt-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (versions, app) = (dir.join("versions"), dir.join("null-term.app"));
+        let unpacked = app_in(&versions, "9.0.0");
+        for (app, text) in [(&app, "old"), (&unpacked, "new")] {
+            fs::create_dir_all(app).unwrap();
+            fs::write(app.join("version"), text).unwrap();
+        }
+        let socket = dir.join("mux.sock");
+        let listener = ipc::Listener::bind(&socket).unwrap();
+        let mux = std::thread::spawn({
+            let socket = socket.clone();
+            move || mux::serve(listener, socket, Duration::from_secs(60))
+        });
+        let client = Client::connect(&socket, mux_protocol::ClientRole::Gui, |_| {}).unwrap();
+
+        // The new app has no program that could take over.
+        let replacing = replace_mux(&client, &versions, &app, &unpacked, "9.0.0");
+        assert!(futures::executor::block_on(replacing).is_err());
+        assert_eq!(fs::read_to_string(app.join("version")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(unpacked.join("version")).unwrap(), "new");
+        // Still the same mux on the same connection.
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
