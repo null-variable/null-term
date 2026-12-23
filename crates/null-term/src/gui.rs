@@ -62,10 +62,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     // Asked now, as the path of a program is lost once an update replaces its file. That of an
     // AppImage's program is gone as soon as it quits.
     #[cfg(target_os = "linux")]
-    if let Some(path) = std::env::var_os("APPIMAGE")
-        .map(Into::into)
-        .or_else(|| std::env::current_exe().ok())
-    {
+    if let Some(path) = update::appimage().or_else(|| std::env::current_exe().ok()) {
         cx.set_restart_path(path);
     }
     terminal_view::init(cx);

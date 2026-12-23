@@ -111,7 +111,7 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      # Only macOS installs updates itself so far.
+      # Windows does not install updates itself yet.
       - name: Sign the update manifest
         env:
           NULL_TERM_SIGNING_KEY: ${{ secrets.NULL_TERM_SIGNING_KEY }}
@@ -127,7 +127,8 @@ jobs:
           manifest sign packages/manifest-stable.json "$(date -u +%F)" notes.md \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
             "macos-aarch64=packages/null-term-$version-arm64.dmg" \
-            "macos-x86_64=packages/null-term-$version-x86_64.dmg"
+            "macos-x86_64=packages/null-term-$version-x86_64.dmg" \
+            "linux-x86_64=packages/null-term-$version-x86_64.AppImage"
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}

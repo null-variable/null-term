@@ -172,7 +172,7 @@ pub fn install(cx: &mut App) -> Option<Vec<String>> {
         platform::replace(app, &unpacked, &old)?;
         // Without it, the new version only does not tell that it is new.
         let _ = fs::write(versions.join(INSTALLED), version.to_string());
-        Ok(old.join(platform::PROGRAM))
+        Ok(platform::program(&old))
     });
     match result {
         Ok(program) => Some(vec![
@@ -214,7 +214,7 @@ fn has_failed(versions: &Path, version: &Version) -> bool {
 }
 
 fn app_in(versions: &Path, version: &str) -> PathBuf {
-    versions.join(version).join("null-term.app")
+    versions.join(version).join(platform::APP)
 }
 
 pub fn release_url(version: &str) -> String {
@@ -289,7 +289,10 @@ mod platform {
     use super::*;
     use rustix::fs::{Access, access};
     use std::process::Command;
-    pub use updater::macos::{PROGRAM, replace, unpack};
+    pub use updater::{
+        install::replace,
+        macos::{APP, program, unpack},
+    };
 
     pub fn launch(app: &Path) -> Result<()> {
         let status = Command::new("/usr/bin/open").arg("-n").arg(app).status()?;
@@ -314,7 +317,48 @@ mod platform {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+/// The AppImage this runs from. Its variables alone do not tell, as programs that another AppImage
+/// starts have them too.
+#[cfg(target_os = "linux")]
+pub fn appimage() -> Option<PathBuf> {
+    let dir = fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
+    let is_inside = std::env::current_exe().ok()?.starts_with(dir);
+    is_inside.then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use rustix::fs::{Access, access};
+    use std::process::{Command, Stdio};
+    pub use updater::{
+        install::replace,
+        linux::{APP, program, unpack},
+    };
+
+    pub fn launch(app: &Path) -> Result<()> {
+        Command::new(app)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("could not start {}", app.display()))?;
+        Ok(())
+    }
+
+    /// Only an AppImage updates itself. Package managers do that for the others.
+    pub fn installed() -> Option<PathBuf> {
+        let app = appimage()?;
+        access(app.parent()?, Access::WRITE_OK).ok()?;
+        Some(app)
+    }
+
+    pub fn by_homebrew() -> bool {
+        false
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -373,13 +417,17 @@ mod tests {
     }
 }
 
-/// Updates install themselves only on macOS so far.
-#[cfg(not(target_os = "macos"))]
+/// Updates do not install themselves on Windows yet.
+#[cfg(windows)]
 mod platform {
     use super::*;
     use anyhow::bail;
 
-    pub const PROGRAM: &str = "null-term";
+    pub const APP: &str = "null-term.exe";
+
+    pub fn program(app: &Path) -> PathBuf {
+        app.to_owned()
+    }
 
     pub fn launch(_: &Path) -> Result<()> {
         bail!("updates are not supported here")
