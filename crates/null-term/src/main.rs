@@ -10,7 +10,8 @@ mod windows;
 mod workspace;
 
 use anyhow::{Context, Error, Result, bail};
-use ipc::Listener;
+use ipc::{Client, Listener};
+use mux_protocol::{ClientRole, Request};
 use std::{io::ErrorKind, path::Path};
 
 fn main() -> Result<()> {
@@ -18,6 +19,7 @@ fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),
         ["mux"] => run_mux(),
+        ["quick", "toggle"] => toggle_quick(),
         ["theme", "import", file] => import_theme(Path::new(file)),
         ["theme", "export", name, format] => export_theme(name, format),
         ["config", "schema"] => {
@@ -25,9 +27,17 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: null-term [mux | theme import <file> | theme export <name> <format> | config schema]"
+            "usage: null-term [mux | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
         ),
     }
+}
+
+/// For a key set in the desktop environment, as Wayland gives apps no global ones.
+fn toggle_quick() -> Result<()> {
+    let client = Client::connect(&ipc::socket_path()?, ClientRole::Cli, |_| {})
+        .context("could not reach null-term; is it running?")?;
+    client.call(Request::ToggleQuick)?;
+    Ok(())
 }
 
 fn import_theme(file: &Path) -> Result<()> {

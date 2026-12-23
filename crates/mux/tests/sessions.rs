@@ -713,6 +713,18 @@ fn tabs_belong_to_windows() {
 }
 
 #[test]
+fn toggling_the_quick_terminal_reaches_the_gui() {
+    let (socket, _mux) = start("toggle", Duration::from_secs(60));
+    let (cli, _cli_events) = connect(&socket, ClientRole::Cli);
+    assert!(cli.call(Request::ToggleQuick).is_err());
+
+    let (_gui, events) = attach(&socket);
+    cli.call(Request::ToggleQuick).unwrap();
+    let event = events.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(event, Some(Event::QuickToggled));
+}
+
+#[test]
 fn the_quick_terminal_opens_by_its_id_and_moves_to_a_window() {
     let (socket, _mux) = start("quick", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

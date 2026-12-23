@@ -225,7 +225,7 @@ impl Workspace {
                 }
             }
             // Layouts arrive through `set_tabs`, also after a pane exits.
-            Some(Event::LayoutChanged { .. } | Event::Exited { .. }) => {}
+            Some(Event::LayoutChanged { .. } | Event::Exited { .. } | Event::QuickToggled) => {}
             None => {
                 self.disconnected = true;
                 cx.notify();
@@ -1232,7 +1232,8 @@ mod tests {
             (pane, in_quick)
         };
         let (pane, _) = show(cx);
-        cx.update(|cx| quick::order(Order::Toggle, cx));
+        // As `null-term quick toggle` does.
+        client.call(Request::ToggleQuick).unwrap();
         assert_eq!(wait_for_windows(cx, 1), [first]);
         assert!(cx.update(|cx| quick::has_tabs(cx)));
 

@@ -129,6 +129,10 @@ impl Windows {
             self.arrange(tabs, cx).await;
             return;
         }
+        if event == Some(Event::QuickToggled) {
+            self.handle_order(Order::Toggle, cx).await;
+            return;
+        }
         match &event {
             Some(Event::TitleChanged { pane, title }) => {
                 self.programs.entry(*pane).or_default().title = title.clone();

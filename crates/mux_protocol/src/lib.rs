@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 23;
-pub const MIN_PROTOCOL: u16 = 23;
+pub const PROTOCOL: u16 = 24;
+pub const MIN_PROTOCOL: u16 = 24;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -134,6 +134,8 @@ pub enum Request {
         pane: PaneId,
         at: TextPoint,
     },
+    /// Asks the GUI to show or hide the quick terminal. Fails if none is attached.
+    ToggleQuick,
     /// Asks the mux to close this connection. There is no response.
     Detach,
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
@@ -212,6 +214,8 @@ pub enum Event {
     LayoutChanged {
         tabs: Vec<Tab>,
     },
+    /// A client asked to show or hide the quick terminal.
+    QuickToggled,
 }
 
 impl Event {
@@ -227,6 +231,7 @@ impl Event {
             Self::CommandFinished { .. } => EventKind::CommandFinished,
             Self::Exited { .. } => EventKind::Exited,
             Self::LayoutChanged { .. } => EventKind::LayoutChanged,
+            Self::QuickToggled => EventKind::QuickToggled,
         }
     }
 
@@ -242,7 +247,7 @@ impl Event {
             | Self::Notify { pane, .. }
             | Self::CommandFinished { pane, .. }
             | Self::Exited { pane, .. } => Some(*pane),
-            Self::LayoutChanged { .. } => None,
+            Self::LayoutChanged { .. } | Self::QuickToggled => None,
         }
     }
 }
@@ -260,10 +265,11 @@ pub enum EventKind {
     CommandFinished,
     Exited,
     LayoutChanged,
+    QuickToggled,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -274,10 +280,11 @@ impl EventKind {
         Self::CommandFinished,
         Self::Exited,
         Self::LayoutChanged,
+        Self::QuickToggled,
     ];
 }
 
-/// Layout changes concern every pane and pass any filter.
+/// Events that are not about a single pane pass any filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum PaneFilter {

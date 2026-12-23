@@ -1,5 +1,5 @@
 {
-  "protocol": 23,
+  "protocol": 24,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -600,6 +600,11 @@
             "additionalProperties": false
           },
           {
+            "description": "Asks the GUI to show or hide the quick terminal. Fails if none is attached.",
+            "type": "string",
+            "const": "ToggleQuick"
+          },
+          {
             "description": "Asks the mux to close this connection. There is no response.",
             "type": "string",
             "const": "Detach"
@@ -620,7 +625,7 @@
         ]
       },
       "PaneFilter": {
-        "description": "Layout changes concern every pane and pass any filter.",
+        "description": "Events that are not about a single pane pass any filter.",
         "oneOf": [
           {
             "type": "string",
@@ -659,7 +664,8 @@
           "Notify",
           "CommandFinished",
           "Exited",
-          "LayoutChanged"
+          "LayoutChanged",
+          "QuickToggled"
         ]
       },
       "SpawnTarget": {
@@ -1953,6 +1959,11 @@
               "LayoutChanged"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "A client asked to show or hide the quick terminal.",
+            "type": "string",
+            "const": "QuickToggled"
           }
         ]
       }

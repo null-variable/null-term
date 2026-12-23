@@ -570,6 +570,16 @@ impl Mux {
                 let text = pane.term.lock().search_text();
                 Ok(Response::Matches(text.find(&regex, from, dir)))
             }
+            Request::ToggleQuick => {
+                let mut state = self.state.lock().unwrap();
+                if !state.has_gui() {
+                    return Err(MuxError::Busy {
+                        reason: "no null-term window is attached".into(),
+                    });
+                }
+                state.broadcast(Event::QuickToggled);
+                Ok(Response::Ok)
+            }
             Request::Shutdown => {
                 let mut state = self.state.lock().unwrap();
                 let other_gui = state
