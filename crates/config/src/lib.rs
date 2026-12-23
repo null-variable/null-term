@@ -382,6 +382,10 @@ pub struct Background {
     /// How far the image is blurred, in its own pixels.
     #[schemars(range(min = *IMAGE_BLURS.start(), max = *IMAGE_BLURS.end()))]
     pub blur: f32,
+    /// Of the backgrounds that programs give their text, from 0 to 1. Inverse text keeps a solid
+    /// one, because it has the color of what is behind it.
+    #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
+    pub cell_opacity: f32,
 }
 
 /// How an image fills a pane.
@@ -422,6 +426,7 @@ impl Default for Background {
             opacity: 1.,
             fit: Fit::Fill,
             blur: 0.,
+            cell_opacity: 1.,
         }
     }
 }
@@ -1019,6 +1024,11 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         FRACTIONS,
     )?;
     check("blur of the background image", background.blur, IMAGE_BLURS)?;
+    check(
+        "opacity of cell backgrounds",
+        background.cell_opacity,
+        FRACTIONS,
+    )?;
     check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
     check(
         "saturation of inactive panes",
@@ -1160,7 +1170,7 @@ mod tests {
             pane = { inactive_dim = 0.25, inactive_saturation = 0.5, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
-            background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3 }
+            background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3, cell_opacity = 0.7 }
             command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f" }
             [appearance.profiles.big.font]
             family = "Mono"
@@ -1240,6 +1250,7 @@ mod tests {
                 opacity: 0.5,
                 fit: Fit::Tile,
                 blur: 3.,
+                cell_opacity: 0.7,
             }
         );
         assert_eq!(

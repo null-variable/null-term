@@ -42,7 +42,13 @@ pub fn colors(
     } else {
         color
     };
-    (color, (bg != colors.background).then(|| rgb(bg).into()))
+    let opacity = if style.inverse {
+        1.
+    } else {
+        appearance.background.cell_opacity
+    };
+    let background = (bg != colors.background).then(|| Hsla::from(rgb(bg)).opacity(opacity));
+    (color, background)
 }
 
 /// `text`, moved toward white or black only as far as it takes to reach the contrast. Backgrounds
@@ -131,6 +137,21 @@ mod tests {
         let bg = rgb(dark.colors.background).into();
         assert_eq!(colors(&style, dark, 1.), (bg, Some(fg)));
         assert_eq!(colors(&Style::default(), dark, 1.), (fg, None));
+    }
+
+    #[test]
+    fn only_inverse_text_keeps_a_solid_background() {
+        let mut look = Appearance::clone(&Config::default().dark);
+        look.background.cell_opacity = 0.5;
+        let alpha = |inverse| {
+            let style = Style {
+                bg: Color::Rgb(1, 2, 3),
+                inverse,
+                ..Style::default()
+            };
+            colors(&style, &look, 1.).1.unwrap().a
+        };
+        assert_eq!((alpha(false), alpha(true)), (0.5, 1.));
     }
 
     #[test]
