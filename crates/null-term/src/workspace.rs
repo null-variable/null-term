@@ -636,6 +636,8 @@ fn background(look: &Appearance) -> Background {
     background.opacity(look.window.opacity)
 }
 
+const PANE_TITLE_HEIGHT: f32 = 22.;
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = terminal_view::appearance(cx);
@@ -667,7 +669,27 @@ impl Render for Workspace {
         }
         let places = places.into_iter().zip(pictures);
         let panes = places.filter_map(|((id, at, look), picture)| {
-            let view = self.panes.get(&id)?.view.clone();
+            let PaneView { view, program, .. } = self.panes.get(&id)?;
+            let title = (is_split && !look.pane.title.is_empty()).then(|| {
+                let Program { title, name, cwd } = program;
+                let title = look.pane.title(title, name, cwd.as_deref());
+                let is_blank = title.trim().is_empty();
+                div()
+                    .debug_selector(|| "pane-title".into())
+                    .flex_none()
+                    .h(px(PANE_TITLE_HEIGHT))
+                    .line_height(px(PANE_TITLE_HEIGHT))
+                    .px_2()
+                    .truncate()
+                    .text_size(px(12.))
+                    .bg(rgb(look.colors.tab_bar))
+                    .text_color(rgb(look.colors.foreground))
+                    .child(if is_blank {
+                        DEFAULT_TITLE.into()
+                    } else {
+                        title
+                    })
+            });
             // Over the pane, so that moving the focus does not resize the terminal.
             let border = (is_split && Some(id) == focused).then(|| {
                 let color = look.pane.focused_border_color;
@@ -692,10 +714,13 @@ impl Render for Workspace {
                 .child(
                     div()
                         .size_full()
+                        .flex()
+                        .flex_col()
                         .when(Some(id) != focused, |content| {
                             content.opacity(1. - look.pane.inactive_dim)
                         })
-                        .child(view),
+                        .children(title)
+                        .child(div().flex_1().min_h_0().child(view.clone())),
                 )
                 .children(border);
             Some(pane)
@@ -1470,6 +1495,50 @@ mod tests {
         let second = point(width * 0.5 + px(20.), height - px(16.));
         cx.simulate_click(second, Modifiers::none());
         wait_for(&workspace, cx, &[1, 1], (1, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn panes_of_a_split_have_titles(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-pane-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = "appearance.profiles.default.pane.title = \"{process}\"";
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("pane-title", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        assert!(cx.debug_bounds("pane-title").is_none());
+
+        cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+        wait_for(&workspace, cx, &[2], (0, 1));
+        let title = cx.debug_bounds("pane-title").unwrap();
+        assert_eq!(title.size.height, px(PANE_TITLE_HEIGHT));
+        // The terminals get the rest of the height.
+        let (height, scale) =
+            cx.update(|window, _| (window.viewport_size().height, window.scale_factor()));
+        let room = f32::from(height) - PANE_TITLE_HEIGHT;
+        let start = Instant::now();
+        loop {
+            let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+                panic!("expected the state");
+            };
+            let fits = panes.iter().all(|pane| {
+                let used = f32::from(pane.size.rows) * f32::from(pane.size.cell_px.1) / scale;
+                room - 60. < used && used <= room
+            });
+            if panes.len() == 2 && fits {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "{room} pixels, but {panes:?}");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

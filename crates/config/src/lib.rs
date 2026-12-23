@@ -223,6 +223,8 @@ pub struct Pane {
     /// Instead of the theme's accent color.
     #[serde(deserialize_with = "theme::color")]
     pub focused_border_color: Option<u32>,
+    /// Above each pane of a split, with the same names in braces as tab titles. Empty for none.
+    pub title: String,
 }
 
 impl Default for Pane {
@@ -233,7 +235,14 @@ impl Default for Pane {
             divider_color: None,
             focused_border: 0.,
             focused_border_color: None,
+            title: String::new(),
         }
+    }
+}
+
+impl Pane {
+    pub fn title(&self, title: &str, process: &str, cwd: Option<&Path>) -> String {
+        fill_in(&self.title, title, process, cwd).expect("the template was checked")
     }
 }
 
@@ -851,9 +860,11 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     check("pane divider", pane.divider, DIVIDERS)?;
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
     check("command separator", command_blocks.separator, DIVIDERS)?;
-    fill_in(&tab_bar.title, "", "", None)
-        .map(drop)
-        .map_err(|name| format!("{FILE}: tab titles have no \"{{{name}}}\""))
+    for (place, template) in [("tab", &tab_bar.title), ("pane", &pane.title)] {
+        fill_in(template, "", "", None)
+            .map_err(|name| format!("{FILE}: {place} titles have no \"{{{name}}}\""))?;
+    }
+    Ok(())
 }
 
 fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
@@ -978,7 +989,7 @@ mod tests {
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20] }
-            pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
+            pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3 }
@@ -1043,6 +1054,7 @@ mod tests {
         assert_eq!(config.dark.pane.divider_color, Some(0x010203));
         assert_eq!(config.dark.pane.focused_border, 2.);
         assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
+        assert_eq!(config.dark.pane.title("", "vim", None), "in vim");
         assert_eq!(config.dark.pane.divider, 3.);
         assert_eq!(
             config.dark.background,
@@ -1432,6 +1444,10 @@ mod tests {
             (
                 config("appearance.profiles.default.tab_bar.title = \"{title} {branch}\""),
                 "tab titles have no \"{branch}\"",
+            ),
+            (
+                config("appearance.profiles.default.pane.title = \"{branch}\""),
+                "pane titles have no \"{branch}\"",
             ),
             (
                 config("appearance.profiles.default.pane.inactive_dim = -0.1"),
