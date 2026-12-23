@@ -38,6 +38,7 @@ const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
 const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
+const DIVIDERS: RangeInclusive<f32> = 0.0..=20.0;
 const CONTRASTS: RangeInclusive<f32> = 1.0..=21.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
@@ -49,6 +50,7 @@ pub struct Appearance {
     pub cursor: Cursor,
     pub window: Window,
     pub pane: Pane,
+    pub tab_bar: TabBar,
     pub colors: Colors,
 }
 
@@ -147,11 +149,71 @@ impl Default for Window {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Pane {
     /// How far the panes of a split fade while another one has the focus, from 0 to 1.
     pub inactive_dim: f32,
+    /// How thick the lines between the panes of a split are, in pixels. The same for all panes.
+    pub divider: f32,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            inactive_dim: 0.,
+            divider: 1.,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TabBar {
+    /// The same for all panes.
+    pub position: TabBarPosition,
+    /// For tabs and windows, with `{title}` and `{process}` of the focused pane.
+    pub title: String,
+}
+
+impl Default for TabBar {
+    fn default() -> Self {
+        Self {
+            position: TabBarPosition::Top,
+            title: "{title}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabBarPosition {
+    Top,
+    Bottom,
+    Hidden,
+}
+
+impl TabBar {
+    pub fn title(&self, title: &str, process: &str) -> String {
+        fill_in(&self.title, title, process).expect("the template was checked")
+    }
+}
+
+/// Fails with the first name in braces that stands for nothing. Braces in the values stay.
+fn fill_in(template: &str, title: &str, process: &str) -> Result<String, String> {
+    let (mut filled, mut rest) = (String::new(), template);
+    while let Some((before, after)) = rest.split_once('{')
+        && let Some((name, after)) = after.split_once('}')
+    {
+        filled += before;
+        filled += match name {
+            "title" => title,
+            "process" => process,
+            _ => return Err(name.to_owned()),
+        };
+        rest = after;
+    }
+    Ok(filled + rest)
 }
 
 /// How the mux runs terminals.
@@ -282,6 +344,7 @@ impl Looks {
             cursor: profile.cursor,
             window: profile.window,
             pane: profile.pane,
+            tab_bar: profile.tab_bar,
             colors: self.colors[theme].clone(),
         }
     }
@@ -441,6 +504,7 @@ struct Profile {
     cursor: Cursor,
     window: Window,
     pane: Pane,
+    tab_bar: TabBar,
 }
 
 /// Where the settings are, unless the environment names no home.
@@ -554,6 +618,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         cursor,
         window,
         pane,
+        tab_bar,
         ..
     } = profile;
     check("font size", font.size, FONT_SIZES)?;
@@ -571,7 +636,11 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         check("window padding", padding, PADDINGS)?;
     }
     check("window opacity", window.opacity, FRACTIONS)?;
-    check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)
+    check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
+    check("pane divider", pane.divider, DIVIDERS)?;
+    fill_in(&tab_bar.title, "", "")
+        .map(drop)
+        .map_err(|name| format!("{FILE}: tab titles have no \"{{{name}}}\""))
 }
 
 fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
@@ -696,7 +765,8 @@ mod tests {
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3 }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
-            pane = { inactive_dim = 0.25 }
+            pane = { inactive_dim = 0.25, divider = 3 }
+            tab_bar = { position = "bottom", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5 }
             [appearance.profiles.big.font]
             family = "Mono"
@@ -736,6 +806,11 @@ mod tests {
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);
+        assert_eq!(config.dark.pane.divider, 3.);
+        assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);
+        // What a program puts in its title is not a template.
+        let title = config.dark.tab_bar.title("{process} }{", "vim");
+        assert_eq!(title, "vim: {process} }{");
         assert_eq!(config.dark.text.minimum_contrast, 4.5);
     }
 
@@ -1034,6 +1109,14 @@ mod tests {
             (
                 config("appearance.profiles.default.text.minimum_contrast = 0"),
                 "minimum contrast must be from 1 to 21",
+            ),
+            (
+                config("appearance.profiles.default.pane.divider = 21"),
+                "pane divider must be from 0 to 20",
+            ),
+            (
+                config("appearance.profiles.default.tab_bar.title = \"{title} {branch}\""),
+                "tab titles have no \"{branch}\"",
             ),
             (
                 config("appearance.profiles.default.pane.inactive_dim = -0.1"),

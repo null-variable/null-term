@@ -7,7 +7,7 @@ use crate::{
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::{Program, Programs},
 };
-use config::Appearance;
+use config::{Appearance, TabBarPosition};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, FocusHandle,
@@ -113,8 +113,11 @@ impl Workspace {
     ) -> Self {
         cx.observe_window_appearance(window, |_, _, cx| settings::apply(cx))
             .detach();
-        cx.observe_global::<Settings>(|this, cx| this.apply_looks(cx))
-            .detach();
+        cx.observe_global_in::<Settings>(window, |this, window, cx| {
+            this.apply_looks(cx);
+            this.show_title(window, cx);
+        })
+        .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.should_close(window, cx))
@@ -155,7 +158,7 @@ impl Workspace {
             Some(Event::TitleChanged { pane, title }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.title = title.clone();
-                    self.show_title(window);
+                    self.show_title(window, cx);
                     cx.notify();
                 }
             }
@@ -163,6 +166,8 @@ impl Workspace {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.name = name.clone();
                     self.apply_looks(cx);
+                    self.show_title(window, cx);
+                    cx.notify();
                 }
             }
             Some(Event::Bell { pane }) => {
@@ -251,7 +256,7 @@ impl Workspace {
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, window, cx| {
             this.tabs.focus(pane);
             this.apply_looks(cx);
-            this.show_title(window);
+            this.show_title(window, cx);
             cx.notify();
         });
         let view = PaneView {
@@ -293,22 +298,25 @@ impl Workspace {
                 }
             }
         }
-        self.show_title(window);
+        self.show_title(window, cx);
         cx.notify();
     }
 
-    fn show_title(&self, window: &mut Window) {
+    fn show_title(&self, window: &mut Window, cx: &App) {
         if let Some(tab) = self.tabs.active() {
-            window.set_window_title(self.title(tab));
+            window.set_window_title(&self.title(tab, cx));
         }
     }
 
-    fn title(&self, tab: &OpenTab) -> &str {
+    fn title(&self, tab: &OpenTab, cx: &App) -> String {
         self.panes
             .get(&tab.focused)
-            .map(|pane| pane.program.title.as_str())
-            .filter(|title| !title.is_empty())
-            .unwrap_or(DEFAULT_TITLE)
+            .map(|pane| {
+                let Program { title, name } = &pane.program;
+                pane.view.read(cx).look().tab_bar.title(title, name)
+            })
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_TITLE.into())
     }
 
     fn fetch_frame(&self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -497,7 +505,9 @@ impl Workspace {
     }
 
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = &terminal_view::appearance(cx).colors;
+        let appearance = terminal_view::appearance(cx);
+        let colors = &appearance.colors;
+        let at_bottom = appearance.tab_bar.position == TabBarPosition::Bottom;
         let active = self.tabs.active().map(|tab| tab.id);
         let tabs = self.tabs.list().iter().enumerate().map(|(index, tab)| {
             let is_active = Some(tab.id) == active;
@@ -532,7 +542,7 @@ impl Workspace {
                             .bg(rgb(colors.accent)),
                     )
                 })
-                .child(div().truncate().child(self.title(tab).to_owned()))
+                .child(div().truncate().child(self.title(tab, cx)))
                 .child(
                     div()
                         .id(("close-tab", tab.id))
@@ -550,7 +560,13 @@ impl Workspace {
             .flex_none()
             .h(px(32.))
             .bg(rgb(colors.tab_bar))
-            .border_b_1()
+            .map(|bar| {
+                if at_bottom {
+                    bar.border_t_1()
+                } else {
+                    bar.border_b_1()
+                }
+            })
             .border_color(rgb(colors.border))
             .text_size(px(12.))
             .text_color(rgb(colors.muted))
@@ -597,6 +613,7 @@ impl Render for Workspace {
             window.set_background_appearance(backdrop);
             self.backdrop = backdrop;
         }
+        let divider = appearance.pane.divider;
         let focused = self.focused_pane();
         let panes = places.into_iter().filter_map(|(id, at, look)| {
             let view = self.panes.get(&id)?.view.clone();
@@ -608,8 +625,8 @@ impl Render for Workspace {
                 .h(relative(at.height))
                 .bg(Hsla::from(rgb(look.colors.background)).opacity(look.window.opacity))
                 .border_color(rgb(colors.border))
-                .when(at.x > 0., |pane| pane.border_l_1())
-                .when(at.y > 0., |pane| pane.border_t_1())
+                .when(at.x > 0., |pane| pane.border_l(px(divider)))
+                .when(at.y > 0., |pane| pane.border_t(px(divider)))
                 // Inside the border, so that the dividers do not fade.
                 .child(
                     div()
@@ -621,6 +638,9 @@ impl Render for Workspace {
                 );
             Some(pane)
         });
+        // Around the middle of the line, which is right of or below where the panes meet.
+        let grip_size = DIVIDER_GRIP.max(divider);
+        let grip_start = (divider - grip_size) / 2.;
         let grips = self.tabs.active().into_iter().flat_map(|tab| {
             let id = tab.id;
             let dividers = dividers(&tab.layout).into_iter().enumerate();
@@ -636,15 +656,15 @@ impl Render for Workspace {
                 match divider.dir {
                     SplitDir::Right => grip
                         .left(relative(area.x + area.width * divider.ratio))
-                        .ml(px(-DIVIDER_GRIP / 2.))
-                        .w(px(DIVIDER_GRIP))
+                        .ml(px(grip_start))
+                        .w(px(grip_size))
                         .top(relative(area.y))
                         .h(relative(area.height))
                         .cursor_col_resize(),
                     SplitDir::Down => grip
                         .top(relative(area.y + area.height * divider.ratio))
-                        .mt(px(-DIVIDER_GRIP / 2.))
-                        .h(px(DIVIDER_GRIP))
+                        .mt(px(grip_start))
+                        .h(px(grip_size))
                         .left(relative(area.x))
                         .w(relative(area.width))
                         .cursor_row_resize(),
@@ -664,7 +684,13 @@ impl Render for Workspace {
             settings::problem(cx),
             self.disconnected.then(|| disconnected.into()),
         ];
-        let tab_bar = (self.tabs.list().len() > 1).then(|| self.tab_bar(cx));
+        let position = appearance.tab_bar.position;
+        let shown = self.tabs.list().len() > 1 && position != TabBarPosition::Hidden;
+        let tab_bar = shown.then(|| self.tab_bar(cx));
+        let (above, below) = match position {
+            TabBarPosition::Bottom => (None, tab_bar),
+            _ => (tab_bar, None),
+        };
         div()
             .size_full()
             .flex()
@@ -708,8 +734,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 this.toggle_palette(window, cx);
             }))
-            .children(tab_bar)
+            .children(above)
             .child(panes)
+            .children(below)
             .children(notices.into_iter().flatten().map(|notice| {
                 div()
                     .flex_none()
@@ -1320,6 +1347,36 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn the_tab_bar_goes_where_the_settings_say(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-tab-bar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = "appearance.profiles.default.tab_bar = \
+                      { position = \"bottom\", title = \"here: {title}\" }";
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("tab-bar", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let title = cx.window_title().unwrap();
+        assert!(title.starts_with("here: "), "{title}");
+
+        cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        let height = cx.update(|window, _| window.viewport_size().height);
+        // Where the first tab would be at the top is a pane now.
+        cx.simulate_click(point(px(20.), px(16.)), Modifiers::none());
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        cx.simulate_click(point(px(20.), height - px(16.)), Modifiers::none());
+        wait_for(&workspace, cx, &[1, 1], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]
