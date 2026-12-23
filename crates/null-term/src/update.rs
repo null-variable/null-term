@@ -255,7 +255,33 @@ fn prepare(manifest: &Manifest) -> Result<PathBuf> {
     package.download(&file)?;
     let unpacked = platform::unpack(&file, &versions, &manifest.version, PROTOCOL);
     let _ = fs::remove_file(&file);
-    unpacked
+    let unpacked = unpacked?;
+    if let Err(error) = remove_old(&versions, &manifest.version) {
+        eprintln!("could not remove old versions: {error}");
+    }
+    Ok(unpacked)
+}
+
+/// Keeps `new` and the latest of the others. A mux that still runs from a removed one goes on.
+fn remove_old(versions: &Path, new: &Version) -> std::io::Result<()> {
+    let mut others = Vec::new();
+    for entry in fs::read_dir(versions)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let version = name.to_str().and_then(|name| Version::parse(name).ok());
+        if let Some(version) = version
+            && version != *new
+            && entry.file_type()?.is_dir()
+        {
+            others.push((version, entry.path()));
+        }
+    }
+    others.sort();
+    others.pop();
+    for (_, dir) in others {
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -291,6 +317,25 @@ mod platform {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_new_version_and_the_latest_other_stay() {
+        let dir = std::env::temp_dir().join(format!("null-term-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for version in ["0.2.0", "0.9.0", "0.10.0", "0.3.0", "other"] {
+            fs::create_dir_all(dir.join(version).join("null-term.app")).unwrap();
+        }
+        fs::write(dir.join(FAILED), "0.2.0").unwrap();
+        // Not the latest, as after going back to an old version by hand.
+        remove_old(&dir, &Version::new(0, 3, 0)).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["0.10.0", "0.3.0", FAILED, "other"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_the_first_start_of_the_installed_version_is_news() {
