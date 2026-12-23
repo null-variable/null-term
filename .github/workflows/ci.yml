@@ -68,6 +68,7 @@ jobs:
       - run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
       - run: packaging/linux/package.sh
       - run: sudo apt-get install -y ./target/linux/*.deb
+      - run: APPIMAGE_EXTRACT_AND_RUN=1 ./target/linux/*.AppImage config schema > /dev/null
 
   package-windows:
     if: github.event_name == 'push'

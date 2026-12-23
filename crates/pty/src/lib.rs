@@ -64,6 +64,10 @@ pub fn spawn(
         command.cwd(cwd);
     }
     command.env_remove(SPACE_EFFICIENT_MALLOC);
+    // An AppImage sets these for itself. zsh would pass ARGV0 on as the name of every program.
+    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        command.env_remove(key);
+    }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "null-term");
