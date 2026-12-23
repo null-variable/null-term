@@ -25,6 +25,12 @@ const RELEASES: &str = "https://github.com/null-variable/null-term/releases";
 pub const ROLL_BACK: &str = "--roll-back";
 /// Has the version that was rolled back last, which is not offered again.
 const FAILED: &str = "failed";
+/// Has the version that was installed last, until that has started.
+const INSTALLED: &str = "installed";
+/// How long the first start of a new version tells about it.
+const NEWS_TIME: Duration = Duration::from_secs(5);
+/// Updates an app that Homebrew installed.
+pub const UPGRADE_COMMAND: &str = "brew upgrade --cask null-term";
 /// The key that releases are signed with, in hex. Builds without it do not look for updates.
 const KEY: Option<&str> = option_env!("NULL_TERM_UPDATE_KEY");
 
@@ -32,8 +38,8 @@ pub struct Update {
     pub status: Status,
     /// Checks again at once.
     pub retry: UnboundedSender<()>,
-    /// The installed app, which an update replaces.
-    pub app: PathBuf,
+    /// The installed app, which an update replaces, unless Homebrew has to do that.
+    pub app: Option<PathBuf>,
 }
 
 impl Global for Update {}
@@ -47,6 +53,13 @@ pub enum Status {
         /// Where the new app waits.
         unpacked: PathBuf,
     },
+    /// The user has to run `UPGRADE_COMMAND`.
+    Available {
+        version: SharedString,
+        notes: SharedString,
+    },
+    /// This is the first start of a new version.
+    Updated(SharedString),
     Failed(SharedString),
 }
 
@@ -60,16 +73,27 @@ pub fn init(cx: &mut App) {
             return;
         }
     };
-    let Some(app) = platform::installed() else {
+    let app = platform::installed();
+    let by_homebrew = app.is_none();
+    if by_homebrew && !platform::by_homebrew() {
         return;
-    };
+    }
+    let is_new = versions().is_ok_and(|versions| is_first_start(&versions));
     let (retry, mut retries) = mpsc::unbounded();
     cx.set_global(Update {
-        status: Status::Idle,
+        status: if is_new {
+            Status::Updated(env!("CARGO_PKG_VERSION").into())
+        } else {
+            Status::Idle
+        },
         retry,
         app,
     });
     cx.spawn(async move |cx| {
+        if is_new {
+            cx.background_executor().timer(NEWS_TIME).await;
+            cx.update(|cx| cx.global_mut::<Update>().status = Status::Idle);
+        }
         let mut wait = FIRST_CHECK;
         loop {
             select(cx.background_executor().timer(wait), retries.next()).await;
@@ -89,14 +113,21 @@ pub fn init(cx: &mut App) {
                 }
             };
             let version = SharedString::from(manifest.version.to_string());
-            let is_ready = cx.update(|cx| {
-                let status = &cx.global::<Update>().status;
-                matches!(status, Status::Ready { version: ready, .. } if *ready == version)
+            let is_known = cx.update(|cx| match &cx.global::<Update>().status {
+                Status::Ready { version: known, .. } | Status::Available { version: known, .. } => {
+                    *known == version
+                }
+                _ => false,
             });
-            if is_ready {
+            if is_known {
                 continue;
             }
             let notes = manifest.notes.clone().into();
+            if by_homebrew {
+                let status = Status::Available { version, notes };
+                cx.update(|cx| cx.global_mut::<Update>().status = status);
+                continue;
+            }
             let preparing = async move { prepare(&manifest) };
             let status = match cx.background_executor().spawn(preparing).await {
                 Ok(unpacked) => Status::Ready {
@@ -135,10 +166,12 @@ pub fn install(cx: &mut App) -> Option<Vec<String>> {
     else {
         return None;
     };
-    let app = &cx.global::<Update>().app;
+    let app = cx.global::<Update>().app.as_ref()?;
     let result = versions().and_then(|versions| {
         let old = app_in(&versions, env!("CARGO_PKG_VERSION"));
         platform::replace(app, &unpacked, &old)?;
+        // Without it, the new version only does not tell that it is new.
+        let _ = fs::write(versions.join(INSTALLED), version.to_string());
         Ok(old.join(platform::PROGRAM))
     });
     match result {
@@ -166,6 +199,14 @@ fn put_back(versions: &Path, app: &Path, failed: &str) -> Result<()> {
     fs::write(versions.join(FAILED), failed).context("could not note the failed version")?;
     let old = app_in(versions, env!("CARGO_PKG_VERSION"));
     platform::replace(app, &old, &app_in(versions, failed))
+}
+
+/// Whether an update to this version was just installed. Only the first call tells.
+fn is_first_start(versions: &Path) -> bool {
+    let file = versions.join(INSTALLED);
+    let installed = fs::read_to_string(&file);
+    let _ = fs::remove_file(&file);
+    installed.is_ok_and(|version| version == env!("CARGO_PKG_VERSION"))
 }
 
 fn has_failed(versions: &Path, version: &Version) -> bool {
@@ -236,17 +277,34 @@ mod platform {
         let app = program
             .ancestors()
             .find(|dir| dir.extension().is_some_and(|extension| extension == "app"))?;
-        let by_homebrew = ["/opt/homebrew", "/usr/local"]
-            .iter()
-            .any(|prefix| Path::new(prefix).join("Caskroom/null-term").exists());
         let writable = |path: &Path| access(path, Access::WRITE_OK).is_ok();
-        (!by_homebrew && writable(app) && writable(app.parent()?)).then(|| app.to_owned())
+        (!by_homebrew() && writable(app) && writable(app.parent()?)).then(|| app.to_owned())
+    }
+
+    pub fn by_homebrew() -> bool {
+        ["/opt/homebrew", "/usr/local"]
+            .iter()
+            .any(|prefix| Path::new(prefix).join("Caskroom/null-term").exists())
     }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_start_of_the_installed_version_is_news() {
+        let dir = std::env::temp_dir().join(format!("null-term-news-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!is_first_start(&dir));
+        fs::write(dir.join(INSTALLED), env!("CARGO_PKG_VERSION")).unwrap();
+        assert!(is_first_start(&dir));
+        assert!(!is_first_start(&dir));
+        // The old version starts again after a rollback.
+        fs::write(dir.join(INSTALLED), "9.0.0").unwrap();
+        assert!(!is_first_start(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_failed_version_makes_way_and_is_not_offered_again() {
@@ -284,6 +342,10 @@ mod platform {
 
     pub fn installed() -> Option<PathBuf> {
         None
+    }
+
+    pub fn by_homebrew() -> bool {
+        false
     }
 
     pub fn unpack(_: &Path, _: &Path, _: &Version, _: u16) -> Result<PathBuf> {

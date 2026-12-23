@@ -893,8 +893,17 @@ const PANE_TITLE_HEIGHT: f32 = 22.;
 impl Workspace {
     /// Over the bottom right corner, so that an update does not resize the terminals.
     fn update_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (label, details, version) = match update::status(cx) {
+        let status = update::status(cx);
+        let command = matches!(status, Status::Available { .. }).then_some(update::UPGRADE_COMMAND);
+        let has_panel = !matches!(status, Status::Updated(_));
+        let (label, details, version) = match status {
             Status::Idle => return None,
+            Status::Available { version, notes } => (
+                format!("Update available · v{version}"),
+                notes,
+                Some(version),
+            ),
+            Status::Updated(version) => (format!("Updated to v{version}"), "".into(), None),
             Status::Ready { version, notes, .. } => {
                 (format!("Update ready · v{version}"), notes, Some(version))
             }
@@ -912,11 +921,16 @@ impl Workspace {
                 .hover(move |button| button.text_color(accent))
                 .child(label)
         };
-        let panel = self.update_open.then(|| {
-            let main = match version.clone() {
-                Some(_) => button("update-restart", "Restart to Update")
+        let panel = (self.update_open && has_panel).then(|| {
+            let main = match (command, &version) {
+                (Some(command), _) => {
+                    button("update-copy", "Copy Command").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.into()));
+                    })
+                }
+                (None, Some(_)) => button("update-restart", "Restart to Update")
                     .on_click(|_, _, cx| quick::order(Order::Restart, cx)),
-                None => {
+                (None, None) => {
                     button("update-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| {
                         this.update_open = false;
                         update::retry(cx);
@@ -950,6 +964,7 @@ impl Workspace {
                         .take(5)
                         .map(|line| div().child(line.to_owned())),
                 )
+                .children(command)
                 .child(
                     div()
                         .flex()
@@ -968,8 +983,8 @@ impl Workspace {
             .bg(accent)
             .text_color(rgb(colors.background))
             .child(if small { "Update".into() } else { label })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.update_open = !this.update_open;
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_open = has_panel && !this.update_open;
                 cx.notify();
             }));
         Some(
@@ -1410,7 +1425,7 @@ mod tests {
             cx.set_global(Update {
                 status: Status::Failed("no space".into()),
                 retry,
-                app: "/nowhere/null-term.app".into(),
+                app: Some("/nowhere/null-term.app".into()),
             });
         });
         let click = |name: &'static str, cx: &mut VisualTestContext| {
@@ -1423,6 +1438,25 @@ mod tests {
         click("update-retry", &mut in_first);
         assert!(retries.try_recv().is_ok());
         assert!(in_first.debug_bounds("update-badge").is_none());
+
+        in_first.update(|_, cx| {
+            cx.global_mut::<Update>().status = Status::Updated("9.0.0".into());
+        });
+        click("update-badge", &mut in_first);
+        assert!(in_first.debug_bounds("update-panel").is_none());
+
+        in_first.update(|_, cx| {
+            cx.global_mut::<Update>().status = Status::Available {
+                version: "9.0.0".into(),
+                notes: "Faster.".into(),
+            };
+        });
+        click("update-badge", &mut in_first);
+        assert!(in_first.debug_bounds("update-restart").is_none());
+        click("update-copy", &mut in_first);
+        let copied = in_first.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(update::UPGRADE_COMMAND));
+        click("update-badge", &mut in_first);
 
         in_first.update(|_, cx| {
             cx.global_mut::<Update>().status = Status::Ready {
