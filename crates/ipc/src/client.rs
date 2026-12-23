@@ -53,12 +53,14 @@ fn events_for(tabs: Vec<Tab>, panes: Vec<PaneInfo>) -> Vec<Event> {
     let programs = panes.into_iter().flat_map(|info| {
         let (pane, title, name) = (info.id, info.title, info.process);
         let cwd = info.cwd.map(|cwd| Event::CwdChanged { pane, cwd });
+        let host = info.host.map(|host| Event::HostChanged { pane, host });
         [
             Event::TitleChanged { pane, title },
             Event::ProcessChanged { pane, name },
         ]
         .into_iter()
         .chain(cwd)
+        .chain(host)
     });
     programs
         .chain([Event::LayoutChanged { tabs }])
@@ -216,6 +218,7 @@ mod tests {
                     id,
                     title: title.into(),
                     process: "sh".into(),
+                    host: None,
                     cwd: (id == 2).then(|| "/two".into()),
                     size: GridSize {
                         cols: 80,

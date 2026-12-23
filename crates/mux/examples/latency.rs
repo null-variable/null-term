@@ -118,6 +118,7 @@ fn spawn(client: &Client, script: &str) -> PaneId {
         cmd: Some(shell(script)),
         cwd: None,
         cwd_from: None,
+        host: None,
         env: Vec::new(),
         size: SIZE,
     };

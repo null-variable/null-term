@@ -13,6 +13,7 @@ roxmltree = "0.21.3"
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ssh2-config = "0.10.0"
 toml.workspace = true
 toml_edit.workspace = true
 

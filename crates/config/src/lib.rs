@@ -1,11 +1,13 @@
 //! Reads `config.toml` and the theme files next to it.
 
 mod export;
+mod hosts;
 mod import;
 mod schema;
 mod theme;
 
 pub use export::export_theme;
+pub use hosts::{Host, HostKind, all_hosts};
 pub use import::import_theme;
 pub use schema::schema;
 use schemars::JsonSchema;
@@ -634,6 +636,10 @@ pub struct Conditions<'a> {
     pub process: &'a str,
     /// The directory the pane is in. `None` if unknown and outside of panes.
     pub cwd: Option<&'a Path>,
+    /// The name of the host the pane was opened for.
+    pub host: Option<&'a str>,
+    /// The tags of that host.
+    pub host_tags: &'a [String],
 }
 
 /// The profile and the rules that change it. Everything in here has been checked.
@@ -754,6 +760,8 @@ pub struct Config {
     pub terminal: Terminal,
     pub notifications: Notifications,
     pub quick_terminal: QuickTerminal,
+    /// Without those that only `~/.ssh/config` has. See `all_hosts`.
+    pub hosts: Vec<Host>,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
     pub confirm_paste: ConfirmPaste,
@@ -776,6 +784,7 @@ struct ConfigFile {
     terminal: TerminalTable,
     notifications: Notifications,
     quick_terminal: QuickTerminal,
+    hosts: Vec<Host>,
     keys: KeysTable,
     /// Win over the default ones.
     #[schemars(with = "Vec<KeyBindingTable>")]
@@ -854,6 +863,10 @@ struct When {
     /// in that directory and everywhere below it.
     #[schemars(with = "Option<String>")]
     workspace: Option<Directories>,
+    /// The name of the host that the pane was opened for.
+    host: Option<String>,
+    /// One of the tags of that host.
+    host_tag: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -901,6 +914,8 @@ impl When {
             && (self.workspace.as_ref()).is_none_or(|directories| {
                 conditions.cwd.is_some_and(|cwd| directories.contain(cwd))
             })
+            && (self.host.is_none() || self.host.as_deref() == conditions.host)
+            && (self.host_tag.as_ref()).is_none_or(|tag| conditions.host_tags.contains(tag))
     }
 }
 
@@ -1200,10 +1215,13 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
             focused: None,
             process: "",
             cwd: None,
+            host: None,
+            host_tags: &[],
         }))
     };
     let (dark, light) = (outside(true), outside(false));
     let terminal = terminal(file.terminal)?;
+    hosts::check(&file.hosts)?;
     check(
         "size of the quick terminal",
         file.quick_terminal.size,
@@ -1218,6 +1236,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         terminal,
         notifications: file.notifications,
         quick_terminal: file.quick_terminal,
+        hosts: file.hosts,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
         keybindings,
@@ -1508,6 +1527,8 @@ mod tests {
                 focused,
                 process,
                 cwd: None,
+                host: None,
+                host_tags: &[],
             })
         };
         let look = |dark, focused| running("sh", dark, focused);
@@ -1548,6 +1569,8 @@ mod tests {
                 focused: Some(true),
                 process: "",
                 cwd,
+                host: None,
+                host_tags: &[],
             });
             look.font.size == 30.
         };
@@ -1570,6 +1593,42 @@ mod tests {
             let error = Directories::try_from(pattern.to_owned()).unwrap_err();
             assert!(error.contains(problem), "{error}");
         }
+    }
+
+    #[test]
+    fn host_rules_match_the_name_or_a_tag() {
+        let text = r#"
+            [[hosts]]
+            name = "web"
+            tags = ["prod"]
+            [[appearance.rules]]
+            when = { host_tag = "prod" }
+            profile = { font = { size = 30 } }
+            [[appearance.rules]]
+            when = { host = "db" }
+            profile = { font = { size = 40 } }
+        "#;
+        let config = load_files("host-rules", &[(FILE, text)]).unwrap();
+        let size = |host, host_tags: &[String]| {
+            let conditions = Conditions {
+                dark: true,
+                focused: Some(true),
+                process: "",
+                cwd: None,
+                host,
+                host_tags,
+            };
+            config.looks.appearance(&conditions).font.size
+        };
+        let default = Config::default().dark.font.size;
+        assert_eq!(size(Some("web"), &config.hosts[0].tags), 30.);
+        assert_eq!(size(Some("db"), &[]), 40.);
+        assert_eq!(size(Some("other"), &["test".into()]), default);
+        assert_eq!(size(None, &[]), default);
+
+        let twice = "hosts = [{ name = 'web' }, { name = 'web' }]";
+        let error = load_files("host-twice", &[(FILE, twice)]).unwrap_err();
+        assert!(error.contains("two hosts"), "{error}");
     }
 
     #[test]
@@ -1608,6 +1667,8 @@ mod tests {
                 focused,
                 process: "",
                 cwd: None,
+                host: None,
+                host_tags: &[],
             })
         };
         for focused in [None, Some(true)] {

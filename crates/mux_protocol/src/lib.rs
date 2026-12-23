@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 24;
-pub const MIN_PROTOCOL: u16 = 24;
+pub const PROTOCOL: u16 = 25;
+pub const MIN_PROTOCOL: u16 = 25;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -67,6 +67,8 @@ pub enum Request {
         cwd: Option<PathBuf>,
         /// Without `cwd`, starts in the directory this pane's shell reported last.
         cwd_from: Option<PaneId>,
+        /// The name of the host that `cmd` connects to, for clients to tell the pane apart.
+        host: Option<String>,
         env: Vec<(String, String)>,
         size: GridSize,
     },
@@ -184,6 +186,11 @@ pub enum Event {
         pane: PaneId,
         cwd: PathBuf,
     },
+    /// Sent before the layout that has the new pane, if it was opened for a host.
+    HostChanged {
+        pane: PaneId,
+        host: String,
+    },
     Bell {
         pane: PaneId,
     },
@@ -225,6 +232,7 @@ impl Event {
             Self::TitleChanged { .. } => EventKind::TitleChanged,
             Self::ProcessChanged { .. } => EventKind::ProcessChanged,
             Self::CwdChanged { .. } => EventKind::CwdChanged,
+            Self::HostChanged { .. } => EventKind::HostChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
@@ -242,6 +250,7 @@ impl Event {
             | Self::TitleChanged { pane, .. }
             | Self::ProcessChanged { pane, .. }
             | Self::CwdChanged { pane, .. }
+            | Self::HostChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
@@ -259,6 +268,7 @@ pub enum EventKind {
     TitleChanged,
     ProcessChanged,
     CwdChanged,
+    HostChanged,
     Bell,
     ClipboardStore,
     Notify,
@@ -269,11 +279,12 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
         Self::CwdChanged,
+        Self::HostChanged,
         Self::Bell,
         Self::ClipboardStore,
         Self::Notify,
@@ -349,6 +360,8 @@ pub struct PaneInfo {
     pub process: String,
     /// As last reported by the shell.
     pub cwd: Option<PathBuf>,
+    /// What `Request::SpawnPane` named.
+    pub host: Option<String>,
     pub size: GridSize,
 }
 

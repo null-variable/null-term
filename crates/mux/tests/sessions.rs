@@ -68,6 +68,7 @@ fn spawn_request(target: SpawnTarget, argv: &[&str]) -> Request {
         cmd: Some(argv.iter().map(|arg| arg.to_string()).collect()),
         cwd: None,
         cwd_from: None,
+        host: None,
         env: vec![],
         size: SIZE,
     }

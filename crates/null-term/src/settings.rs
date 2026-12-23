@@ -1,7 +1,7 @@
 //! Applies the user's settings, again whenever their files change.
 
-use crate::{keymap, picture, quick};
-use config::{Appearance, Conditions, Config};
+use crate::{keymap, picture, quick, windows::Program};
+use config::{Appearance, Conditions, Config, Host};
 use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{App, Global, SharedString, WindowAppearance};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -220,16 +220,36 @@ fn is_dark(cx: &App) -> bool {
 }
 
 /// How a pane looks under the rules in the settings.
-pub fn look(focused: bool, process: &str, cwd: Option<&Path>, cx: &App) -> Appearance {
+pub fn look(focused: bool, program: &Program, cx: &App) -> Appearance {
     let Some(settings) = cx.try_global::<Settings>() else {
         return Appearance::clone(&terminal_view::appearance(cx));
     };
     settings.config.looks.appearance(&Conditions {
         dark: is_dark(cx),
         focused: Some(focused),
-        process,
-        cwd,
+        process: &program.name,
+        cwd: program.cwd.as_deref(),
+        host: program.host.as_deref(),
+        host_tags: host(program, cx).map_or(&[], |host| &host.tags),
     })
+}
+
+/// What the settings have about the host that a pane was opened for.
+fn host<'a>(program: &Program, cx: &'a App) -> Option<&'a Host> {
+    let name = program.host.as_ref()?;
+    let hosts = &cx.try_global::<Settings>()?.config.hosts;
+    hosts.iter().find(|host| host.name == *name)
+}
+
+pub fn is_dangerous(program: &Program, cx: &App) -> bool {
+    host(program, cx).is_some_and(|host| host.danger)
+}
+
+/// The hosts to connect to, with those that `ssh` knows now.
+pub fn hosts(cx: &App) -> Vec<Host> {
+    cx.try_global::<Settings>()
+        .map(|settings| config::all_hosts(&settings.config.hosts))
+        .unwrap_or_default()
 }
 
 pub fn notifications(cx: &App) -> config::Notifications {

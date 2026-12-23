@@ -36,6 +36,8 @@ pub struct Pane {
     pub process: Mutex<String>,
     /// As last reported by the shell.
     pub cwd: Mutex<Option<PathBuf>>,
+    /// The host the pane was opened for.
+    pub host: Option<String>,
     input: Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -51,6 +53,7 @@ impl Pane {
         size: GridSize,
         target: SpawnTarget,
         is_shell: bool,
+        host: Option<String>,
     ) {
         let (input, queued) = mpsc::channel();
         let pane = Arc::new(Self {
@@ -59,6 +62,7 @@ impl Pane {
             title: Mutex::default(),
             process: Mutex::default(),
             cwd: Mutex::default(),
+            host,
             input,
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),

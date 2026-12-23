@@ -31,6 +31,8 @@ pub struct Program {
     pub title: String,
     pub name: String,
     pub cwd: Option<PathBuf>,
+    /// The name of the host the pane was opened for.
+    pub host: Option<String>,
 }
 
 struct Windows {
@@ -67,8 +69,13 @@ pub fn open(
         programs: panes
             .into_iter()
             .map(|pane| {
-                let (title, name, cwd) = (pane.title, pane.process, pane.cwd);
-                (pane.id, Program { title, name, cwd })
+                let program = Program {
+                    title: pane.title,
+                    name: pane.process,
+                    cwd: pane.cwd,
+                    host: pane.host,
+                };
+                (pane.id, program)
             })
             .collect(),
         quick_tabs: Vec::new(),
@@ -142,6 +149,9 @@ impl Windows {
             }
             Some(Event::CwdChanged { pane, cwd }) => {
                 self.programs.entry(*pane).or_default().cwd = Some(cwd.clone());
+            }
+            Some(Event::HostChanged { pane, host }) => {
+                self.programs.entry(*pane).or_default().host = Some(host.clone());
             }
             None => {
                 self.set_quick_tabs(Vec::new(), cx);

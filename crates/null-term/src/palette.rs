@@ -1,6 +1,8 @@
-//! The command palette: finds an action by its title. The workspace runs it. Also finds themes.
+//! The command palette: finds an action by its title. The workspace runs it. Also finds hosts and
+//! themes.
 
-use crate::{keymap, settings};
+use crate::{keymap, settings, workspace::Connect};
+use config::Host;
 use gpui::{
     Action, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
@@ -34,7 +36,9 @@ impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
-        Self::new("Run a command", commands(), 0, cx)
+        let mut entries = commands();
+        entries.extend(settings::hosts(cx).into_iter().map(connect));
+        Self::new("Run a command", entries, 0, cx)
     }
 
     /// Shows the selected theme until the palette is gone.
@@ -128,6 +132,18 @@ fn commands() -> Vec<Entry> {
         action: Some(action),
     });
     commands.collect()
+}
+
+/// The title has the tags too, to find the host by them.
+fn connect(host: Host) -> Entry {
+    let mut title = format!("ssh: {}", host.name);
+    if !host.tags.is_empty() {
+        title += &format!(" ({})", host.tags.join(", "));
+    }
+    Entry {
+        title: title.into(),
+        action: Some(Box::new(Connect(host))),
+    }
 }
 
 /// Finds the entries whose title has every word of `query`, in any order.
@@ -258,5 +274,25 @@ mod tests {
         assert_eq!(titles(" down  split "), ["Pane: Split Down"]);
         assert!(titles("split sideways").is_empty());
         assert_eq!(titles("").len(), keymap::commands().count());
+    }
+
+    #[test]
+    fn hosts_are_found_by_name_and_tag() {
+        let host = |name: &str, tags: &[&str]| Host {
+            name: name.into(),
+            kind: config::HostKind::Ssh,
+            target: None,
+            port: None,
+            identity_file: None,
+            directory: None,
+            command: None,
+            danger: false,
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+        };
+        let entries = [host("web", &["prod", "eu"]), host("db", &[])].map(connect);
+        assert_eq!(entries[0].title, "ssh: web (prod, eu)");
+        assert_eq!(entries[1].title, "ssh: db");
+        assert_eq!(find(&entries, "ssh: prod"), [0]);
+        assert_eq!(find(&entries, "ssh:"), [0, 1]);
     }
 }

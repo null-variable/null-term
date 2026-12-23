@@ -1,5 +1,5 @@
 {
-  "protocol": 24,
+  "protocol": 25,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -221,6 +221,13 @@
                     ],
                     "format": "uint64",
                     "minimum": 0
+                  },
+                  "host": {
+                    "description": "The name of the host that `cmd` connects to, for clients to tell the pane apart.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "env": {
                     "type": "array",
@@ -659,6 +666,7 @@
           "TitleChanged",
           "ProcessChanged",
           "CwdChanged",
+          "HostChanged",
           "Bell",
           "ClipboardStore",
           "Notify",
@@ -1140,6 +1148,13 @@
           },
           "cwd": {
             "description": "As last reported by the shell.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "description": "What `Request::SpawnPane` named.",
             "type": [
               "string",
               "null"
@@ -1784,6 +1799,33 @@
             },
             "required": [
               "CwdChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Sent before the layout that has the new pane, if it was opened for a host.",
+            "type": "object",
+            "properties": {
+              "HostChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "host": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "host"
+                ]
+              }
+            },
+            "required": [
+              "HostChanged"
             ],
             "additionalProperties": false
           },

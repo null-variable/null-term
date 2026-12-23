@@ -107,6 +107,19 @@ pub struct TerminalView {
     zoom: f32,
     /// A `look`, and what `zoom` makes of it.
     zoomed: Option<(Arc<Appearance>, Arc<Appearance>)>,
+    guard: Guard,
+}
+
+/// Keeps input from a dangerous host until the user agrees.
+#[derive(Clone, Copy, PartialEq)]
+enum Guard {
+    /// The host is not dangerous.
+    Off,
+    Locked,
+    /// The question is open.
+    Asking,
+    /// The user agreed. Pasting stays refused.
+    Agreed,
 }
 
 /// Lasts while the find bar is open.
@@ -175,6 +188,7 @@ impl TerminalView {
             look: appearance(cx),
             zoom: 0.,
             zoomed: None,
+            guard: Guard::Off,
         };
         view.fetch_frame(window, cx);
         view
@@ -469,7 +483,9 @@ impl TerminalView {
             Some(text.clone().into_bytes())
         });
         if let Some(data) = data {
-            self.send_input(data, cx);
+            if self.may_type(window, cx) {
+                self.send_input(data, cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -582,7 +598,9 @@ impl TerminalView {
             return;
         }
         self.reported = Some(cell);
-        if let Some(data) = input::mouse(event, button, cell, mods, self.grid.modes) {
+        if !self.is_locked()
+            && let Some(data) = input::mouse(event, button, cell, mods, self.grid.modes)
+        {
             let pane = self.pane;
             self.send(Request::Input { pane, data });
         }
@@ -745,7 +763,10 @@ impl TerminalView {
     }
 
     /// Types an earlier command again. The user looks at it and presses Enter.
-    fn insert_command(&mut self, _: &InsertCommand, _: &mut Window, cx: &mut Context<Self>) {
+    fn insert_command(&mut self, _: &InsertCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_type(window, cx) {
+            return;
+        }
         let (pane, view) = (self.pane, cx.weak_entity());
         self.take_text(Request::GetCommand { pane }, cx, move |text, cx| {
             let _ = view.update(cx, |this, cx| {
@@ -783,6 +804,7 @@ impl TerminalView {
         );
         let pane = self.pane;
         self.send(match input::wheel(lines, at, self.grid.modes) {
+            Some(_) if self.is_locked() => return,
             Some(data) => Request::Input { pane, data },
             None => Request::Scroll {
                 pane,
@@ -802,6 +824,43 @@ impl TerminalView {
             self.look = Arc::new(look);
             cx.notify();
         }
+    }
+
+    /// A dangerous pane asks before the first input, and refuses to paste.
+    pub fn set_danger(&mut self, danger: bool) {
+        if !danger {
+            self.guard = Guard::Off;
+        } else if self.guard == Guard::Off {
+            self.guard = Guard::Locked;
+        }
+    }
+
+    fn is_locked(&self) -> bool {
+        matches!(self.guard, Guard::Locked | Guard::Asking)
+    }
+
+    /// If not, asks the user. What was typed until then is dropped.
+    fn may_type(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.guard == Guard::Locked {
+            self.guard = Guard::Asking;
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                "Type on this host?",
+                Some("The settings mark it as dangerous."),
+                &["Allow", "Cancel"],
+                cx,
+            );
+            cx.spawn(async move |view, cx| {
+                let agreed = answer.await == Ok(0);
+                let _ = view.update(cx, |view, _| {
+                    if view.guard == Guard::Asking {
+                        view.guard = if agreed { Guard::Agreed } else { Guard::Locked };
+                    }
+                });
+            })
+            .detach();
+        }
+        !self.is_locked()
     }
 
     fn zoom(&mut self, by: f32, cx: &mut Context<Self>) {
@@ -839,7 +898,9 @@ impl TerminalView {
     fn send_text(&mut self, text: &SendText, window: &mut Window, cx: &mut Context<Self>) {
         // The find bar's keys pass through here too.
         if self.focus.is_focused(window) {
-            self.send_input(text.0.clone().into_bytes(), cx);
+            if self.may_type(window, cx) {
+                self.send_input(text.0.clone().into_bytes(), cx);
+            }
         } else {
             cx.propagate();
         }
@@ -853,6 +914,18 @@ impl TerminalView {
 
     /// Asks first if the settings say so.
     fn paste(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard != Guard::Off {
+            let detail = "The settings mark this host as dangerous.";
+            // There is nothing to decide, so nobody waits for the answer.
+            drop(window.prompt(
+                PromptLevel::Info,
+                "Pasting is off here",
+                Some(detail),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
         let confirm = cx.global::<Confirm>().0;
         let Some(warning) = input::paste_warning(&text, self.grid.modes, confirm) else {
             self.send_input(input::paste(&text, self.grid.modes), cx);
@@ -1020,14 +1093,14 @@ impl EntityInputHandler for TerminalView {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Drawing before the echo arrives would use up this refresh and delay the echo to a later one.
         if self.preedit.take().is_some() {
             cx.notify();
         }
-        if !text.is_empty() {
+        if !text.is_empty() && self.may_type(window, cx) {
             self.send_input(text.replace('\n', "\r").into_bytes(), cx);
         }
     }

@@ -47,6 +47,7 @@ fn spawn(client: &Client, target: SpawnTarget) -> PaneId {
         cmd: None,
         cwd: None,
         cwd_from: None,
+        host: None,
         env: vec![],
         size: GridSize {
             cols: 80,

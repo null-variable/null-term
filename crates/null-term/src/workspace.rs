@@ -9,7 +9,7 @@ use crate::{
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::{Program, Programs},
 };
-use config::{Appearance, TabBarPosition, TabWidth, Titlebar};
+use config::{Appearance, Host, TabBarPosition, TabWidth, Titlebar};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
@@ -55,6 +55,11 @@ actions!(
 #[action(namespace = workspace, no_json)]
 pub struct ActivateTab(pub usize);
 
+/// Opens a tab on the host.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct Connect(pub Host);
+
 /// Drags one of the tab's dividers.
 struct DividerDrag {
     tab: TabId,
@@ -85,6 +90,7 @@ pub fn spawn_shell(target: SpawnTarget, cwd_from: Option<PaneId>) -> Request {
         cmd: None,
         cwd: None,
         cwd_from,
+        host: None,
         env: Vec::new(),
         size: INITIAL_SIZE,
     }
@@ -210,6 +216,8 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            // Arrives before the pane does, so `set_tabs` gets it with the programs.
+            Some(Event::HostChanged { .. }) => {}
             Some(Event::Bell { pane }) => {
                 if self.panes.contains_key(pane) {
                     window.play_system_bell();
@@ -313,9 +321,12 @@ impl Workspace {
         for tab in self.tabs.list() {
             for id in tab.layout.panes() {
                 if let Some(pane) = self.panes.get(&id) {
-                    let Program { name, cwd, .. } = &pane.program;
-                    let look = settings::look(id == tab.focused, name, cwd.as_deref(), cx);
-                    pane.view.update(cx, |view, cx| view.set_look(look, cx));
+                    let look = settings::look(id == tab.focused, &pane.program, cx);
+                    let danger = settings::is_dangerous(&pane.program, cx);
+                    pane.view.update(cx, |view, cx| {
+                        view.set_look(look, cx);
+                        view.set_danger(danger);
+                    });
                 }
             }
         }
@@ -353,7 +364,9 @@ impl Workspace {
         self.panes
             .get(&tab.focused)
             .map(|pane| {
-                let Program { title, name, cwd } = &pane.program;
+                let Program {
+                    title, name, cwd, ..
+                } = &pane.program;
                 let tab_bar = &pane.view.read(cx).look().tab_bar;
                 tab_bar.title(title, name, cwd.as_deref())
             })
@@ -373,8 +386,27 @@ impl Workspace {
     }
 
     fn open(&mut self, target: SpawnTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn(spawn_shell(target, self.focused_pane()), window, cx);
+    }
+
+    fn connect(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        let request = Request::SpawnPane {
+            target,
+            cmd: Some(to.argv()),
+            cwd: None,
+            cwd_from: None,
+            host: Some(to.name.clone()),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        self.spawn(request, window, cx);
+    }
+
+    fn spawn(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         let (reply, response) = oneshot::channel();
-        let request = spawn_shell(target, self.focused_pane());
         self.client.request(request, move |result| {
             let _ = reply.send(result);
         });
@@ -863,7 +895,9 @@ impl Render for Workspace {
         let panes = places.filter_map(|((id, at, look), picture)| {
             let PaneView { view, program, .. } = self.panes.get(&id)?;
             let title = (is_split && !look.pane.title.is_empty()).then(|| {
-                let Program { title, name, cwd } = program;
+                let Program {
+                    title, name, cwd, ..
+                } = program;
                 let title = look.pane.title(title, name, cwd.as_deref());
                 let is_blank = title.trim().is_empty();
                 div()
@@ -985,6 +1019,9 @@ impl Render for Workspace {
                 quick::order(Order::Toggle, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
+            .on_action(cx.listener(|this, Connect(host): &Connect, window, cx| {
+                this.connect(host, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(tab) = this.tabs.active() {
                     this.close(vec![tab.focused], window, cx);
@@ -1404,6 +1441,84 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn a_dangerous_host_asks_before_input(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-danger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = r#"
+            [[hosts]]
+            name = "nt-web"
+            danger = true
+            tags = ["prod"]
+            [[appearance.rules]]
+            when.host_tag = "prod"
+            profile.font.size = 20
+        "#;
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let (client, mux) = start("danger", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/cat".into()]),
+            cwd: None,
+            cwd_from: None,
+            host: Some("nt-web".into()),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        let start = Instant::now();
+        while !workspace.read_with(cx, |this, _| this.panes.contains_key(&pane)) {
+            assert!(start.elapsed() < PATIENCE, "the pane did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+        });
+        cx.run_until_parked();
+        let size = workspace.read_with(cx, |this, cx| {
+            this.panes[&pane].view.read(cx).look().font.size
+        });
+        assert_eq!(size, 20.);
+
+        cx.simulate_input("refused");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        assert!(cx.has_pending_prompt(), "it asks again");
+        cx.simulate_prompt_answer("Allow");
+        cx.run_until_parked();
+
+        let item = ClipboardItem::new_string("pasted".into());
+        cx.update(|_, cx| cx.write_to_clipboard(item));
+        cx.simulate_keystrokes(key("cmd-v", "ctrl-shift-v"));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        cx.simulate_input("agreed");
+        assert!(!cx.has_pending_prompt());
+        wait_for_text(&client, pane, "agreed", cx);
+        let screen = screen(&client, pane);
+        assert!(
+            !screen.contains("refused") && !screen.contains("pasted"),
+            "{screen}"
+        );
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

@@ -76,6 +76,9 @@ impl State {
         let id = pane.id;
         // Under the state lock, so a change of the settings meanwhile is not missed.
         pane.term.lock().set_scrollback(self.settings.scrollback);
+        if let Some(host) = pane.host.clone() {
+            self.broadcast(Event::HostChanged { pane: id, host });
+        }
         self.panes.insert(id, pane);
         let (placed, window) = match target {
             SpawnTarget::NewTab { window } => (false, window),
@@ -410,6 +413,7 @@ impl Mux {
                             title: pane.title.lock().unwrap().clone(),
                             process: pane.process.lock().unwrap().clone(),
                             cwd: pane.cwd.lock().unwrap().clone(),
+                            host: pane.host.clone(),
                             size: pane.term.lock().size(),
                         })
                         .collect(),
@@ -453,6 +457,7 @@ impl Mux {
                 cmd,
                 cwd,
                 cwd_from,
+                host,
                 mut env,
                 size,
             } => {
@@ -488,7 +493,7 @@ impl Mux {
                 let from = cwd_from.and_then(|pane| self.pane(pane).ok());
                 let cwd = cwd.or_else(|| from?.cwd.lock().unwrap().clone());
                 let pty = pty::spawn(program, cwd, &env, size).map_err(io_error)?;
-                Pane::start(self, id, pty, size, target, is_shell);
+                Pane::start(self, id, pty, size, target, is_shell, host);
                 Ok(Response::Pane(id))
             }
             Request::ClosePanes { panes, force } => {
