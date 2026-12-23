@@ -34,6 +34,7 @@ pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
 const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
+const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
@@ -42,6 +43,7 @@ pub struct Appearance {
     pub font: Font,
     pub cursor: Cursor,
     pub window: Window,
+    pub pane: Pane,
     pub colors: Colors,
 }
 
@@ -102,14 +104,27 @@ pub enum CursorShape {
 pub struct Window {
     /// Around the text of each pane, in pixels: above and below, then left and right.
     pub padding: [f32; 2],
+    /// Of the background. Text stays opaque.
+    pub opacity: f32,
+    /// Whether the system blurs what is behind a translucent window, where it can.
+    pub blur: bool,
 }
 
 impl Default for Window {
     fn default() -> Self {
         Self {
             padding: [12., 14.],
+            opacity: 1.,
+            blur: false,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pane {
+    /// How far the panes of a split fade while another one has the focus, from 0 to 1.
+    pub inactive_dim: f32,
 }
 
 /// How the mux runs terminals.
@@ -297,6 +312,7 @@ struct Profile {
     font: Font,
     cursor: Cursor,
     window: Window,
+    pane: Pane,
 }
 
 /// Where the settings are, unless the environment names no home.
@@ -339,6 +355,7 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         font,
         cursor,
         window,
+        pane,
     } = profile;
     check("font size", font.size, FONT_SIZES)?;
     check("line height", font.line_height, LINE_HEIGHTS)?;
@@ -346,12 +363,15 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
     for padding in window.padding {
         check("window padding", padding, PADDINGS)?;
     }
+    check("window opacity", window.opacity, FRACTIONS)?;
+    check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
     let appearance = |theme: &str| {
         let colors = theme::load(theme, dir)?;
         Ok::<_, String>(Arc::new(Appearance {
             font: font.clone(),
             cursor: cursor.clone(),
             window: window.clone(),
+            pane: pane.clone(),
             colors,
         }))
     };
@@ -472,7 +492,8 @@ mod tests {
             [appearance.profiles.big]
             font = { family = "Mono", size = 20.5, line_height = 1.5, fallback = ["Hangul"] }
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3 }
-            window = { padding = [0, 4.5] }
+            window = { padding = [0, 4.5], opacity = 0.9, blur = true }
+            pane = { inactive_dim = 0.25 }
         "#;
         let config = load_files("profile", &[(FILE, text)]).unwrap();
         assert_eq!(config.dark, config.light);
@@ -493,7 +514,15 @@ mod tests {
                 thickness: 3.,
             }
         );
-        assert_eq!(config.dark.window.padding, [0., 4.5]);
+        assert_eq!(
+            config.dark.window,
+            Window {
+                padding: [0., 4.5],
+                opacity: 0.9,
+                blur: true,
+            }
+        );
+        assert_eq!(config.dark.pane.inactive_dim, 0.25);
     }
 
     #[test]
@@ -656,6 +685,14 @@ mod tests {
             (
                 config("appearance.profiles.default.window.padding = [0, -1]"),
                 "window padding must be from 0 to 200",
+            ),
+            (
+                config("appearance.profiles.default.window.opacity = 1.5"),
+                "window opacity must be from 0 to 1",
+            ),
+            (
+                config("appearance.profiles.default.pane.inactive_dim = -0.1"),
+                "dimming of inactive panes must be from 0 to 1",
             ),
             (config("terminal.scrollback = 1000001"), "at most 1000000"),
             (config("terminal.scrollback = -1"), "line 1: "),

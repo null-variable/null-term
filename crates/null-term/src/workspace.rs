@@ -10,9 +10,9 @@ use crate::{
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, prelude::FluentBuilder,
-    px, relative, rgb,
+    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance, actions,
+    div, prelude::FluentBuilder, px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -82,6 +82,8 @@ pub struct Workspace {
     opening: Option<PaneId>,
     disconnected: bool,
     palette: Option<OpenPalette>,
+    /// What the window was last told to show behind it.
+    backdrop: WindowBackgroundAppearance,
 }
 
 struct OpenPalette {
@@ -123,6 +125,7 @@ impl Workspace {
             opening: None,
             disconnected: false,
             palette: None,
+            backdrop: WindowBackgroundAppearance::Opaque,
         };
         this.set_tabs(tabs, titles, window, cx);
         this
@@ -543,12 +546,28 @@ impl Workspace {
     }
 }
 
+/// What the system shows behind the window.
+fn backdrop(window: &config::Window) -> WindowBackgroundAppearance {
+    match window {
+        window if window.opacity >= 1. => WindowBackgroundAppearance::Opaque,
+        window if window.blur => WindowBackgroundAppearance::Blurred,
+        _ => WindowBackgroundAppearance::Transparent,
+    }
+}
+
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = &terminal_view::appearance(cx).colors;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let appearance = terminal_view::appearance(cx);
+        let colors = &appearance.colors;
+        let backdrop = backdrop(&appearance.window);
+        if backdrop != self.backdrop {
+            window.set_background_appearance(backdrop);
+            self.backdrop = backdrop;
+        }
+        let focused = self.focused_pane();
         let places = self.tabs.active().map(|tab| places(&tab.layout));
-        let panes = places.into_iter().flatten().filter_map(|(pane, at)| {
-            let view = self.panes.get(&pane)?.view.clone();
+        let panes = places.into_iter().flatten().filter_map(|(id, at)| {
+            let view = self.panes.get(&id)?.view.clone();
             let pane = div()
                 .absolute()
                 .left(relative(at.x))
@@ -558,7 +577,15 @@ impl Render for Workspace {
                 .border_color(rgb(colors.border))
                 .when(at.x > 0., |pane| pane.border_l_1())
                 .when(at.y > 0., |pane| pane.border_t_1())
-                .child(view);
+                // Inside the border, so that the dividers do not fade.
+                .child(
+                    div()
+                        .size_full()
+                        .when(Some(id) != focused, |content| {
+                            content.opacity(1. - appearance.pane.inactive_dim)
+                        })
+                        .child(view),
+                );
             Some(pane)
         });
         let grips = self.tabs.active().into_iter().flat_map(|tab| {
@@ -609,7 +636,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(colors.background))
+            .bg(Hsla::from(rgb(colors.background)).opacity(appearance.window.opacity))
             .on_action(cx.listener(|this, _: &NewWindow, _, _| this.open_window()))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {

@@ -837,6 +837,7 @@ impl Focusable for TerminalView {
     }
 }
 
+/// Whoever holds the view paints the background, so that a translucent one is painted once.
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (measured, painted) = (cx.entity(), cx.entity());
@@ -881,14 +882,12 @@ impl Render for TerminalView {
                 });
             },
         );
-        let appearance = appearance(cx);
-        let [vertical, horizontal] = appearance.window.padding;
+        let [vertical, horizontal] = appearance(cx).window.padding;
         div()
             .size_full()
             .relative()
             .px(px(horizontal))
             .py(px(vertical))
-            .bg(rgb(appearance.colors.background))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy_selection))
