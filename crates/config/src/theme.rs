@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub const DARK: &str = "null-dark";
@@ -118,6 +118,11 @@ impl TryFrom<String> for Color {
             .map(Color)
             .ok_or_else(|| format!("\"{text}\" is not a color like \"#1a2b3c\""))
     }
+}
+
+/// Reads a color outside of themes.
+pub fn color<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    Ok(Option::<Color>::deserialize(from)?.map(|color| color.0))
 }
 
 pub fn built_in(name: &str) -> Option<&'static str> {

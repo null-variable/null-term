@@ -614,9 +614,20 @@ impl Render for Workspace {
             self.backdrop = backdrop;
         }
         let divider = appearance.pane.divider;
+        let divider_color = appearance.pane.divider_color.unwrap_or(colors.border);
         let focused = self.focused_pane();
+        let is_split = places.len() > 1;
         let panes = places.into_iter().filter_map(|(id, at, look)| {
             let view = self.panes.get(&id)?.view.clone();
+            // Over the pane, so that moving the focus does not resize the terminal.
+            let border = (is_split && Some(id) == focused).then(|| {
+                let color = look.pane.focused_border_color;
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border(px(look.pane.focused_border))
+                    .border_color(rgb(color.unwrap_or(look.colors.accent)))
+            });
             let pane = div()
                 .absolute()
                 .left(relative(at.x))
@@ -624,7 +635,7 @@ impl Render for Workspace {
                 .w(relative(at.width))
                 .h(relative(at.height))
                 .bg(Hsla::from(rgb(look.colors.background)).opacity(look.window.opacity))
-                .border_color(rgb(colors.border))
+                .border_color(rgb(divider_color))
                 .when(at.x > 0., |pane| pane.border_l(px(divider)))
                 .when(at.y > 0., |pane| pane.border_t(px(divider)))
                 // Inside the border, so that the dividers do not fade.
@@ -635,7 +646,8 @@ impl Render for Workspace {
                             content.opacity(1. - look.pane.inactive_dim)
                         })
                         .child(view),
-                );
+                )
+                .children(border);
             Some(pane)
         });
         // Around the middle of the line, which is right of or below where the panes meet.

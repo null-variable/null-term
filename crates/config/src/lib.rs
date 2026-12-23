@@ -199,6 +199,14 @@ pub struct Pane {
     pub inactive_dim: f32,
     /// How thick the lines between the panes of a split are, in pixels. The same for all panes.
     pub divider: f32,
+    /// Instead of the theme's border color. The same for all panes.
+    #[serde(deserialize_with = "theme::color")]
+    pub divider_color: Option<u32>,
+    /// How thick the border around the focused pane of a split is, in pixels.
+    pub focused_border: f32,
+    /// Instead of the theme's accent color.
+    #[serde(deserialize_with = "theme::color")]
+    pub focused_border_color: Option<u32>,
 }
 
 impl Default for Pane {
@@ -206,6 +214,9 @@ impl Default for Pane {
         Self {
             inactive_dim: 0.,
             divider: 1.,
+            divider_color: None,
+            focused_border: 0.,
+            focused_border_color: None,
         }
     }
 }
@@ -691,6 +702,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     check("window opacity", window.opacity, FRACTIONS)?;
     check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
     check("pane divider", pane.divider, DIVIDERS)?;
+    check("border of the focused pane", pane.focused_border, DIVIDERS)?;
     fill_in(&tab_bar.title, "", "")
         .map(drop)
         .map_err(|name| format!("{FILE}: tab titles have no \"{{{name}}}\""))
@@ -809,7 +821,7 @@ mod tests {
 
     #[test]
     fn the_chosen_profile_applies() {
-        let text = r#"
+        let text = r##"
             [appearance]
             theme = "null-light"
             profile = "big"
@@ -818,7 +830,7 @@ mod tests {
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600 }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
-            pane = { inactive_dim = 0.25, divider = 3 }
+            pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
             tab_bar = { position = "bottom", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             [appearance.profiles.big.font]
@@ -835,7 +847,7 @@ mod tests {
             fallback = ["Hangul"]
             ligatures = true
             features = ["zero", "ss01"]
-        "#;
+        "##;
         let config = load_files("profile", &[(FILE, text)]).unwrap();
         assert_eq!(config.dark, config.light);
         assert_eq!(
@@ -875,6 +887,9 @@ mod tests {
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);
+        assert_eq!(config.dark.pane.divider_color, Some(0x010203));
+        assert_eq!(config.dark.pane.focused_border, 2.);
+        assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
         assert_eq!(config.dark.pane.divider, 3.);
         assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);
         // What a program puts in its title is not a template.
@@ -1268,6 +1283,14 @@ mod tests {
                 "inherits another one by name",
             ),
             (config("terminal.scrollback = 1000001"), "at most 1000000"),
+            (
+                config("appearance.profiles.default.pane.focused_border = 21"),
+                "the border of the focused pane must be from 0 to 20",
+            ),
+            (
+                config("appearance.profiles.default.pane.divider_color = \"red\""),
+                "\"red\" is not a color",
+            ),
             (config("terminal.scrollback = -1"), "line 1: "),
             (config("terminal.shell = \"zsh\""), "not \"zsh\""),
             (config("terminal.shell = \"/\""), "not \"/\""),
