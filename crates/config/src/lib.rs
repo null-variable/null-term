@@ -56,6 +56,10 @@ pub struct Font {
     pub line_height: f32,
     /// Tried in order for characters `family` lacks, before the system's own choice.
     pub fallback: Vec<String>,
+    /// Whether neighbouring characters such as `=>` can be drawn as one shape.
+    pub ligatures: bool,
+    /// Tags of OpenType features to turn on.
+    pub features: Vec<String>,
 }
 
 impl Default for Font {
@@ -65,6 +69,8 @@ impl Default for Font {
             size: 13.,
             line_height: 1.2,
             fallback: Vec::new(),
+            ligatures: false,
+            features: Vec::new(),
         }
     }
 }
@@ -359,6 +365,13 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
     } = profile;
     check("font size", font.size, FONT_SIZES)?;
     check("line height", font.line_height, LINE_HEIGHTS)?;
+    for tag in &font.features {
+        if tag.len() != 4 || !tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "{FILE}: a font feature is four letters or digits, not \"{tag}\""
+            ));
+        }
+    }
     check("cursor thickness", cursor.thickness, CURSOR_THICKNESSES)?;
     for padding in window.padding {
         check("window padding", padding, PADDINGS)?;
@@ -490,10 +503,16 @@ mod tests {
             [appearance.profiles.default]
             font = { size = 10 }
             [appearance.profiles.big]
-            font = { family = "Mono", size = 20.5, line_height = 1.5, fallback = ["Hangul"] }
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3 }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
             pane = { inactive_dim = 0.25 }
+            [appearance.profiles.big.font]
+            family = "Mono"
+            size = 20.5
+            line_height = 1.5
+            fallback = ["Hangul"]
+            ligatures = true
+            features = ["zero", "ss01"]
         "#;
         let config = load_files("profile", &[(FILE, text)]).unwrap();
         assert_eq!(config.dark, config.light);
@@ -504,6 +523,8 @@ mod tests {
                 size: 20.5,
                 line_height: 1.5,
                 fallback: vec!["Hangul".into()],
+                ligatures: true,
+                features: vec!["zero".into(), "ss01".into()],
             }
         );
         assert_eq!(
@@ -673,6 +694,10 @@ mod tests {
             (
                 config("appearance.profiles.default.font.line_height = 0.5"),
                 "line height must be from 0.8 to 3",
+            ),
+            (
+                config("appearance.profiles.default.font.features = [\"zero=1\"]"),
+                "four letters or digits, not \"zero=1\"",
             ),
             (
                 config("appearance.profiles.default.cursor.thickness = 0"),

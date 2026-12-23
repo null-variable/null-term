@@ -636,13 +636,29 @@ fn paint_text(
     let _ = text.paint(position, cell.height, TextAlign::Left, None, window, cx);
 }
 
-/// Ligatures would merge glyphs that have to stay in their own cells.
+/// `liga` and `clig` can merge characters into one glyph, which moves the rest of the run out of its
+/// cells. They stay off unless asked for by name. Fonts for code use `calt`, which keeps one glyph
+/// for each character.
+fn features(settings: &config::Font) -> FontFeatures {
+    let defaults = [
+        ("calt", settings.ligatures as u32),
+        ("liga", 0),
+        ("clig", 0),
+    ];
+    let asked = settings.features.iter().map(|tag| (tag.clone(), 1));
+    let rest = defaults
+        .into_iter()
+        .filter(|(tag, _)| !settings.features.iter().any(|asked| asked == tag))
+        .map(|(tag, value)| (tag.into(), value));
+    FontFeatures(Arc::new(rest.chain(asked).collect()))
+}
+
 fn terminal_font(style: &Style, settings: &config::Font) -> Font {
     let mut font = font(settings.family.clone());
     if !settings.fallback.is_empty() {
         font.fallbacks = Some(FontFallbacks::from_fonts(settings.fallback.clone()));
     }
-    font.features = FontFeatures::disable_ligatures();
+    font.features = features(settings);
     if style.bold {
         font = font.bold();
     }
@@ -665,6 +681,38 @@ mod tests {
             kind,
             style: Style::default(),
         }
+    }
+
+    #[test]
+    fn features_asked_for_win_over_the_defaults() {
+        let tags = |ligatures, asked: &[&str]| {
+            let settings = config::Font {
+                ligatures,
+                features: asked.iter().map(|tag| tag.to_string()).collect(),
+                ..config::Font::default()
+            };
+            let features = features(&settings);
+            let mut tags = features.tag_value_list().to_vec();
+            tags.sort();
+            tags
+        };
+        let expected = |tags: &[(&str, u32)]| -> Vec<(String, u32)> {
+            tags.iter()
+                .map(|(tag, on)| (tag.to_string(), *on))
+                .collect()
+        };
+        assert_eq!(
+            tags(false, &[]),
+            expected(&[("calt", 0), ("clig", 0), ("liga", 0)])
+        );
+        assert_eq!(
+            tags(true, &["zero"]),
+            expected(&[("calt", 1), ("clig", 0), ("liga", 0), ("zero", 1)])
+        );
+        assert_eq!(
+            tags(false, &["calt", "liga"]),
+            expected(&[("calt", 1), ("clig", 0), ("liga", 1)])
+        );
     }
 
     #[test]
