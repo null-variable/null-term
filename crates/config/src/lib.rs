@@ -36,6 +36,8 @@ const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
 pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
 const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
 const FONT_WEIGHTS: RangeInclusive<f32> = 100.0..=900.0;
+const LETTER_SPACINGS: RangeInclusive<f32> = -5.0..=20.0;
+const FONT_OFFSETS: RangeInclusive<f32> = -20.0..=20.0;
 const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
 const BLINK_INTERVALS: RangeInclusive<f32> = 100.0..=5000.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
@@ -70,6 +72,10 @@ pub struct Font {
     pub size: f32,
     /// Of the font size.
     pub line_height: f32,
+    /// Pixels to add to the width of each cell.
+    pub letter_spacing: f32,
+    /// Pixels to move text down within its line, or up if negative.
+    pub offset: f32,
     /// Tried in order for characters `family` lacks, before the system's own choice.
     pub fallback: Vec<String>,
     /// Whether neighbouring characters such as `=>` can be drawn as one shape.
@@ -89,6 +95,8 @@ impl Default for Font {
             bold_weight: 700.,
             size: 13.,
             line_height: 1.2,
+            letter_spacing: 0.,
+            offset: 0.,
             fallback: Vec::new(),
             ligatures: false,
             features: Vec::new(),
@@ -658,6 +666,8 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     } = profile;
     check("font size", font.size, FONT_SIZES)?;
     check("line height", font.line_height, LINE_HEIGHTS)?;
+    check("letter spacing", font.letter_spacing, LETTER_SPACINGS)?;
+    check("font offset", font.offset, FONT_OFFSETS)?;
     check("font weight", font.weight, FONT_WEIGHTS)?;
     check("bold font weight", font.bold_weight, FONT_WEIGHTS)?;
     for tag in &font.features {
@@ -820,6 +830,8 @@ mod tests {
             bold_weight = 600
             size = 20.5
             line_height = 1.5
+            letter_spacing = 0.5
+            offset = -1
             fallback = ["Hangul"]
             ligatures = true
             features = ["zero", "ss01"]
@@ -837,6 +849,8 @@ mod tests {
                 bold_weight: 600.,
                 size: 20.5,
                 line_height: 1.5,
+                letter_spacing: 0.5,
+                offset: -1.,
                 fallback: vec!["Hangul".into()],
                 ligatures: true,
                 features: vec!["zero".into(), "ss01".into()],
@@ -1150,6 +1164,14 @@ mod tests {
             (
                 config("appearance.profiles.default.font.line_height = 0.5"),
                 "line height must be from 0.8 to 3",
+            ),
+            (
+                config("appearance.profiles.default.font.letter_spacing = -6"),
+                "letter spacing must be from -5 to 20",
+            ),
+            (
+                config("appearance.profiles.default.font.offset = 21"),
+                "font offset must be from -20 to 20",
             ),
             (
                 config("appearance.profiles.default.font.weight = 0"),

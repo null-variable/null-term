@@ -24,6 +24,8 @@ const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
 pub struct Cell {
     pub width: Pixels,
     pub height: Pixels,
+    /// How far down text moves from the middle of its line.
+    text_offset: Pixels,
 }
 
 impl Cell {
@@ -31,9 +33,12 @@ impl Cell {
         let text = window.text_system();
         let id = text.resolve_font(&terminal_font(&Style::default(), font));
         let size = px(font.size);
+        let width = text.em_advance(id, size).unwrap_or(size * 0.6);
         Self {
-            width: text.em_advance(id, size).unwrap_or(size * 0.6),
+            // Small fonts can be narrower than what the settings take away.
+            width: (width + px(font.letter_spacing)).max(px(1.)),
             height: px((font.size * font.line_height).round()),
+            text_offset: px(font.offset),
         }
     }
 
@@ -663,7 +668,7 @@ fn paint_text(
 ) {
     let position = point(
         origin.x + cell.width * col as f32,
-        origin.y + cell.height * row as f32,
+        origin.y + cell.height * row as f32 + cell.text_offset,
     );
     // A glyph that fails to rasterize is left blank. The rest of the screen is still useful.
     let _ = text.paint(position, cell.height, TextAlign::Left, None, window, cx);
@@ -754,6 +759,27 @@ mod tests {
             tags(false, &["calt", "liga"]),
             expected(&[("calt", 1), ("clig", 0), ("liga", 1)])
         );
+    }
+
+    #[gpui::test]
+    fn spacing_widens_cells_and_the_offset_only_moves_text(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let mut measure = |letter_spacing, offset| {
+            let font = config::Font {
+                size: 4.,
+                letter_spacing,
+                offset,
+                ..config::Font::default()
+            };
+            cx.update(|window, _| Cell::measure(&font, window))
+        };
+        let plain = measure(0., 0.);
+        let changed = measure(2., -1.);
+        assert_eq!(changed.width, plain.width + px(2.));
+        assert_eq!(changed.height, plain.height);
+        assert_eq!((plain.text_offset, changed.text_offset), (px(0.), px(-1.)));
+        // The number of columns is the window's width divided by this.
+        assert_eq!(measure(-5., 0.).width, px(1.));
     }
 
     #[test]
