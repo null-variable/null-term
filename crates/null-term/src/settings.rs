@@ -1,7 +1,7 @@
 //! Applies the user's settings, again whenever their files change.
 
 use crate::keymap;
-use config::Config;
+use config::{Appearance, Conditions, Config};
 use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{App, Global, SharedString, WindowAppearance};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -14,7 +14,8 @@ use std::{
 /// Editors save in several steps, between which the file can be missing or empty.
 const SETTLE: Duration = Duration::from_millis(100);
 
-struct Settings {
+/// Observers hear about every change to how something looks.
+pub struct Settings {
     /// The last settings without a mistake.
     config: Config,
     problem: Option<SharedString>,
@@ -91,14 +92,31 @@ fn update(result: Result<Config, String>, cx: &mut App) {
 
 /// Call when the system switches between dark and light.
 pub fn apply(cx: &mut App) {
-    let Some(settings) = cx.try_global::<Settings>() else {
+    if !cx.has_global::<Settings>() {
         return;
-    };
-    let appearance = match cx.window_appearance() {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => &settings.config.dark,
-        WindowAppearance::Light | WindowAppearance::VibrantLight => &settings.config.light,
-    };
+    }
+    let dark = is_dark(cx);
+    let config = &cx.global_mut::<Settings>().config;
+    let appearance = if dark { &config.dark } else { &config.light };
     terminal_view::set_appearance(appearance.clone(), cx);
+}
+
+fn is_dark(cx: &App) -> bool {
+    matches!(
+        cx.window_appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// How a pane looks under the rules in the settings.
+pub fn look(focused: bool, cx: &App) -> Appearance {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return Appearance::clone(&terminal_view::appearance(cx));
+    };
+    settings.config.looks.appearance(&Conditions {
+        dark: is_dark(cx),
+        focused: Some(focused),
+    })
 }
 
 pub fn notifications(cx: &App) -> config::Notifications {

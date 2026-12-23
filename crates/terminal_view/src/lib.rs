@@ -99,9 +99,11 @@ pub struct TerminalView {
     scroll_remainder: f32,
     search: Option<Search>,
     hover: Option<Hover>,
+    /// The appearance in the settings for this pane.
+    look: Arc<Appearance>,
     /// Added to the font size in the settings.
     zoom: f32,
-    /// The appearance in the settings, and what `zoom` makes of it.
+    /// A `look`, and what `zoom` makes of it.
     zoomed: Option<(Arc<Appearance>, Arc<Appearance>)>,
 }
 
@@ -167,6 +169,7 @@ impl TerminalView {
             scroll_remainder: 0.,
             search: None,
             hover: None,
+            look: appearance(cx),
             zoom: 0.,
             zoomed: None,
         };
@@ -759,8 +762,20 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    pub fn look(&self) -> &Arc<Appearance> {
+        &self.look
+    }
+
+    /// Does nothing if the look stays the same.
+    pub fn set_look(&mut self, look: Appearance, cx: &mut Context<Self>) {
+        if *self.look != look {
+            self.look = Arc::new(look);
+            cx.notify();
+        }
+    }
+
     fn zoom(&mut self, by: f32, cx: &mut Context<Self>) {
-        let size = appearance(cx).font.size;
+        let size = self.look.font.size;
         let zoomed = (size + self.zoom + by).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         self.set_zoom(zoomed - size, cx);
     }
@@ -772,8 +787,8 @@ impl TerminalView {
     }
 
     /// The same `Arc` until something changes, so that the grid keeps its shaped lines.
-    fn appearance(&mut self, cx: &App) -> Arc<Appearance> {
-        let base = appearance(cx);
+    fn appearance(&mut self) -> Arc<Appearance> {
+        let base = self.look.clone();
         if self.zoom == 0. {
             return base;
         }
@@ -844,8 +859,8 @@ impl Render for TerminalView {
         let screen = canvas(
             move |bounds, window, cx| {
                 let scale = window.scale_factor();
-                measured.update(cx, |view, cx| {
-                    let appearance = view.appearance(cx);
+                measured.update(cx, |view, _| {
+                    let appearance = view.appearance();
                     let cell = Cell::measure(&appearance.font, window);
                     view.grid.set_appearance(appearance);
                     view.fit(bounds, cell, scale);
@@ -882,7 +897,7 @@ impl Render for TerminalView {
                 });
             },
         );
-        let [vertical, horizontal] = appearance(cx).window.padding;
+        let [vertical, horizontal] = self.look.window.padding;
         div()
             .size_full()
             .relative()

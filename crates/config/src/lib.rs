@@ -4,7 +4,7 @@ mod theme;
 
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     env, fs,
     io::ErrorKind,
     ops::RangeInclusive,
@@ -217,11 +217,59 @@ impl TryFrom<KeyBindingTable> for KeyBinding {
     }
 }
 
-/// The settings, with the appearance resolved for both of the system's modes.
+/// What the rules for the appearance look at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conditions {
+    /// Whether the system is in dark mode.
+    pub dark: bool,
+    /// Whether the pane is the one in its tab that gets the keys. `None` outside of panes.
+    pub focused: Option<bool>,
+}
+
+/// The profile and the rules that change it. Everything in here has been checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Looks {
+    /// For profiles that name no theme.
+    theme: ThemeChoice,
+    profile: Table,
+    rules: Vec<(When, Table)>,
+    /// Of every theme that a profile or rule names.
+    colors: BTreeMap<String, Colors>,
+}
+
+impl Looks {
+    /// Later rules win over earlier ones, and all of them over the profile.
+    pub fn appearance(&self, conditions: &Conditions) -> Appearance {
+        let mut merged = Table::new();
+        for (when, profile) in self.rules.iter().rev() {
+            if when.matches(conditions) {
+                fill(&mut merged, profile);
+            }
+        }
+        fill(&mut merged, &self.profile);
+        let profile: Profile = merged.try_into().expect("every part was checked");
+        let theme = profile.theme.as_ref().unwrap_or(&self.theme);
+        let theme = match theme {
+            ThemeChoice::Always(theme) => theme,
+            ThemeChoice::BySystem { dark, .. } if conditions.dark => dark,
+            ThemeChoice::BySystem { light, .. } => light,
+        };
+        Appearance {
+            font: profile.font,
+            cursor: profile.cursor,
+            window: profile.window,
+            pane: profile.pane,
+            colors: self.colors[theme].clone(),
+        }
+    }
+}
+
+/// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub dark: Arc<Appearance>,
     pub light: Arc<Appearance>,
+    pub looks: Looks,
     pub terminal: Terminal,
     pub notifications: Notifications,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
@@ -291,6 +339,44 @@ struct AppearanceTable {
     /// what each leaves out.
     #[serde(rename = "profiles")]
     _profiles: BTreeMap<String, Profile>,
+    rules: Vec<Rule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    when: When,
+    profile: ProfileChoice,
+}
+
+/// All that is set has to match.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct When {
+    os_appearance: Option<Mode>,
+    focused: Option<bool>,
+}
+
+impl When {
+    fn matches(&self, conditions: &Conditions) -> bool {
+        self.os_appearance
+            .is_none_or(|mode| (mode == Mode::Dark) == conditions.dark)
+            && (self.focused.is_none() || self.focused == conditions.focused)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Dark,
+    Light,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "expected the name of a profile or its settings")]
+enum ProfileChoice {
+    Named(String),
+    Inline(Table),
 }
 
 impl Default for AppearanceTable {
@@ -302,11 +388,12 @@ impl Default for AppearanceTable {
             },
             profile: DEFAULT_PROFILE.into(),
             _profiles: BTreeMap::new(),
+            rules: Vec::new(),
         }
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(
     untagged,
     expecting = "expected a theme name or { dark = \"...\", light = \"...\" }"
@@ -354,34 +441,33 @@ pub fn load(dir: &Path) -> Result<Config, String> {
     resolve(&text, dir)
 }
 
-/// Reads a profile on top of those it inherits from.
-fn profile(name: String, file: &Table) -> Result<Profile, String> {
+/// Puts a profile on top of those it inherits from.
+fn profile(choice: ProfileChoice, file: &Table) -> Result<Table, String> {
+    const INHERITS: &str = "inherits";
     let profiles = file
         .get("appearance")
         .and_then(|appearance| appearance.get("profiles"));
-    let mut merged = Table::new();
+    let mut merged = match choice {
+        ProfileChoice::Named(name) => Table::from_iter([(INHERITS.into(), Value::String(name))]),
+        ProfileChoice::Inline(table) => table,
+    };
     let mut names = Vec::new();
-    let mut next = Some(name);
-    while let Some(name) = next {
+    while let Some(parent) = merged.remove(INHERITS) {
+        let Value::String(name) = parent else {
+            return Err(format!("{FILE}: a profile inherits another one by name"));
+        };
         if names.contains(&name) {
             return Err(format!("{FILE}: the profile \"{name}\" inherits itself"));
         }
         let found = profiles.and_then(|profiles| profiles.get(&name)?.as_table());
-        let table = match found {
-            Some(table) => table,
-            None if name == DEFAULT_PROFILE => break,
+        match found {
+            Some(table) => fill(&mut merged, table),
+            None if name == DEFAULT_PROFILE => {}
             None => return Err(format!("{FILE}: there is no profile \"{name}\"")),
-        };
-        fill(&mut merged, table);
-        next = table
-            .get("inherits")
-            .and_then(Value::as_str)
-            .map(String::from);
+        }
         names.push(name);
     }
-    merged
-        .try_into()
-        .map_err(|error: toml::de::Error| format!("{FILE}: {}", error.message()))
+    Ok(merged)
 }
 
 /// Adds what `table` leaves out, also in the tables inside.
@@ -397,17 +483,51 @@ fn fill(table: &mut Table, from: &Table) {
     }
 }
 
-fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
-    let file: ConfigFile = parse(text, FILE)?;
+fn looks(table: AppearanceTable, file: &Table, dir: &Path) -> Result<Looks, String> {
+    let base = profile(ProfileChoice::Named(table.profile), file)?;
+    let mut rules = Vec::new();
+    for rule in table.rules {
+        rules.push((rule.when, profile(rule.profile, file)?));
+    }
+    // Settings do not depend on each other, so parts that are valid alone are valid together.
+    let mut themes = vec![table.theme.clone()];
+    for part in rules.iter().map(|(_, profile)| profile).chain([&base]) {
+        let part: Profile = part
+            .clone()
+            .try_into()
+            .map_err(|error: toml::de::Error| format!("{FILE}: {}", error.message()))?;
+        check_profile(&part)?;
+        themes.extend(part.theme);
+    }
+    let mut colors = BTreeMap::new();
+    for theme in themes {
+        let names = match theme {
+            ThemeChoice::Always(theme) => vec![theme],
+            ThemeChoice::BySystem { dark, light } => vec![dark, light],
+        };
+        for name in names {
+            if let Entry::Vacant(entry) = colors.entry(name) {
+                let loaded = theme::load(entry.key(), dir)?;
+                entry.insert(loaded);
+            }
+        }
+    }
+    Ok(Looks {
+        theme: table.theme,
+        profile: base,
+        rules,
+        colors,
+    })
+}
+
+fn check_profile(profile: &Profile) -> Result<(), String> {
     let Profile {
-        theme,
         font,
         cursor,
         window,
         pane,
         ..
-    } = profile(file.appearance.profile, &parse(text, FILE)?)?;
-    let theme = theme.unwrap_or(file.appearance.theme);
+    } = profile;
     check("font size", font.size, FONT_SIZES)?;
     check("line height", font.line_height, LINE_HEIGHTS)?;
     for tag in &font.features {
@@ -422,30 +542,24 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         check("window padding", padding, PADDINGS)?;
     }
     check("window opacity", window.opacity, FRACTIONS)?;
-    check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
-    let appearance = |theme: &str| {
-        let colors = theme::load(theme, dir)?;
-        Ok::<_, String>(Arc::new(Appearance {
-            font: font.clone(),
-            cursor: cursor.clone(),
-            window: window.clone(),
-            pane: pane.clone(),
-            colors,
-        }))
+    check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)
+}
+
+fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
+    let file: ConfigFile = parse(text, FILE)?;
+    let looks = looks(file.appearance, &parse(text, FILE)?, dir)?;
+    let outside = |dark| {
+        let focused = None;
+        Arc::new(looks.appearance(&Conditions { dark, focused }))
     };
-    let (dark, light) = match theme {
-        ThemeChoice::Always(theme) => {
-            let always = appearance(&theme)?;
-            (always.clone(), always)
-        }
-        ThemeChoice::BySystem { dark, light } => (appearance(&dark)?, appearance(&light)?),
-    };
+    let (dark, light) = (outside(true), outside(false));
     let terminal = terminal(file.terminal)?;
     let mut keybindings = parse::<ConfigFile>(DEFAULT_KEYMAP, "the default keymap")?.keybindings;
     keybindings.extend(file.keybindings);
     Ok(Config {
         dark,
         light,
+        looks,
         terminal,
         notifications: file.notifications,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
@@ -625,6 +739,46 @@ mod tests {
         let text = "appearance = { profile = \"a\", profiles.a.inherits = \"default\" }";
         let config = load_files("profiles", &[(FILE, text)]);
         assert_eq!(config, Ok(defaults));
+    }
+
+    #[test]
+    fn rules_change_the_profile_where_they_match() {
+        let text = r#"
+            [appearance.profiles.default]
+            font = { family = "Mono", size = 20 }
+            [appearance.profiles.quiet]
+            theme = "null-light"
+            font = { size = 10 }
+            [[appearance.rules]]
+            when = { focused = false }
+            profile = "quiet"
+            [[appearance.rules]]
+            when = { os_appearance = "light" }
+            profile = { font = { size = 30 }, pane = { inactive_dim = 0.5 } }
+            [[appearance.rules]]
+            when = { os_appearance = "dark", focused = true }
+            profile = { cursor = { shape = "bar" } }
+        "#;
+        let config = load_files("rules", &[(FILE, text)]).unwrap();
+        let look = |dark, focused| config.looks.appearance(&Conditions { dark, focused });
+        let defaults = Config::default();
+        assert_eq!(*config.dark, look(true, None));
+        assert_eq!(config.dark.font.size, 20.);
+        assert_eq!(config.light.font.size, 30.);
+
+        let front = look(true, Some(true));
+        assert_eq!(front.cursor.shape, CursorShape::Bar);
+        assert_eq!(front.font, config.dark.font);
+        assert_eq!(front.colors, defaults.dark.colors);
+
+        let back = look(true, Some(false));
+        assert_eq!((back.font.family.as_str(), back.font.size), ("Mono", 10.));
+        assert_eq!(back.colors, defaults.light.colors);
+        assert_eq!(back.cursor.shape, CursorShape::Block);
+
+        // The later rule wins where both set something.
+        let back = look(false, Some(false));
+        assert_eq!((back.font.size, back.pane.inactive_dim), (30., 0.5));
     }
 
     #[test]
@@ -811,6 +965,38 @@ mod tests {
             (
                 config("appearance.profiles.default.pane.inactive_dim = -0.1"),
                 "dimming of inactive panes must be from 0 to 1",
+            ),
+            (
+                config("[[appearance.rules]]\nprofile = \"default\""),
+                "missing field `when`",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen.moon = 1\nprofile = \"default\""),
+                "line 2: ",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen = {}\nprofile = \"none\""),
+                "no profile \"none\"",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen = {}\nprofile.font.sise = 3"),
+                "unknown field `sise`",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen = {}\nprofile.font.size = 0"),
+                "from 4 to 128",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen = {}\nprofile.theme = \"none\""),
+                "themes/none.toml: ",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen = {}\nprofile.theme.dark = \"null-dark\""),
+                "expected a theme name",
+            ),
+            (
+                config("[[appearance.rules]]\nwhen = {}\nprofile.inherits = 3"),
+                "inherits another one by name",
             ),
             (config("terminal.scrollback = 1000001"), "at most 1000000"),
             (config("terminal.scrollback = -1"), "line 1: "),

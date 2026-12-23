@@ -3,10 +3,11 @@
 use crate::{
     notifications,
     palette::{Palette, PaletteEvent},
-    settings,
-    tabs::{OpenTab, Side, Tabs, dividers, neighbour, places},
+    settings::{self, Settings},
+    tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::Titles,
 };
+use config::Appearance;
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, FocusHandle,
@@ -111,6 +112,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_window_appearance(window, |_, _, cx| settings::apply(cx))
+            .detach();
+        cx.observe_global::<Settings>(|this, cx| this.apply_looks(cx))
             .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -241,6 +244,7 @@ impl Workspace {
         // Clicking a pane focuses it without going through `show_active`.
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, window, cx| {
             this.tabs.focus(pane);
+            this.apply_looks(cx);
             this.show_title(window);
             cx.notify();
         });
@@ -253,8 +257,21 @@ impl Workspace {
         self.panes.insert(pane, view);
     }
 
+    /// Call when something that the rules for the appearance look at may have changed.
+    fn apply_looks(&self, cx: &mut Context<Self>) {
+        for tab in self.tabs.list() {
+            for id in tab.layout.panes() {
+                if let Some(pane) = self.panes.get(&id) {
+                    let look = settings::look(id == tab.focused, cx);
+                    pane.view.update(cx, |view, cx| view.set_look(look, cx));
+                }
+            }
+        }
+    }
+
     /// Call after the active tab or its focused pane may have changed.
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_looks(cx);
         if let Some(tab) = self.tabs.active() {
             for pane in tab.layout.panes() {
                 self.fetch_frame(pane, window, cx);
@@ -546,12 +563,16 @@ impl Workspace {
     }
 }
 
-/// What the system shows behind the window.
-fn backdrop(window: &config::Window) -> WindowBackgroundAppearance {
-    match window {
-        window if window.opacity >= 1. => WindowBackgroundAppearance::Opaque,
-        window if window.blur => WindowBackgroundAppearance::Blurred,
-        _ => WindowBackgroundAppearance::Transparent,
+/// What the system shows behind a window with these panes.
+fn backdrop(panes: &[(PaneId, Area, Arc<Appearance>)]) -> WindowBackgroundAppearance {
+    let windows = panes.iter().map(|(_, _, look)| &look.window);
+    let mut translucent = windows.filter(|window| window.opacity < 1.).peekable();
+    if translucent.peek().is_none() {
+        WindowBackgroundAppearance::Opaque
+    } else if translucent.any(|window| window.blur) {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Transparent
     }
 }
 
@@ -559,14 +580,19 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = terminal_view::appearance(cx);
         let colors = &appearance.colors;
-        let backdrop = backdrop(&appearance.window);
+        let places = self.tabs.active().map(|tab| places(&tab.layout));
+        let places = places.into_iter().flatten().filter_map(|(id, at)| {
+            let look = self.panes.get(&id)?.view.read(cx).look().clone();
+            Some((id, at, look))
+        });
+        let places: Vec<_> = places.collect();
+        let backdrop = backdrop(&places);
         if backdrop != self.backdrop {
             window.set_background_appearance(backdrop);
             self.backdrop = backdrop;
         }
         let focused = self.focused_pane();
-        let places = self.tabs.active().map(|tab| places(&tab.layout));
-        let panes = places.into_iter().flatten().filter_map(|(id, at)| {
+        let panes = places.into_iter().filter_map(|(id, at, look)| {
             let view = self.panes.get(&id)?.view.clone();
             let pane = div()
                 .absolute()
@@ -574,6 +600,7 @@ impl Render for Workspace {
                 .top(relative(at.y))
                 .w(relative(at.width))
                 .h(relative(at.height))
+                .bg(Hsla::from(rgb(look.colors.background)).opacity(look.window.opacity))
                 .border_color(rgb(colors.border))
                 .when(at.x > 0., |pane| pane.border_l_1())
                 .when(at.y > 0., |pane| pane.border_t_1())
@@ -582,7 +609,7 @@ impl Render for Workspace {
                     div()
                         .size_full()
                         .when(Some(id) != focused, |content| {
-                            content.opacity(1. - appearance.pane.inactive_dim)
+                            content.opacity(1. - look.pane.inactive_dim)
                         })
                         .child(view),
                 );
@@ -636,7 +663,10 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(Hsla::from(rgb(colors.background)).opacity(appearance.window.opacity))
+            // Translucent panes would show it through.
+            .when(backdrop == WindowBackgroundAppearance::Opaque, |window| {
+                window.bg(rgb(colors.background))
+            })
             .on_action(cx.listener(|this, _: &NewWindow, _, _| this.open_window()))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
@@ -871,6 +901,38 @@ mod tests {
             assert!(start.elapsed() < PATIENCE, "{text} is not on screen");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[gpui::test]
+    fn rules_follow_the_focused_pane(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rule = "[[appearance.rules]]\nwhen.focused = false\nprofile.font.size = 20\n";
+        std::fs::write(dir.join("config.toml"), rule).unwrap();
+        let (client, mux) = start("rules", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        let sizes = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| {
+                let panes = this.tabs.active().unwrap().layout.panes();
+                let size = |pane| this.panes[pane].view.read(cx).look().font.size;
+                panes.iter().map(size).collect::<Vec<_>>()
+            })
+        };
+        wait_for(&workspace, cx, &[1], (0, 0));
+        assert_eq!(sizes(cx), [13.]);
+        cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+        wait_for(&workspace, cx, &[2], (0, 1));
+        assert_eq!(sizes(cx), [20., 13.]);
+        cx.simulate_keystrokes(key("cmd-alt-left", "ctrl-alt-left"));
+        wait_for(&workspace, cx, &[2], (0, 0));
+        assert_eq!(sizes(cx), [13., 20.]);
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]
