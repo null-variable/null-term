@@ -13,6 +13,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::ErrorKind,
     ops::RangeInclusive,
     path::{Path, PathBuf},
@@ -318,10 +319,10 @@ pub struct TabBar {
     pub position: TabBarPosition,
     /// The same for all panes.
     pub width: TabWidth,
-    /// Marks the tab whose focused pane has this setting.
-    #[serde(deserialize_with = "theme::color")]
-    #[schemars(schema_with = "theme::color_schema")]
-    pub color: Option<u32>,
+    /// Marks the tab whose focused pane has this setting. `auto` picks one of the theme's colors
+    /// for each directory.
+    #[schemars(schema_with = "tab_color_schema")]
+    pub color: Option<TabColor>,
     /// For tabs and windows, with `{title}`, `{process}` and `{cwd}` of the focused pane.
     /// `{cwd_short}` is only the name of the directory.
     pub title: String,
@@ -353,6 +354,43 @@ pub enum TabWidth {
     Content,
     /// The tabs share the whole bar.
     Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum TabColor {
+    Auto,
+    Fixed(u32),
+}
+
+impl TryFrom<String> for TabColor {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        if text == "auto" {
+            return Ok(Self::Auto);
+        }
+        theme::Color::try_from(text).map(|color| Self::Fixed(color.0))
+    }
+}
+
+fn tab_color_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "pattern": "^(auto|#[0-9a-fA-F]{6})$" })
+}
+
+impl TabColor {
+    /// `None` if the color depends on a directory that is not known.
+    pub fn resolve(self, cwd: Option<&Path>, colors: &Colors) -> Option<u32> {
+        match self {
+            Self::Fixed(color) => Some(color),
+            Self::Auto => {
+                let mut hasher = DefaultHasher::new();
+                cwd?.hash(&mut hasher);
+                // Red to cyan, without black and white.
+                Some(colors.palette[1 + (hasher.finish() % 6) as usize])
+            }
+        }
+    }
 }
 
 impl TabBar {
@@ -1277,7 +1315,7 @@ mod tests {
         );
         assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);
         assert_eq!(config.dark.tab_bar.width, TabWidth::Full);
-        assert_eq!(config.dark.tab_bar.color, Some(0x070809));
+        assert_eq!(config.dark.tab_bar.color, Some(TabColor::Fixed(0x070809)));
         // What a program puts in its title is not a template.
         let title = config.dark.tab_bar.title("{process} }{", "vim", None);
         assert_eq!(title, "vim: {process} }{");
@@ -1391,6 +1429,28 @@ mod tests {
 
         assert_eq!(running("vim", true, Some(true)).font.size, 40.);
         assert_eq!(running("vim", true, Some(false)).font.size, 10.);
+    }
+
+    #[test]
+    fn automatic_tab_colors_depend_on_the_directory() {
+        let text = "appearance.profiles.default.tab_bar.color = \"auto\"";
+        let config = load_files("tab-color", &[(FILE, text)]).unwrap();
+        let color = config.dark.tab_bar.color.unwrap();
+        let colors = &config.dark.colors;
+        let of = |cwd: &str| color.resolve(Some(Path::new(cwd)), colors).unwrap();
+        assert_eq!(color.resolve(None, colors), None);
+        assert_eq!(of("/work/0"), of("/work/0"));
+        let picked: Vec<_> = (0..50).map(|n| of(&format!("/work/{n}"))).collect();
+        assert!(
+            picked
+                .iter()
+                .all(|color| colors.palette[1..7].contains(color))
+        );
+        assert!(picked.iter().any(|color| *color != picked[0]));
+        assert_eq!(
+            TabColor::Fixed(0x010203).resolve(None, colors),
+            Some(0x010203)
+        );
     }
 
     #[test]

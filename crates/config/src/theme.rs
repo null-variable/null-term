@@ -109,7 +109,7 @@ struct Surface {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(try_from = "String")]
-struct Color(u32);
+pub(crate) struct Color(pub(crate) u32);
 
 impl TryFrom<String> for Color {
     type Error = String;

@@ -603,7 +603,11 @@ impl Workspace {
                 .iter()
                 .any(|pane| self.panes.get(pane).is_some_and(|pane| pane.attention));
             let focused = self.panes.get(&tab.focused);
-            let color = focused.and_then(|pane| pane.view.read(cx).look().tab_bar.color);
+            let color = focused.and_then(|pane| {
+                let look = pane.view.read(cx).look();
+                let color = look.tab_bar.color?;
+                color.resolve(pane.program.cwd.as_deref(), &look.colors)
+            });
             let line = color.map(|color| {
                 let line = div().absolute().left_0().right_0().h(px(2.)).bg(rgb(color));
                 if at_bottom {
