@@ -5,7 +5,18 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io::Read};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
+    time::Duration,
+};
+use ureq::Agent;
+
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// What a channel offers, as published in its `manifest-<channel>.json`.
 /// Unknown fields are ignored, so that later releases can add some.
@@ -36,7 +47,35 @@ pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Servers learn the version and the platform from this, and nothing else about the user.
+fn agent(timeout: Duration) -> Agent {
+    let config = Agent::config_builder()
+        .user_agent(format!(
+            "null-term/{} ({})",
+            env!("CARGO_PKG_VERSION"),
+            platform()
+        ))
+        .timeout_connect(Some(MANIFEST_TIMEOUT))
+        .timeout_global(Some(timeout));
+    config.build().into()
+}
+
 impl Manifest {
+    /// Gets the manifest at `url`, whose signature is next to it in a `.sig` file.
+    pub fn fetch(url: &str, key: &VerifyingKey) -> Result<Self> {
+        let agent = agent(MANIFEST_TIMEOUT);
+        let get = |url: &str| -> Result<Vec<u8>> {
+            let mut response = agent
+                .get(url)
+                .call()
+                .with_context(|| format!("could not get {url}"))?;
+            let body = response.body_mut().with_config().limit(MAX_MANIFEST_BYTES);
+            body.read_to_vec()
+                .with_context(|| format!("could not read {url}"))
+        };
+        Self::verify(&get(url)?, &get(&format!("{url}.sig"))?, key)
+    }
+
     /// Reads nothing from `json` before its signature turns out to be right.
     pub fn verify(json: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Self> {
         let signature = Signature::from_slice(signature).context("malformed signature")?;
@@ -65,8 +104,36 @@ impl Manifest {
 }
 
 impl Package {
+    /// Puts the package at `file`, which exists afterwards only if it is the right one.
+    pub fn download(&self, file: &Path) -> Result<()> {
+        // Left by an earlier run.
+        if let Ok(existing) = File::open(file)
+            && self.copy(existing, io::sink()).is_ok()
+        {
+            return Ok(());
+        }
+        let response = agent(DOWNLOAD_TIMEOUT)
+            .get(&self.url)
+            .call()
+            .with_context(|| format!("could not get {}", self.url))?;
+        let mut part = file.as_os_str().to_owned();
+        part.push(".part");
+        let part = Path::new(&part);
+        let result = File::create(part)
+            .context("could not create the download")
+            .and_then(|mut to| {
+                self.copy(response.into_body().into_reader(), &mut to)?;
+                to.sync_all().context("could not write the download")
+            })
+            .and_then(|()| fs::rename(part, file).context("could not keep the download"));
+        if result.is_err() {
+            let _ = fs::remove_file(part);
+        }
+        result
+    }
+
     /// Fails unless `download` is exactly the file that the manifest describes.
-    pub fn verify(&self, download: impl Read) -> Result<()> {
+    fn copy(&self, download: impl Read, mut to: impl Write) -> Result<()> {
         // One byte more than expected is enough to tell that it is too long.
         let mut download = download.take(self.size.saturating_add(1));
         let mut hasher = Sha256::new();
@@ -76,10 +143,12 @@ impl Package {
             let read = match download.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error).context("could not read the download"),
             };
             hasher.update(&buffer[..read]);
+            to.write_all(&buffer[..read])
+                .context("could not write the download")?;
             size += read as u64;
         }
         ensure!(size == self.size, "the download has the wrong size");
@@ -97,6 +166,11 @@ impl Package {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread,
+    };
 
     const JSON: &str = r#"{
         "version": "0.5.0",
@@ -172,9 +246,78 @@ mod tests {
     #[test]
     fn only_the_described_file_is_accepted() {
         let package = &manifest().packages["macos-aarch64"];
-        assert!(package.verify(&b"abc"[..]).is_ok());
-        assert!(package.verify(&b"abd"[..]).is_err());
-        assert!(package.verify(&b"ab"[..]).is_err());
-        assert!(package.verify(&b"abcd"[..]).is_err());
+        let accepts = |download: &[u8]| package.copy(download, io::sink()).is_ok();
+        assert!(accepts(b"abc"));
+        assert!(!accepts(b"abd"));
+        assert!(!accepts(b"ab"));
+        assert!(!accepts(b"abcd"));
+    }
+
+    /// Answers one request for each of `files`, and returns the address.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for _ in 0..files.len() {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let path = request.split(' ').nth(1).unwrap();
+                let found = files.iter().find(|(name, _)| *name == path);
+                let (status, body) = match found {
+                    Some((_, body)) => ("200 OK", &body[..]),
+                    None => ("404 Not Found", &b""[..]),
+                };
+                let length = body.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn a_manifest_is_fetched_with_its_signature() {
+        let signer = SigningKey::from_bytes(&[1; 32]);
+        let signature = signer.sign(JSON.as_bytes()).to_bytes().to_vec();
+        let address = serve(vec![
+            ("/manifest.json", JSON.into()),
+            ("/manifest.json.sig", signature),
+        ]);
+        let url = format!("{address}/manifest.json");
+        let fetched = Manifest::fetch(&url, &signer.verifying_key());
+        assert_eq!(fetched.unwrap(), manifest());
+
+        let address = serve(vec![("/other", Vec::new())]);
+        let url = format!("{address}/manifest.json");
+        assert!(Manifest::fetch(&url, &signer.verifying_key()).is_err());
+    }
+
+    #[test]
+    fn only_a_right_download_is_kept() {
+        let dir = std::env::temp_dir().join(format!("null-term-updater-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("package");
+        let mut package = manifest().packages["macos-aarch64"].clone();
+
+        package.url = serve(vec![("/", b"abd".to_vec())]);
+        assert!(package.download(&file).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Also replaces a wrong file that is already there.
+        fs::write(&file, "old").unwrap();
+        package.url = serve(vec![("/", b"abc".to_vec())]);
+        package.download(&file).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // The server is gone by now, so this uses the file.
+        package.download(&file).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
