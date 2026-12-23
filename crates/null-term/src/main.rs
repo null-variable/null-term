@@ -7,17 +7,25 @@ mod tabs;
 mod windows;
 mod workspace;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use ipc::Listener;
-use std::io::ErrorKind;
+use std::{io::ErrorKind, path::Path};
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),
         ["mux"] => run_mux(),
-        _ => bail!("usage: null-term [mux]"),
+        ["theme", "import", file] => import_theme(Path::new(file)),
+        _ => bail!("usage: null-term [mux | theme import <file>]"),
     }
+}
+
+fn import_theme(file: &Path) -> Result<()> {
+    let dir = config::dir().context("found no directory for the settings")?;
+    let name = config::import_theme(file, &dir).map_err(Error::msg)?;
+    println!("Imported. To use it, set this in config.toml:\n\n[appearance]\ntheme = \"{name}\"");
+    Ok(())
 }
 
 fn run_mux() -> Result<()> {

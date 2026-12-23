@@ -1,7 +1,9 @@
 //! Reads `config.toml` and the theme files next to it.
 
+mod import;
 mod theme;
 
+pub use import::import_theme;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, btree_map::Entry},

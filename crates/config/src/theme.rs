@@ -93,6 +93,21 @@ impl TryFrom<String> for Color {
     }
 }
 
+pub fn built_in(name: &str) -> Option<&'static str> {
+    Some(match name {
+        DARK => include_str!("../../../assets/themes/null-dark.toml"),
+        LIGHT => include_str!("../../../assets/themes/null-light.toml"),
+        "null-high-contrast-dark" => {
+            include_str!("../../../assets/themes/null-high-contrast-dark.toml")
+        }
+        "null-high-contrast-light" => {
+            include_str!("../../../assets/themes/null-high-contrast-light.toml")
+        }
+        "null-color-blind" => include_str!("../../../assets/themes/null-color-blind.toml"),
+        _ => return None,
+    })
+}
+
 pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {
     // From the theme itself to the built-in one it builds on.
     let mut names = Vec::new();
@@ -103,20 +118,7 @@ pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {
             return Err(format!("the theme \"{name}\" inherits itself"));
         }
         let file = format!("themes/{name}.toml");
-        let built_in = match name.as_str() {
-            DARK => Some(include_str!("../../../assets/themes/null-dark.toml")),
-            LIGHT => Some(include_str!("../../../assets/themes/null-light.toml")),
-            "null-high-contrast-dark" => Some(include_str!(
-                "../../../assets/themes/null-high-contrast-dark.toml"
-            )),
-            "null-high-contrast-light" => Some(include_str!(
-                "../../../assets/themes/null-high-contrast-light.toml"
-            )),
-            "null-color-blind" => {
-                Some(include_str!("../../../assets/themes/null-color-blind.toml"))
-            }
-            _ => None,
-        };
+        let built_in = built_in(&name);
         let theme: ThemeFile = match built_in {
             Some(text) => crate::parse(text, &file)?,
             None => {
@@ -195,7 +197,7 @@ fn luminance(color: u32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-fn luma(color: u32) -> u32 {
+pub fn luma(color: u32) -> u32 {
     let [_, r, g, b] = color.to_be_bytes().map(u32::from);
     r * 3 + g * 6 + b
 }
