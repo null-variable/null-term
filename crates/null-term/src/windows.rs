@@ -83,6 +83,13 @@ fn present_without_waiting(window: &gpui::Window) {
     }
 }
 
+/// Stops animations when the system settings ask for less motion.
+#[cfg(target_os = "macos")]
+fn follow_motion_setting(cx: &mut App) {
+    let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    cx.set_reduce_motion(workspace.accessibilityDisplayShouldReduceMotion());
+}
+
 impl Windows {
     async fn handle_event(&mut self, event: Option<Event>, cx: &mut AsyncApp) {
         if let Some(Event::LayoutChanged { tabs }) = event {
@@ -155,7 +162,13 @@ impl Windows {
         let opening = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "macos")]
             present_without_waiting(window);
-            cx.new(|cx| Workspace::new(client, id, tabs, &programs, window, cx))
+            cx.new(|cx| {
+                // The setting may have changed while another app was in front.
+                #[cfg(target_os = "macos")]
+                cx.observe_window_activation(window, |_, _, cx| follow_motion_setting(cx))
+                    .detach();
+                Workspace::new(client, id, tabs, &programs, window, cx)
+            })
         });
         match opening.await {
             Ok(handle) => self.open.push((id, handle)),

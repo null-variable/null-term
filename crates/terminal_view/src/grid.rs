@@ -6,19 +6,26 @@ use crate::{
 };
 use config::{Appearance, Config};
 use gpui::{
-    App, BorderStyle, Bounds, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Point,
-    ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font, outline, point, px, rgb,
-    size,
+    App, BorderStyle, Bounds, ContentMask, Font, FontFallbacks, FontFeatures, FontWeight, Hsla,
+    Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font, outline,
+    point, px, rgb, size,
 };
 use mux_protocol::{
     CommandEnd, Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style,
     TextPoint, TextRange,
 };
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use unicode_width::UnicodeWidthChar;
 
 /// Characters that end a word, besides blanks.
 const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
+
+/// How long a smooth cursor takes to reach its new place.
+const SLIDE_TIME: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -67,6 +74,8 @@ pub struct Grid {
     pub cursor: Option<Cursor>,
     /// The cursor is in the part of its blinking where it does not show.
     pub blinked_off: bool,
+    /// The last move of a smooth cursor. Without one, it appears in place.
+    slide: Option<Slide>,
     pub modes: Modes,
     pub scroll: ScrollInfo,
     pub selection: Option<Selection>,
@@ -86,6 +95,7 @@ impl Default for Grid {
             version: FrameVersion::default(),
             cursor: None,
             blinked_off: false,
+            slide: None,
             modes: Modes::default(),
             scroll: ScrollInfo::default(),
             selection: None,
@@ -95,6 +105,49 @@ impl Default for Grid {
             lines: Vec::new(),
             appearance: Config::default().dark,
         }
+    }
+}
+
+/// A move of the cursor, in columns and rows.
+struct Slide {
+    from: (f32, f32),
+    to: (u16, u16),
+    started: Instant,
+}
+
+impl Slide {
+    /// How far the cursor still is from `to`. Starts another move when that is a new place.
+    fn follow(slide: &mut Option<Self>, to: (u16, u16), now: Instant) -> (f32, f32) {
+        let place = (f32::from(to.0), f32::from(to.1));
+        let from = match slide {
+            None => place,
+            Some(slide) => {
+                let left = slide.left(now);
+                if slide.to == to {
+                    return left;
+                }
+                (
+                    f32::from(slide.to.0) + left.0,
+                    f32::from(slide.to.1) + left.1,
+                )
+            }
+        };
+        *slide = Some(Self {
+            from,
+            to,
+            started: now,
+        });
+        (from.0 - place.0, from.1 - place.1)
+    }
+
+    fn left(&self, now: Instant) -> (f32, f32) {
+        let passed = now.duration_since(self.started).as_secs_f32() / SLIDE_TIME.as_secs_f32();
+        // Fast at first, then slower.
+        let left = (1. - passed.min(1.)).powi(3);
+        (
+            (self.from.0 - f32::from(self.to.0)) * left,
+            (self.from.1 - f32::from(self.to.1)) * left,
+        )
     }
 }
 
@@ -128,6 +181,10 @@ impl Grid {
         let renumbered = frame.cols != self.cols
             || frame.modes.alt_screen != self.modes.alt_screen
             || frame.scroll.history < self.scroll.history;
+        // The text jumps, so the cursor goes with it.
+        if renumbered || frame.scroll.offset != self.scroll.offset {
+            self.slide = None;
+        }
         self.version = frame.version;
         self.cursor = frame.cursor;
         self.modes = frame.modes;
@@ -365,13 +422,16 @@ impl Grid {
         }
         let Some(cursor) = self.cursor else { return };
         match preedit {
-            Some(text) => self.paint_preedit(text, cursor, origin, cell, window, cx),
+            Some(text) => {
+                self.slide = None;
+                self.paint_preedit(text, cursor, origin, cell, window, cx);
+            }
             None => self.paint_cursor(cursor, origin, cell, focused, window, cx),
         }
     }
 
     fn paint_cursor(
-        &self,
+        &mut self,
         cursor: Cursor,
         origin: Point<Pixels>,
         cell: Cell,
@@ -386,7 +446,18 @@ impl Grid {
         let (col, cols) = under
             .as_ref()
             .map_or((cursor.col, 1), |under| (under.col, under.cols));
-        let bounds = cell.bounds(origin, (col, cursor.row), cols, window.scale_factor());
+        let place = cell.bounds(origin, (col, cursor.row), cols, window.scale_factor());
+        let mut bounds = place;
+        let smooth = self.appearance.cursor.smooth && focused && !cx.reduce_motion();
+        if smooth && cursor.shape != CursorShape::Hidden {
+            let left = Slide::follow(&mut self.slide, (col, cursor.row), Instant::now());
+            if left != (0., 0.) {
+                bounds.origin += point(cell.width * left.0, cell.height * left.1);
+                window.request_animation_frame();
+            }
+        } else {
+            self.slide = None;
+        }
         let colors = &self.appearance.colors;
         let color = Hsla::from(rgb(colors.cursor));
         let text_color = rgb(colors.cursor_text).into();
@@ -414,8 +485,11 @@ impl Grid {
                         &self.appearance.font,
                         window,
                     );
-                    paint_text(&text, origin, (col, cursor.row), cell, window, cx);
-                    paint_decorations(&under.style, text_color, bounds, window);
+                    // On its way, the block covers only a part of the character or none.
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        paint_text(&text, origin, (col, cursor.row), cell, window, cx);
+                        paint_decorations(&under.style, text_color, place, window);
+                    });
                 }
             }
             config::CursorShape::Bar => {
@@ -920,6 +994,33 @@ mod tests {
         assert_eq!(span(2.5, Unit::Word), (2, 3));
         assert_eq!(span(10.5, Unit::Word), (10, 11));
         assert_eq!(span(3., Unit::Line), (0, 12));
+    }
+
+    #[test]
+    fn a_smooth_cursor_slides_from_where_it_is() {
+        let start = Instant::now();
+        let mut slide = None;
+        let mut follow = |to, time| Slide::follow(&mut slide, to, start + time);
+        assert_eq!(follow((2, 1), Duration::ZERO), (0., 0.));
+        assert_eq!(follow((12, 1), SLIDE_TIME), (-10., 0.));
+        let (left, _) = follow((12, 1), SLIDE_TIME * 3 / 2);
+        assert!(-10. < left && left < 0., "{left}");
+        // Another move in between goes on from there.
+        let (turned, down) = follow((2, 2), SLIDE_TIME * 3 / 2);
+        assert!((turned - (10. + left)).abs() < 0.001, "{turned}");
+        assert_eq!(down, -1.);
+        assert_eq!(follow((2, 2), SLIDE_TIME * 5 / 2), (0., 0.));
+    }
+
+    #[test]
+    fn a_smooth_cursor_does_not_slide_when_the_text_scrolls() {
+        let mut grid = Grid::default();
+        grid.apply(screen(5, 0, vec![line("a"), line("b")]));
+        Slide::follow(&mut grid.slide, (0, 0), Instant::now());
+        grid.apply(screen(5, 0, vec![line("a"), line("c")]));
+        assert!(grid.slide.is_some());
+        grid.apply(screen(5, 1, vec![line("a"), line("c")]));
+        assert!(grid.slide.is_none());
     }
 
     #[test]

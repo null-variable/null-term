@@ -154,6 +154,8 @@ pub struct Cursor {
     pub blink: bool,
     /// How long the cursor stays on, and then off, in milliseconds.
     pub blink_interval: f32,
+    /// Slides to its new place instead of jumping, unless the system asks for less motion.
+    pub smooth: bool,
 }
 
 impl Default for Cursor {
@@ -164,6 +166,7 @@ impl Default for Cursor {
             thickness: 2.,
             blink: false,
             blink_interval: 500.,
+            smooth: false,
         }
     }
 }
@@ -952,7 +955,7 @@ mod tests {
             [appearance.profiles.default]
             font = { size = 10 }
             [appearance.profiles.big]
-            cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600 }
+            cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20] }
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
@@ -1002,6 +1005,7 @@ mod tests {
                 thickness: 3.,
                 blink: true,
                 blink_interval: 600.,
+                smooth: true,
             }
         );
         assert_eq!(
