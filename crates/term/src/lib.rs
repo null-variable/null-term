@@ -19,8 +19,8 @@ use alacritty_terminal::{
     vte::ansi::{Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor},
 };
 use mux_protocol::{
-    Color, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run, RunKind,
-    ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
+    Color, CommandEnd, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run,
+    RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
 };
 use packed::PackedRow;
 use search::SearchText;
@@ -28,7 +28,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// How many lines a new terminal keeps above the screen.
@@ -79,7 +79,9 @@ fn options(scrollback: usize) -> Config {
 struct Command {
     /// Empty if the shell does not tell.
     text: String,
-    failed: bool,
+    started: Option<Instant>,
+    /// The exit code, if the shell tells, and how long the command ran.
+    end: Option<(Option<i64>, Duration)>,
 }
 
 pub struct Terminal {
@@ -231,16 +233,16 @@ impl Terminal {
             cwd = osc::cwd(osc).or(cwd.take());
             marks.extend(osc::mark(osc).map(|mark| (mark, end)));
         });
-        let (mut start, mut failed) = (0, false);
+        let (mut start, mut ended) = (0, false);
         for (mark, end) in marks {
             self.parser.advance(&mut self.term, &bytes[start..end]);
-            failed |= self.mark(mark);
+            ended |= self.mark(mark);
             start = end;
         }
         self.parser.advance(&mut self.term, &bytes[start..]);
         self.trim_packed();
         self.stamp_damage();
-        if failed {
+        if ended {
             // The prompt may be anywhere on the screen.
             self.row_versions.fill(self.version);
         }
@@ -249,10 +251,10 @@ impl Terminal {
         events
     }
 
-    /// Applies to what the program writes from here on. Returns whether a command failed.
+    /// Applies to what the program writes from here on. Returns whether a command ended.
     fn mark(&mut self, mark: osc::Mark) -> bool {
         let mut link = None;
-        let mut has_failed = false;
+        let mut has_ended = false;
         match mark {
             // Shells repeat this when they draw the same prompt again.
             osc::Mark::Prompt => {
@@ -262,25 +264,27 @@ impl Terminal {
             // Shells may repeat this to add the command.
             osc::Mark::Output(text) => {
                 let prompt = *self.running.get_or_insert(self.prompt);
+                let command = self.command_mut(prompt);
+                command.started.get_or_insert_with(Instant::now);
                 if let Some(text) = text {
-                    self.command_mut(prompt).text = text;
+                    command.text = text;
                 }
                 self.prompt += 1;
             }
-            osc::Mark::End { failed } => {
+            osc::Mark::End(code) => {
                 // Without a command, shells repeat the exit code of the last one.
-                if let Some(prompt) = self.running.take()
-                    && failed
-                {
-                    has_failed = true;
-                    self.command_mut(prompt).failed = true;
+                if let Some(prompt) = self.running.take() {
+                    has_ended = true;
+                    let command = self.command_mut(prompt);
+                    let duration = command.started.map(|started| started.elapsed());
+                    command.end = Some((code, duration.unwrap_or_default()));
                 }
                 self.prompt += 1;
             }
         }
         let cursor = &mut self.term.grid_mut().cursor;
         cursor.template.set_hyperlink(link);
-        has_failed
+        has_ended
     }
 
     fn command_mut(&mut self, prompt: u64) -> &mut Command {
@@ -619,12 +623,25 @@ impl Terminal {
                 runs.pop();
             }
         }
-        let failed = !self.commands.is_empty()
-            && osc::find_prompt(&line[..])
-                .and_then(|prompt| prompt.id().parse().ok())
-                .and_then(|prompt: u64| self.commands.get(&prompt))
-                .is_some_and(|command| command.failed);
-        Row { runs, failed }
+        let command = self.command_end(row as i32 - grid.display_offset() as i32);
+        Row { runs, command }
+    }
+
+    /// How the command typed on a line of the grid ended.
+    fn command_end(&self, line: i32) -> Option<CommandEnd> {
+        if self.commands.is_empty() {
+            return None;
+        }
+        let grid = self.term.grid();
+        let prompt = |line| osc::find_prompt(&grid[Line(line)][..]);
+        let here = prompt(line)?;
+        let (exit_code, duration) = self.commands.get(&here.id().parse().ok()?)?.end?;
+        let has_above = line > -(grid.history_size() as i32);
+        Some(CommandEnd {
+            exit_code,
+            duration_ms: duration.as_millis() as u64,
+            first_row: !has_above || prompt(line - 1).as_ref() != Some(&here),
+        })
     }
 
     fn stamp_damage(&mut self) {
@@ -988,23 +1005,44 @@ mod tests {
     }
 
     #[test]
-    fn prompts_of_failed_commands_are_marked() {
+    fn prompts_show_how_their_commands_ended() {
         let mut term = terminal(20, 8);
-        let failed = |term: &Terminal, since| -> Vec<String> {
+        let ended = |term: &Terminal, since| -> Vec<(String, Option<i64>, bool)> {
             let changed = term.frame(since).changed;
-            let failed = changed.iter().filter(|(_, row)| row.failed);
-            failed.map(|(_, row)| text(row)).collect()
+            let ended = changed
+                .iter()
+                .filter_map(|(_, row)| Some((row, row.command?)));
+            ended
+                .map(|(row, end)| (text(row), end.exit_code, end.first_row))
+                .collect()
         };
+        let end = |text: &str, code, first| (text.to_owned(), code, first);
         let prompt = "\x1b]133;A\x07$ ";
         let run = "\r\n\x1b]133;C\x07out\r\n";
         term.advance(format!("{prompt}bad{run}").as_bytes());
+        assert_eq!(ended(&term, 0), [], "still running");
         let before = term.frame(0).version;
-        term.advance(b"\x1b]133;D;1\x07");
-        assert_eq!(failed(&term, before), ["$ bad"]);
+        std::thread::sleep(Duration::from_millis(20));
+        // Repeated to add the command, which does not start the clock again.
+        term.advance(b"\x1b]133;C;cmdline_url=bad\x07\x1b]133;D;1\x07");
+        assert_eq!(ended(&term, before), [end("$ bad", Some(1), true)]);
+        let row = &term.frame(0).changed[0].1;
+        assert!(row.command.unwrap().duration_ms >= 20);
         // Nothing ran at the second prompt, and the last command has no exit code.
         term.advance(format!("{prompt}\r\n\x1b]133;D;1\x07{prompt}good{run}").as_bytes());
         term.advance(format!("\x1b]133;D;0\x07{prompt}odd{run}\x1b]133;D\x07").as_bytes());
-        assert_eq!(failed(&term, 0), ["$ bad"]);
+        let all = [
+            end("$ bad", Some(1), true),
+            end("$ good", Some(0), true),
+            end("$ odd", None, true),
+        ];
+        assert_eq!(ended(&term, 0), all);
+
+        // A prompt over two rows.
+        let mut term = terminal(20, 8);
+        term.advance(format!("\x1b]133;A\x07~/dir\r\n$ x{run}\x1b]133;D;0\x07").as_bytes());
+        let rows = [end("~/dir", Some(0), true), end("$ x", Some(0), false)];
+        assert_eq!(ended(&term, 0), rows);
     }
 
     #[test]

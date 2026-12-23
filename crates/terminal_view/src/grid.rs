@@ -10,8 +10,8 @@ use gpui::{
     SharedString, TextAlign, TextRun, Window, fill, font, outline, point, px, rgb, size,
 };
 use mux_protocol::{
-    Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style, TextPoint,
-    TextRange,
+    CommandEnd, Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style,
+    TextPoint, TextRange,
 };
 use std::{rc::Rc, sync::Arc};
 use unicode_width::UnicodeWidthChar;
@@ -125,6 +125,12 @@ impl Grid {
         self.cursor = frame.cursor;
         self.modes = frame.modes;
         self.scroll = frame.scroll;
+        if frame.cols != self.cols {
+            // How commands ended is shown at the right edge.
+            for line in &mut self.lines {
+                line.layout = None;
+            }
+        }
         self.cols = frame.cols;
         self.lines.resize(frame.rows as usize, Line::default());
         for (index, row) in frame.changed {
@@ -280,12 +286,15 @@ impl Grid {
         let appearance = self.appearance.clone();
         let colors = &appearance.colors;
         let scale = window.scale_factor();
+        let cols = self.cols;
         let layouts: Vec<_> = self
             .lines
             .iter_mut()
             .map(|line| {
                 line.layout
-                    .get_or_insert_with(|| Rc::new(shape_row(&line.row, cell, &appearance, window)))
+                    .get_or_insert_with(|| {
+                        Rc::new(shape_row(&line.row, cols, cell, &appearance, window))
+                    })
                     .clone()
             })
             .collect();
@@ -295,17 +304,20 @@ impl Grid {
                 window.paint_quad(fill(bounds, *color));
             }
         }
-        // In the padding next to the prompts of failed commands.
-        for (row, _) in self
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.row.failed)
-        {
+        // In the padding next to the prompts.
+        for (row, line) in self.lines.iter().enumerate() {
+            let Some(end) = line.row.command else {
+                continue;
+            };
+            let color = match end.exit_code {
+                None => continue,
+                Some(0) => colors.palette[2],
+                Some(_) => colors.palette[1],
+            };
             let row = cell.bounds(origin, (0, row as u16), 1, scale);
             let start = point(row.left() - px(8.), row.top());
             let bar = Bounds::new(start, size(px(3.), row.size.height));
-            window.paint_quad(fill(bar, rgb(colors.palette[1])));
+            window.paint_quad(fill(bar, rgb(color)));
         }
         for (index, range) in self.matches.iter().enumerate() {
             let color = if index == self.current_match {
@@ -463,7 +475,13 @@ fn character_at(row: &Row, col: u16) -> Option<Character> {
     })
 }
 
-fn shape_row(row: &Row, cell: Cell, appearance: &Appearance, window: &Window) -> LineLayout {
+fn shape_row(
+    row: &Row,
+    cols: u16,
+    cell: Cell,
+    appearance: &Appearance,
+    window: &Window,
+) -> LineLayout {
     let mut layout = LineLayout {
         backgrounds: Vec::new(),
         texts: Vec::new(),
@@ -505,7 +523,52 @@ fn shape_row(row: &Row, cell: Cell, appearance: &Appearance, window: &Window) ->
         );
         layout.texts.push((run.col, text));
     }
+    if let Some((col, text)) = row.command.and_then(|end| place_end(row, end, cols)) {
+        let colors = &appearance.colors;
+        let color = if row.command.is_some_and(|end| end.failed()) {
+            colors.palette[1]
+        } else {
+            colors.palette[8]
+        };
+        let (style, color) = (Style::default(), rgb(color).into());
+        let text = shape_text(
+            text,
+            &style,
+            color,
+            Some(cell.width),
+            &appearance.font,
+            window,
+        );
+        layout.texts.push((col, text));
+    }
     layout
+}
+
+/// What to show at the right edge about a command that ended, and its column. `None` if the prompt
+/// leaves no room.
+fn place_end(row: &Row, end: CommandEnd, cols: u16) -> Option<(u16, String)> {
+    if !end.first_row {
+        return None;
+    }
+    let time = duration(end.duration_ms);
+    let text = match end.exit_code {
+        None => time,
+        Some(0) => format!("✓ 0 · {time}"),
+        Some(code) => format!("✗ {code} · {time}"),
+    };
+    let used = row.runs.last().map_or(0, |run| run.col + run.cols);
+    let col = cols.checked_sub(text.chars().count() as u16)?;
+    (col >= used + 2).then_some((col, text))
+}
+
+fn duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0 => format!("{ms}ms"),
+        1..60 => format!("{secs}.{}s", ms % 1000 / 100),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 pub fn shape_text(
@@ -610,6 +673,33 @@ mod tests {
         assert_eq!(at(5), Some(("글".into(), 4, 2)));
         assert_eq!(at(6), Some(("e\u{301}".into(), 6, 1)));
         assert_eq!(at(7), None);
+    }
+
+    #[test]
+    fn command_ends_stay_clear_of_the_prompt() {
+        let place = |text: &str, exit_code, first_row, cols| {
+            let end = CommandEnd {
+                exit_code,
+                duration_ms: 2_790,
+                first_row,
+            };
+            place_end(&line(text), end, cols)
+        };
+        let failed = Some((9, "✗ 101 · 2.7s".into()));
+        assert_eq!(place("$ x", Some(101), true, 21), failed);
+        assert_eq!(
+            place("$ make", Some(0), true, 18),
+            Some((8, "✓ 0 · 2.7s".into()))
+        );
+        assert_eq!(place("$ make", Some(0), true, 17), None);
+        assert_eq!(place("", Some(0), true, 5), None);
+        assert_eq!(place("$ x", Some(0), false, 40), None);
+        assert_eq!(place("$ x", None, true, 40), Some((36, "2.7s".into())));
+        let times = [999, 1_000, 59_999, 60_000, 3_599_999, 3_660_000].map(duration);
+        assert_eq!(
+            times,
+            ["999ms", "1.0s", "59.9s", "1m 00s", "59m 59s", "1h 01m"]
+        );
     }
 
     #[test]

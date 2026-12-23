@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 16;
-pub const MIN_PROTOCOL: u16 = 16;
+pub const PROTOCOL: u16 = 17;
+pub const MIN_PROTOCOL: u16 = 17;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -374,8 +374,24 @@ pub struct Frame {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Row {
     pub runs: Vec<Run>,
-    /// Belongs to the prompt of a shell command that failed.
-    pub failed: bool,
+    /// Set on the prompts of shell commands that ended.
+    pub command: Option<CommandEnd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct CommandEnd {
+    /// `None` if the shell does not tell.
+    pub exit_code: Option<i64>,
+    pub duration_ms: u64,
+    /// Whether this is the first row of the prompt.
+    pub first_row: bool,
+}
+
+impl CommandEnd {
+    pub fn failed(&self) -> bool {
+        self.exit_code.is_some_and(|code| code != 0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

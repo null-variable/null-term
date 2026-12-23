@@ -78,10 +78,8 @@ pub(crate) enum Mark {
     Prompt,
     /// Comes with the command, if the shell tells.
     Output(Option<String>),
-    /// The command ended.
-    End {
-        failed: bool,
-    },
+    /// The command ended, with this exit code if the shell tells.
+    End(Option<i64>),
 }
 
 pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
@@ -96,10 +94,7 @@ pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
         }
         b"D" => {
             let code = parts.next().and_then(|code| std::str::from_utf8(code).ok());
-            let code = code.and_then(|code| code.parse::<i64>().ok());
-            Some(Mark::End {
-                failed: code.is_some_and(|code| code != 0),
-            })
+            Some(Mark::End(code.and_then(|code| code.parse().ok())))
         }
         _ => None,
     }

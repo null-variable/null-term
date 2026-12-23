@@ -522,7 +522,9 @@ fn new_shells_start_where_another_one_is() {
                 let start = Instant::now();
                 loop {
                     let rows = frame(&client, first).changed;
-                    let failed = rows.iter().filter(|(_, row)| row.failed);
+                    let failed = rows
+                        .iter()
+                        .filter(|(_, row)| row.command.is_some_and(|end| end.failed()));
                     let runs = failed.flat_map(|(_, row)| &row.runs);
                     let failed: String = runs.map(|run| run.text.as_str()).collect();
                     assert!(!failed.contains("ved"), "{failed:?} did not fail");

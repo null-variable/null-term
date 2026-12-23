@@ -1,5 +1,5 @@
 {
-  "protocol": 16,
+  "protocol": 17,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1211,14 +1211,20 @@
               "$ref": "#/$defs/Run"
             }
           },
-          "failed": {
-            "description": "Belongs to the prompt of a shell command that failed.",
-            "type": "boolean"
+          "command": {
+            "description": "Set on the prompts of shell commands that ended.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CommandEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
-          "runs",
-          "failed"
+          "runs"
         ]
       },
       "Run": {
@@ -1376,6 +1382,32 @@
             ],
             "additionalProperties": false
           }
+        ]
+      },
+      "CommandEnd": {
+        "type": "object",
+        "properties": {
+          "exit_code": {
+            "description": "`None` if the shell does not tell.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "first_row": {
+            "description": "Whether this is the first row of the prompt.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "duration_ms",
+          "first_row"
         ]
       },
       "Cursor": {
