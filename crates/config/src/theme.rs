@@ -10,6 +10,8 @@ pub struct Colors {
     pub foreground: u32,
     pub background: u32,
     pub cursor: u32,
+    /// Of the character under a block cursor.
+    pub cursor_text: u32,
     pub selection: u32,
     pub palette: [u32; 16],
     pub search_match: u32,
@@ -51,6 +53,7 @@ struct Terminal {
     foreground: Option<Color>,
     background: Option<Color>,
     cursor: Option<Color>,
+    cursor_text: Option<Color>,
     selection_background: Option<Color>,
     palette: Option<[Color; 16]>,
 }
@@ -151,6 +154,7 @@ fn colors(chain: &[ThemeFile]) -> Colors {
     };
     let palette = chain.iter().find_map(|theme| theme.terminal.palette);
     let palette = palette.expect(COMPLETE).map(|color| color.0);
+    let cursor_text = chain.iter().find_map(|theme| theme.terminal.cursor_text);
     let foreground = terminal(|colors| colors.foreground);
     let background = terminal(|colors| colors.background);
     let is_light = luma(background) > luma(foreground);
@@ -159,6 +163,7 @@ fn colors(chain: &[ThemeFile]) -> Colors {
         foreground,
         background,
         cursor: terminal(|colors| colors.cursor),
+        cursor_text: cursor_text.map_or(background, |color| color.0),
         selection: terminal(|colors| colors.selection_background),
         palette,
         search_match: mix(background, palette[3], 0.25),

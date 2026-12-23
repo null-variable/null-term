@@ -1,11 +1,9 @@
 //! The appearance in use, and what the mux's symbolic colors look like in it.
 
-use config::{Appearance, Colors, contrast, mix};
+use config::{Appearance, Bold, Colors, contrast, mix};
 use gpui::{App, Global, Hsla, rgb};
 use mux_protocol::{Color, Style};
 use std::sync::Arc;
-
-const DIM_OPACITY: f32 = 0.6;
 
 struct Current(Arc<Appearance>);
 
@@ -22,18 +20,29 @@ pub fn set_appearance(appearance: Arc<Appearance>, cx: &mut App) {
 }
 
 /// Text color, and the background when it differs from the window's.
-pub fn colors(style: &Style, colors: &Colors, minimum_contrast: f32) -> (Hsla, Option<Hsla>) {
-    let (mut fg, mut bg) = (hex(style.fg, colors), hex(style.bg, colors));
+pub fn colors(
+    style: &Style,
+    appearance: &Appearance,
+    minimum_contrast: f32,
+) -> (Hsla, Option<Hsla>) {
+    let (colors, text) = (&appearance.colors, &appearance.text);
+    let fg = match style.fg {
+        Color::Indexed(index @ 0..=7) if style.bold && text.bold != Bold::Font => {
+            Color::Indexed(index + 8)
+        }
+        fg => fg,
+    };
+    let (mut fg, mut bg) = (hex(fg, colors), hex(style.bg, colors));
     if style.inverse {
         std::mem::swap(&mut fg, &mut bg);
     }
-    let text = Hsla::from(rgb(readable(fg, bg, minimum_contrast)));
-    let text = if style.dim {
-        text.opacity(DIM_OPACITY)
+    let color = Hsla::from(rgb(readable(fg, bg, minimum_contrast)));
+    let color = if style.dim {
+        color.opacity(text.dim_opacity)
     } else {
-        text
+        color
     };
-    (text, (bg != colors.background).then(|| rgb(bg).into()))
+    (color, (bg != colors.background).then(|| rgb(bg).into()))
 }
 
 /// `text`, moved toward white or black only as far as it takes to reach the contrast. Backgrounds
@@ -106,10 +115,38 @@ mod tests {
             inverse: true,
             ..Style::default()
         };
-        let dark = &Config::default().dark.colors;
-        let (fg, bg) = (rgb(dark.foreground).into(), rgb(dark.background).into());
+        let dark = &Config::default().dark;
+        let fg = rgb(dark.colors.foreground).into();
+        let bg = rgb(dark.colors.background).into();
         assert_eq!(colors(&style, dark, 1.), (bg, Some(fg)));
         assert_eq!(colors(&Style::default(), dark, 1.), (fg, None));
+    }
+
+    #[test]
+    fn bold_and_dim_text_look_as_set_up() {
+        let mut look = Appearance::clone(&Config::default().dark);
+        look.colors.palette = std::array::from_fn(|index| index as u32);
+        look.text.dim_opacity = 0.25;
+        let color = |look: &Appearance, fg, bold, dim| {
+            let style = Style {
+                fg,
+                bold,
+                dim,
+                ..Style::default()
+            };
+            colors(&style, look, 1.).0
+        };
+        let plain = |color: u32| Hsla::from(rgb(color));
+        let red = Color::Indexed(1);
+        assert_eq!(color(&look, red, true, false), plain(1));
+        assert_eq!(color(&look, red, false, true), plain(1).opacity(0.25));
+        for bold in [Bold::Bright, Bold::Both] {
+            look.text.bold = bold;
+            assert_eq!(color(&look, red, true, false), plain(9));
+            assert_eq!(color(&look, red, false, false), plain(1));
+            assert_eq!(color(&look, Color::Indexed(9), true, false), plain(9));
+            assert_eq!(color(&look, Color::Rgb(0, 0, 1), true, false), plain(1));
+        }
     }
 
     #[test]
@@ -135,7 +172,7 @@ mod tests {
             bg: Color::Rgb(0, 0, 0),
             ..Style::default()
         };
-        let dark = &Config::default().dark.colors;
+        let dark = &Config::default().dark;
         let expected = rgb(readable(0x000080, 0, 7.)).into();
         assert_eq!(colors(&style, dark, 7.).0, expected);
     }

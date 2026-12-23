@@ -375,7 +375,7 @@ impl Grid {
         let bounds = cell.bounds(origin, (col, cursor.row), cols, window.scale_factor());
         let colors = &self.appearance.colors;
         let color = Hsla::from(rgb(colors.cursor));
-        let background = rgb(colors.background).into();
+        let text_color = rgb(colors.cursor_text).into();
         let settings = &self.appearance.cursor;
         let thickness = px(settings.thickness);
         let shape = match cursor.shape {
@@ -394,14 +394,14 @@ impl Grid {
                     let width = cell.width * cols as f32;
                     let text = shape_text(
                         under.text,
-                        &under.style,
-                        background,
+                        &font_style(&under.style, &self.appearance),
+                        text_color,
                         Some(width),
                         &self.appearance.font,
                         window,
                     );
                     paint_text(&text, origin, (col, cursor.row), cell, window, cx);
-                    paint_decorations(&under.style, background, bounds, window);
+                    paint_decorations(&under.style, text_color, bounds, window);
                 }
             }
             config::CursorShape::Bar => {
@@ -515,7 +515,7 @@ fn shape_row(
         } else {
             appearance.text.minimum_contrast
         };
-        let (color, background) = theme::colors(&run.style, &appearance.colors, contrast);
+        let (color, background) = theme::colors(&run.style, appearance, contrast);
         if let Some(background) = background {
             match layout.backgrounds.last_mut() {
                 Some((col, cols, last)) if *last == background && *col + *cols == run.col => {
@@ -542,7 +542,7 @@ fn shape_row(
         };
         let text = shape_text(
             run.text.clone(),
-            &run.style,
+            &font_style(&run.style, appearance),
             color,
             Some(width),
             &appearance.font,
@@ -570,6 +570,14 @@ fn shape_row(
         layout.texts.push((col, text));
     }
     layout
+}
+
+/// `style` without bold if only colors are to show it.
+fn font_style(style: &Style, appearance: &Appearance) -> Style {
+    Style {
+        bold: style.bold && appearance.text.bold != config::Bold::Bright,
+        ..*style
+    }
 }
 
 /// Lines, blocks, and the separators of Powerline prompts.

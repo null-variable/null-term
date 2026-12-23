@@ -89,12 +89,27 @@ pub struct Text {
     /// Between text and the background of its cell, as WCAG counts it from 1 to 21. Colors that are
     /// too close get lighter or darker. Faint text is still drawn fainter than this.
     pub minimum_contrast: f32,
+    pub bold: Bold,
+    /// Of faint text, from 0 to 1.
+    pub dim_opacity: f32,
+}
+
+/// How bold text stands out.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bold {
+    Font,
+    /// The first eight colors of the palette turn into their bright versions.
+    Bright,
+    Both,
 }
 
 impl Default for Text {
     fn default() -> Self {
         Self {
             minimum_contrast: 1.,
+            bold: Bold::Font,
+            dim_opacity: 0.6,
         }
     }
 }
@@ -638,6 +653,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         }
     }
     check("minimum contrast", text.minimum_contrast, CONTRASTS)?;
+    check("opacity of dim text", text.dim_opacity, FRACTIONS)?;
     check("cursor thickness", cursor.thickness, CURSOR_THICKNESSES)?;
     check(
         "cursor blink interval",
@@ -779,7 +795,7 @@ mod tests {
             window = { padding = [0, 4.5], opacity = 0.9, blur = true }
             pane = { inactive_dim = 0.25, divider = 3 }
             tab_bar = { position = "bottom", title = "{process}: {title}" }
-            text = { minimum_contrast = 4.5 }
+            text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             [appearance.profiles.big.font]
             family = "Mono"
             size = 20.5
@@ -825,7 +841,14 @@ mod tests {
         // What a program puts in its title is not a template.
         let title = config.dark.tab_bar.title("{process} }{", "vim");
         assert_eq!(title, "vim: {process} }{");
-        assert_eq!(config.dark.text.minimum_contrast, 4.5);
+        assert_eq!(
+            config.dark.text,
+            Text {
+                minimum_contrast: 4.5,
+                bold: Bold::Both,
+                dim_opacity: 0.4,
+            }
+        );
     }
 
     #[test]
@@ -957,6 +980,7 @@ mod tests {
             kind = "light"
             [terminal]
             cursor = "#ffffff"
+            cursor_text = "#333333"
             foreground = "#111111"
             [ui]
             border = "#222222"
@@ -969,6 +993,8 @@ mod tests {
         let colors = load_files("inherit", &files).unwrap().dark.colors.clone();
         let light = Config::default().light.colors.clone();
         assert_eq!(colors.cursor, 0x010203);
+        assert_eq!(colors.cursor_text, 0x333333);
+        assert_eq!(light.cursor_text, light.background);
         assert_eq!(colors.foreground, 0x111111);
         assert_eq!(colors.background, light.background);
         assert_eq!(colors.palette, light.palette);
@@ -1127,6 +1153,10 @@ mod tests {
             (
                 config("appearance.profiles.default.text.minimum_contrast = 0"),
                 "minimum contrast must be from 1 to 21",
+            ),
+            (
+                config("appearance.profiles.default.text.dim_opacity = 2"),
+                "opacity of dim text must be from 0 to 1",
             ),
             (
                 config("appearance.profiles.default.pane.divider = 21"),
