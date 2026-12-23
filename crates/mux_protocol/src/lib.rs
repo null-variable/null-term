@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 26;
-pub const MIN_PROTOCOL: u16 = 26;
+pub const PROTOCOL: u16 = 27;
+pub const MIN_PROTOCOL: u16 = 27;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -143,6 +143,11 @@ pub enum Request {
     /// Keeps how the windows look for the next GUI, replacing what was kept before.
     SaveWindows {
         windows: Vec<WindowState>,
+    },
+    /// Announces that another GUI takes over from this one. If none does soon after this one is
+    /// gone, the mux runs the program and arguments in `fallback`.
+    ExpectGui {
+        fallback: Vec<String>,
     },
     /// Asks the mux to close this connection. There is no response.
     Detach,

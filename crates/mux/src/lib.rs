@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::BufReader,
     path::PathBuf,
+    process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{self, Sender},
@@ -27,6 +28,8 @@ use term::TermEvent;
 
 /// How long sessions survive without a GUI.
 pub const REATTACH_GRACE: Duration = Duration::from_secs(60);
+/// How long the GUI that `Request::ExpectGui` announced may take.
+const TAKEOVER_LIMIT: Duration = Duration::from_secs(10);
 const MAX_GRID_SIDE: u16 = 4096;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
@@ -45,6 +48,8 @@ struct State {
     tabs: Vec<Tab>,
     /// What `Request::SaveWindows` set.
     windows: Vec<WindowState>,
+    /// What `Request::ExpectGui` set, until a GUI attaches.
+    fallback: Option<Vec<String>>,
     clients: HashMap<u64, Client>,
     settings: Settings,
     stopping: bool,
@@ -301,17 +306,43 @@ pub fn serve(listener: Listener, socket: PathBuf, grace: Duration) {
             state = mux.changed.wait(state).unwrap();
             continue;
         }
+        let limit = match state.fallback {
+            Some(_) => grace.min(TAKEOVER_LIMIT),
+            None => grace,
+        };
         let (next, wait) = mux
             .changed
-            .wait_timeout_while(state, grace, |state| !state.stopping && !state.has_gui())
+            .wait_timeout_while(state, limit, |state| !state.stopping && !state.has_gui())
             .unwrap();
         state = next;
         if wait.timed_out() {
-            break;
+            // The GUI that it starts gets the whole grace period.
+            match state.fallback.take() {
+                Some(command) => run(&command),
+                None => break,
+            }
         }
     }
     for pane in state.panes.values() {
         pane.kill();
+    }
+}
+
+fn run(command: &[String]) {
+    let Some((program, args)) = command.split_first() else {
+        return;
+    };
+    let child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match child {
+        Ok(mut child) => {
+            thread::spawn(move || child.wait());
+        }
+        Err(error) => eprintln!("could not run {program}: {error}"),
     }
 }
 
@@ -348,6 +379,9 @@ impl Mux {
         }
         let client = {
             let mut state = self.state.lock().unwrap();
+            if role == ClientRole::Gui {
+                state.fallback = None;
+            }
             let client = state.next_id();
             state.clients.insert(
                 client,
@@ -590,6 +624,10 @@ impl Mux {
             }
             Request::SaveWindows { windows } => {
                 self.state.lock().unwrap().windows = windows;
+                Ok(Response::Ok)
+            }
+            Request::ExpectGui { fallback } => {
+                self.state.lock().unwrap().fallback = Some(fallback);
                 Ok(Response::Ok)
             }
             Request::Shutdown => {

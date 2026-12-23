@@ -93,10 +93,15 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     // Quitting ends the sessions. A crash skips this, and the mux waits for a new GUI.
     let quitting = client.clone();
     cx.on_app_quit(move |cx| {
-        update::install(cx);
+        let fallback = update::install(cx);
         let (done, response) = oneshot::channel();
-        if !cx.has_global::<Restarting>() {
-            quitting.request(Request::Shutdown, move |_| {
+        let request = if cx.has_global::<Restarting>() {
+            fallback.map(|fallback| Request::ExpectGui { fallback })
+        } else {
+            Some(Request::Shutdown)
+        };
+        if let Some(request) = request {
+            quitting.request(request, move |_| {
                 let _ = done.send(());
             });
         }

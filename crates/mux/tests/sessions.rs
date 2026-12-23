@@ -175,6 +175,29 @@ fn session_survives_a_lost_gui_and_ends_on_shutdown() {
 }
 
 #[test]
+fn the_fallback_runs_only_when_no_gui_takes_over() {
+    for takes_over in [false, true] {
+        let (socket, mux) = start(
+            &format!("fallback-{takes_over}"),
+            Duration::from_millis(500),
+        );
+        let ran = socket.with_extension("ran");
+        let _ = std::fs::remove_file(&ran);
+        let (client, _events) = attach(&socket);
+        spawn(&client, &["/bin/cat"]);
+        let fallback = vec!["/usr/bin/touch".into(), ran.to_str().unwrap().into()];
+        client.call(Request::ExpectGui { fallback }).unwrap();
+        if takes_over {
+            drop(attach(&socket));
+        }
+        drop(client);
+        wait_for_end(mux);
+        assert_eq!(ran.exists(), !takes_over);
+        let _ = std::fs::remove_file(&ran);
+    }
+}
+
+#[test]
 fn dirty_is_announced_once_until_the_next_frame() {
     let (socket, _mux) = start("dirty", Duration::from_secs(60));
     let (client, events) = attach(&socket);

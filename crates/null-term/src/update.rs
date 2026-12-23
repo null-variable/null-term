@@ -21,6 +21,10 @@ use updater::{Manifest, VerifyingKey, Version};
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const RELEASES: &str = "https://github.com/null-variable/null-term/releases";
+/// The argument that makes the program call `roll_back`.
+pub const ROLL_BACK: &str = "--roll-back";
+/// Has the version that was rolled back last, which is not offered again.
+const FAILED: &str = "failed";
 /// The key that releases are signed with, in hex. Builds without it do not look for updates.
 const KEY: Option<&str> = option_env!("NULL_TERM_UPDATE_KEY");
 
@@ -122,19 +126,54 @@ pub fn retry(cx: &mut App) {
     let _ = update.retry.unbounded_send(());
 }
 
-/// Puts the version that is ready in place of the app. Call when the app quits.
-pub fn install(cx: &mut App) {
-    let Status::Ready { unpacked, .. } = status(cx) else {
-        return;
+/// Puts the version that is ready in place of the app, and returns the command that undoes it.
+/// Call when the app quits.
+pub fn install(cx: &mut App) -> Option<Vec<String>> {
+    let Status::Ready {
+        version, unpacked, ..
+    } = status(cx)
+    else {
+        return None;
     };
     let app = &cx.global::<Update>().app;
     let result = versions().and_then(|versions| {
-        let old = versions.join(env!("CARGO_PKG_VERSION"));
-        platform::replace(app, &unpacked, &old.join("null-term.app"))
+        let old = app_in(&versions, env!("CARGO_PKG_VERSION"));
+        platform::replace(app, &unpacked, &old)?;
+        Ok(old.join(platform::PROGRAM))
     });
-    if let Err(error) = result {
-        eprintln!("could not install the update: {error:#}");
+    match result {
+        Ok(program) => Some(vec![
+            program.to_str()?.into(),
+            ROLL_BACK.into(),
+            app.to_str()?.into(),
+            version.to_string(),
+        ]),
+        Err(error) => {
+            eprintln!("could not install the update: {error:#}");
+            None
+        }
     }
+}
+
+/// Runs in the replaced version, after the new one in `app` did not reach the mux.
+pub fn roll_back(app: &Path, failed: &str) -> Result<()> {
+    put_back(&versions()?, app, failed)?;
+    platform::launch(app)
+}
+
+fn put_back(versions: &Path, app: &Path, failed: &str) -> Result<()> {
+    // First, so that the old version cannot offer it again.
+    fs::write(versions.join(FAILED), failed).context("could not note the failed version")?;
+    let old = app_in(versions, env!("CARGO_PKG_VERSION"));
+    platform::replace(app, &old, &app_in(versions, failed))
+}
+
+fn has_failed(versions: &Path, version: &Version) -> bool {
+    fs::read_to_string(versions.join(FAILED)).is_ok_and(|failed| failed == version.to_string())
+}
+
+fn app_in(versions: &Path, version: &str) -> PathBuf {
+    versions.join(version).join("null-term.app")
 }
 
 pub fn release_url(version: &str) -> String {
@@ -154,6 +193,9 @@ fn find(channel: UpdateChannel, key: &VerifyingKey) -> Result<Option<Manifest>> 
         UpdateChannel::Nightly => format!("{RELEASES}/download/nightly/manifest-nightly.json"),
     };
     let manifest = Manifest::fetch(&url, key)?;
+    if has_failed(&versions()?, &manifest.version) {
+        return Ok(None);
+    }
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let is_update = manifest
         .update_for(&current, &updater::platform())?
@@ -179,7 +221,14 @@ fn prepare(manifest: &Manifest) -> Result<PathBuf> {
 mod platform {
     use super::*;
     use rustix::fs::{Access, access};
-    pub use updater::macos::{replace, unpack};
+    use std::process::Command;
+    pub use updater::macos::{PROGRAM, replace, unpack};
+
+    pub fn launch(app: &Path) -> Result<()> {
+        let status = Command::new("/usr/bin/open").arg("-n").arg(app).status()?;
+        anyhow::ensure!(status.success(), "could not open {}", app.display());
+        Ok(())
+    }
 
     /// The app this runs from, unless something else has to update it.
     pub fn installed() -> Option<PathBuf> {
@@ -195,11 +244,43 @@ mod platform {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_version_makes_way_and_is_not_offered_again() {
+        let dir = std::env::temp_dir().join(format!("null-term-roll-back-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (versions, app) = (dir.join("versions"), dir.join("null-term.app"));
+        let old = app_in(&versions, env!("CARGO_PKG_VERSION"));
+        for (app, text) in [(&app, "new"), (&old, "old")] {
+            fs::create_dir_all(app).unwrap();
+            fs::write(app.join("version"), text).unwrap();
+        }
+        let failed = Version::new(9, 0, 0);
+        assert!(!has_failed(&versions, &failed));
+
+        put_back(&versions, &app, "9.0.0").unwrap();
+        assert_eq!(fs::read_to_string(app.join("version")).unwrap(), "old");
+        assert!(!old.exists());
+        assert!(has_failed(&versions, &failed));
+        assert!(!has_failed(&versions, &Version::new(9, 0, 1)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// Updates install themselves only on macOS so far.
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
     use anyhow::bail;
+
+    pub const PROGRAM: &str = "null-term";
+
+    pub fn launch(_: &Path) -> Result<()> {
+        bail!("updates are not supported here")
+    }
 
     pub fn installed() -> Option<PathBuf> {
         None

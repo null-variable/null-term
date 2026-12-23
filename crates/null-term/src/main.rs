@@ -35,6 +35,8 @@ fn main() -> Result<()> {
             println!("{} {MIN_PROTOCOL} {PROTOCOL}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        // The mux runs this in the replaced version when the new one does not come up.
+        [update::ROLL_BACK, app, failed] => update::roll_back(Path::new(app), failed),
         ["quick", "toggle"] => toggle_quick(),
         ["theme", "import", file] => import_theme(Path::new(file)),
         ["theme", "export", name, format] => export_theme(name, format),

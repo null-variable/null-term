@@ -12,7 +12,8 @@ use std::{
 };
 
 const APP: &str = "null-term.app";
-const PROGRAM: &str = "Contents/MacOS/null-term";
+/// Where the app has its program.
+pub const PROGRAM: &str = "Contents/MacOS/null-term";
 const SELF_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Unpacks the app in the disk image `image` to `versions/<version>/`, and returns its path once it

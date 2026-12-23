@@ -1,5 +1,5 @@
 {
-  "protocol": 26,
+  "protocol": 27,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -632,6 +632,30 @@
             },
             "required": [
               "SaveWindows"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Announces that another GUI takes over from this one. If none does soon after this one is\ngone, the mux runs the program and arguments in `fallback`.",
+            "type": "object",
+            "properties": {
+              "ExpectGui": {
+                "type": "object",
+                "properties": {
+                  "fallback": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "fallback"
+                ]
+              }
+            },
+            "required": [
+              "ExpectGui"
             ],
             "additionalProperties": false
           },
