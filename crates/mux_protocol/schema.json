@@ -1,5 +1,5 @@
 {
-  "protocol": 18,
+  "protocol": 19,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1444,9 +1444,13 @@
             "enum": [
               "Block",
               "Underline",
-              "Beam",
-              "HollowBlock"
+              "Beam"
             ]
+          },
+          {
+            "description": "The program did not choose one, so the user's setting applies.",
+            "type": "string",
+            "const": "Default"
           },
           {
             "description": "Not drawn, but input methods still compose at its position.",

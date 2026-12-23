@@ -31,12 +31,17 @@ const DEFAULT_KEYMAP: &str = if cfg!(target_os = "macos") {
     include_str!("../../../assets/keymaps/linux.toml")
 };
 pub const FONT_SIZES: RangeInclusive<f32> = 4.0..=128.0;
+const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=3.0;
+const CURSOR_THICKNESSES: RangeInclusive<f32> = 1.0..=10.0;
+const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub font: Font,
+    pub cursor: Cursor,
+    pub window: Window,
     pub colors: Colors,
 }
 
@@ -45,6 +50,8 @@ pub struct Appearance {
 pub struct Font {
     pub family: String,
     pub size: f32,
+    /// Of the font size.
+    pub line_height: f32,
     /// Tried in order for characters `family` lacks, before the system's own choice.
     pub fallback: Vec<String>,
 }
@@ -54,7 +61,53 @@ impl Default for Font {
         Self {
             family: DEFAULT_FAMILY.into(),
             size: 13.,
+            line_height: 1.2,
             fallback: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Cursor {
+    /// Programs can choose another one while they run.
+    pub shape: CursorShape,
+    /// In panes without the keyboard focus.
+    pub inactive_shape: CursorShape,
+    /// Of bars and underlines, in pixels.
+    pub thickness: f32,
+}
+
+impl Default for Cursor {
+    fn default() -> Self {
+        Self {
+            shape: CursorShape::Block,
+            inactive_shape: CursorShape::HollowBlock,
+            thickness: 2.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorShape {
+    Block,
+    Bar,
+    Underline,
+    HollowBlock,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Window {
+    /// Around the text of each pane, in pixels: above and below, then left and right.
+    pub padding: [f32; 2],
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            padding: [12., 14.],
         }
     }
 }
@@ -242,6 +295,8 @@ enum ThemeChoice {
 #[serde(default, deny_unknown_fields)]
 struct Profile {
     font: Font,
+    cursor: Cursor,
+    window: Window,
 }
 
 /// Where the settings are, unless the environment names no home.
@@ -275,22 +330,30 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         profile: name,
         mut profiles,
     } = file.appearance;
-    let font = match profiles.remove(&name) {
-        Some(profile) => profile.font,
-        None if name == DEFAULT_PROFILE => Font::default(),
+    let profile = match profiles.remove(&name) {
+        Some(profile) => profile,
+        None if name == DEFAULT_PROFILE => Profile::default(),
         None => return Err(format!("{FILE}: there is no profile \"{name}\"")),
     };
-    if !FONT_SIZES.contains(&font.size) {
-        return Err(format!(
-            "{FILE}: the font size must be from {} to {}",
-            FONT_SIZES.start(),
-            FONT_SIZES.end()
-        ));
+    let Profile {
+        font,
+        cursor,
+        window,
+    } = profile;
+    check("font size", font.size, FONT_SIZES)?;
+    check("line height", font.line_height, LINE_HEIGHTS)?;
+    check("cursor thickness", cursor.thickness, CURSOR_THICKNESSES)?;
+    for padding in window.padding {
+        check("window padding", padding, PADDINGS)?;
     }
     let appearance = |theme: &str| {
         let colors = theme::load(theme, dir)?;
-        let font = font.clone();
-        Ok::<_, String>(Arc::new(Appearance { font, colors }))
+        Ok::<_, String>(Arc::new(Appearance {
+            font: font.clone(),
+            cursor: cursor.clone(),
+            window: window.clone(),
+            colors,
+        }))
     };
     let (dark, light) = match theme {
         ThemeChoice::Always(theme) => {
@@ -311,6 +374,14 @@ fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
         confirm_paste: file.keys.confirm_paste,
         keybindings,
     })
+}
+
+fn check(name: &str, value: f32, range: RangeInclusive<f32>) -> Result<(), String> {
+    if range.contains(&value) {
+        return Ok(());
+    }
+    let (start, end) = range.into_inner();
+    Err(format!("{FILE}: the {name} must be from {start} to {end}"))
 }
 
 fn terminal(table: TerminalTable) -> Result<Terminal, String> {
@@ -391,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_profile_sets_the_font() {
+    fn the_chosen_profile_applies() {
         let text = r#"
             [appearance]
             theme = "null-light"
@@ -399,7 +470,9 @@ mod tests {
             [appearance.profiles.default]
             font = { size = 10 }
             [appearance.profiles.big]
-            font = { family = "Mono", size = 20.5, fallback = ["Hangul"] }
+            font = { family = "Mono", size = 20.5, line_height = 1.5, fallback = ["Hangul"] }
+            cursor = { shape = "bar", inactive_shape = "underline", thickness = 3 }
+            window = { padding = [0, 4.5] }
         "#;
         let config = load_files("profile", &[(FILE, text)]).unwrap();
         assert_eq!(config.dark, config.light);
@@ -408,9 +481,19 @@ mod tests {
             Font {
                 family: "Mono".into(),
                 size: 20.5,
+                line_height: 1.5,
                 fallback: vec!["Hangul".into()],
             }
         );
+        assert_eq!(
+            config.dark.cursor,
+            Cursor {
+                shape: CursorShape::Bar,
+                inactive_shape: CursorShape::Underline,
+                thickness: 3.,
+            }
+        );
+        assert_eq!(config.dark.window.padding, [0., 4.5]);
     }
 
     #[test]
@@ -557,6 +640,22 @@ mod tests {
             (
                 config("appearance.profiles.default.font.size = nan"),
                 "from 4 to 128",
+            ),
+            (
+                config("appearance.profiles.default.font.line_height = 0.5"),
+                "line height must be from 0.8 to 3",
+            ),
+            (
+                config("appearance.profiles.default.cursor.thickness = 0"),
+                "cursor thickness must be from 1 to 10",
+            ),
+            (
+                config("appearance.profiles.default.cursor.shape = \"beam\""),
+                "line 1: ",
+            ),
+            (
+                config("appearance.profiles.default.window.padding = [0, -1]"),
+                "window padding must be from 0 to 200",
             ),
             (config("terminal.scrollback = 1000001"), "at most 1000000"),
             (config("terminal.scrollback = -1"), "line 1: "),

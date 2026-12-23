@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 18;
-pub const MIN_PROTOCOL: u16 = 18;
+pub const PROTOCOL: u16 = 19;
+pub const MIN_PROTOCOL: u16 = 19;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -490,10 +490,11 @@ pub struct Cursor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum CursorShape {
+    /// The program did not choose one, so the user's setting applies.
+    Default,
     Block,
     Underline,
     Beam,
-    HollowBlock,
     /// Not drawn, but input methods still compose at its position.
     Hidden,
 }

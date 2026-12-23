@@ -881,12 +881,14 @@ impl Render for TerminalView {
                 });
             },
         );
+        let appearance = appearance(cx);
+        let [vertical, horizontal] = appearance.window.padding;
         div()
             .size_full()
             .relative()
-            .px(px(14.))
-            .py(px(12.))
-            .bg(rgb(appearance(cx).colors.background))
+            .px(px(horizontal))
+            .py(px(vertical))
+            .bg(rgb(appearance.colors.background))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy_selection))

@@ -16,7 +16,9 @@ use alacritty_terminal::{
         cell::{Cell, CellExtra, Flags},
         color::Colors,
     },
-    vte::ansi::{Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor},
+    vte::ansi::{
+        Color as VtColor, CursorShape as VtCursorShape, CursorStyle, NamedColor, Processor,
+    },
 };
 use mux_protocol::{
     Color, CommandEnd, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run,
@@ -82,6 +84,11 @@ impl Dimensions for Size {
 fn options(scrollback: usize) -> Config {
     Config {
         scrolling_history: scrollback,
+        // No program can ask for this shape, so it stands for the user's choice.
+        default_cursor_style: CursorStyle {
+            shape: VtCursorShape::HollowBlock,
+            blinking: false,
+        },
         ..Config::default()
     }
 }
@@ -581,7 +588,7 @@ impl Terminal {
             VtCursorShape::Block => CursorShape::Block,
             VtCursorShape::Underline => CursorShape::Underline,
             VtCursorShape::Beam => CursorShape::Beam,
-            VtCursorShape::HollowBlock => CursorShape::HollowBlock,
+            VtCursorShape::HollowBlock => CursorShape::Default,
             VtCursorShape::Hidden => CursorShape::Hidden,
         };
         let grid = self.term.grid();
@@ -1285,6 +1292,22 @@ mod tests {
         assert_eq!((command.as_str(), *exit_code), ("make x", Some(2)));
         // An empty command line repeats the exit code.
         assert_eq!(term.advance(b"\x1b]133;A\x07$ \x1b]133;D;2\x07"), []);
+    }
+
+    #[test]
+    fn the_cursor_has_the_default_shape_until_a_program_sets_one() {
+        let mut term = terminal(10, 2);
+        let mut shape = |output: &str| {
+            term.advance(output.as_bytes());
+            term.frame(0).cursor.unwrap().shape
+        };
+        assert_eq!(shape("$ "), CursorShape::Default);
+        assert_eq!(shape("\x1b[?12h"), CursorShape::Default);
+        assert_eq!(shape("\x1b[2 q"), CursorShape::Block);
+        assert_eq!(shape("\x1b[4 q"), CursorShape::Underline);
+        assert_eq!(shape("\x1b[6 q"), CursorShape::Beam);
+        assert_eq!(shape("\x1b[?25l"), CursorShape::Hidden);
+        assert_eq!(shape("\x1b[?25h\x1b[0 q"), CursorShape::Default);
     }
 
     #[test]

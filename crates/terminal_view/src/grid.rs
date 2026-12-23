@@ -16,8 +16,6 @@ use mux_protocol::{
 use std::{rc::Rc, sync::Arc};
 use unicode_width::UnicodeWidthChar;
 
-/// Of the font size. Gives the default 13 px font 16 px lines.
-const LINE_HEIGHT: f32 = 1.23;
 /// Characters that end a word, besides blanks.
 const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
 
@@ -34,7 +32,7 @@ impl Cell {
         let size = px(font.size);
         Self {
             width: text.em_advance(id, size).unwrap_or(size * 0.6),
-            height: px((font.size * LINE_HEIGHT).round()),
+            height: px((font.size * font.line_height).round()),
         }
     }
 
@@ -304,7 +302,8 @@ impl Grid {
                 window.paint_quad(fill(bounds, *color));
             }
         }
-        // In the padding next to the prompts.
+        // In the padding next to the prompts, as far as there is any.
+        let padding = appearance.window.padding[1];
         for (row, line) in self.lines.iter().enumerate() {
             let Some(end) = line.row.command else {
                 continue;
@@ -315,8 +314,8 @@ impl Grid {
                 Some(_) => colors.palette[1],
             };
             let row = cell.bounds(origin, (0, row as u16), 1, scale);
-            let start = point(row.left() - px(8.), row.top());
-            let bar = Bounds::new(start, size(px(3.), row.size.height));
+            let start = point(row.left() - px(padding.min(8.)), row.top());
+            let bar = Bounds::new(start, size(px(padding.min(3.)), row.size.height));
             window.paint_quad(fill(bar, rgb(color)));
         }
         for (index, range) in self.matches.iter().enumerate() {
@@ -366,13 +365,18 @@ impl Grid {
         let colors = &self.appearance.colors;
         let color = Hsla::from(rgb(colors.cursor));
         let background = rgb(colors.background).into();
+        let settings = &self.appearance.cursor;
+        let thickness = px(settings.thickness);
         let shape = match cursor.shape {
             CursorShape::Hidden => return,
-            _ if !focused => CursorShape::HollowBlock,
-            shape => shape,
+            _ if !focused => settings.inactive_shape,
+            CursorShape::Default => settings.shape,
+            CursorShape::Block => config::CursorShape::Block,
+            CursorShape::Underline => config::CursorShape::Underline,
+            CursorShape::Beam => config::CursorShape::Bar,
         };
         match shape {
-            CursorShape::Block => {
+            config::CursorShape::Block => {
                 window.paint_quad(fill(bounds, color));
                 if let Some(under) = under.filter(|under| !under.style.hidden) {
                     let width = cell.width * cols as f32;
@@ -388,16 +392,16 @@ impl Grid {
                     paint_decorations(&under.style, background, bounds, window);
                 }
             }
-            CursorShape::Beam => {
-                let bar = Bounds::new(bounds.origin, size(px(2.), bounds.size.height));
+            config::CursorShape::Bar => {
+                let bar = Bounds::new(bounds.origin, size(thickness, bounds.size.height));
                 window.paint_quad(fill(bar, color));
             }
-            CursorShape::Underline => {
-                let top = point(bounds.left(), bounds.bottom() - px(2.));
-                let line = Bounds::new(top, size(bounds.size.width, px(2.)));
+            config::CursorShape::Underline => {
+                let top = point(bounds.left(), bounds.bottom() - thickness);
+                let line = Bounds::new(top, size(bounds.size.width, thickness));
                 window.paint_quad(fill(line, color));
             }
-            CursorShape::HollowBlock | CursorShape::Hidden => {
+            config::CursorShape::HollowBlock => {
                 window.paint_quad(outline(bounds, color, BorderStyle::Solid));
             }
         }
@@ -412,7 +416,12 @@ impl Grid {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Appearance { font, colors } = &*self.appearance;
+        let Appearance {
+            font,
+            cursor: settings,
+            colors,
+            ..
+        } = &*self.appearance;
         let foreground = rgb(colors.foreground).into();
         let characters = split_columns(text);
         let width = characters.iter().map(|(_, cols)| cols).sum();
@@ -431,7 +440,7 @@ impl Grid {
             col += cols;
         }
         let end = cell.bounds(origin, (col, cursor.row), 1, window.scale_factor());
-        let bar = Bounds::new(end.origin, size(px(2.), end.size.height));
+        let bar = Bounds::new(end.origin, size(px(settings.thickness), end.size.height));
         window.paint_quad(fill(bar, rgb(colors.cursor)));
     }
 }
