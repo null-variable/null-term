@@ -796,6 +796,46 @@ fn exit_code_is_reported_and_the_pane_is_gone() {
 }
 
 #[test]
+fn a_failed_connection_stays_until_a_key_or_closing() {
+    let (socket, _mux) = start("failed", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let connect = |script: &str| {
+        let target = SpawnTarget::NewTab { window: None };
+        let mut request = spawn_request(target, &["/bin/sh", "-c", script]);
+        if let Request::SpawnPane { host, .. } = &mut request {
+            *host = Some("web".into());
+        }
+        match client.call(request).unwrap() {
+            Response::Pane(pane) => pane,
+            other => panic!("{other:?}"),
+        }
+    };
+    let wait_for_end = |pane, wanted| loop {
+        if let Some(Event::Exited { pane: id, code }) = events.recv_timeout(PATIENCE).unwrap() {
+            assert_eq!((id, code), (pane, wanted));
+            break;
+        }
+    };
+    let key = |pane| Request::Input {
+        pane,
+        data: b"x".to_vec(),
+    };
+    let close = |pane| Request::ClosePanes {
+        panes: vec![pane],
+        force: false,
+    };
+    for end in [&key as &dyn Fn(PaneId) -> Request, &close] {
+        let pane = connect("echo refused; exit 255");
+        wait_for_text(&client, pane, "The connection failed.");
+        wait_for_text(&client, pane, "refused");
+        client.call(end(pane)).unwrap();
+        wait_for_end(pane, 255);
+    }
+    // The host's shell ended with the status of its last command, so there is nothing to explain.
+    wait_for_end(connect("exit 1"), 1);
+}
+
+#[test]
 fn abandoned_mux_stops_and_only_one_owns_a_socket() {
     let (socket, mux) = start("grace", Duration::from_millis(300));
     let second = Listener::bind(&socket).err().map(|error| error.kind());

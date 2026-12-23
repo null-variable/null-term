@@ -7,7 +7,8 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, Weak,
-        mpsc::{self, Receiver, Sender},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -27,6 +28,13 @@ const QUIET_PROCESS_CHECK: Duration = Duration::from_secs(1);
 /// Long enough for a program to save its work before it is told to end again.
 const CLOSE_RETRY: Duration = Duration::from_millis(500);
 const CLOSE_RETRIES: usize = 5;
+/// What `ssh` exits with after an error of its own.
+const SSH_FAILED: u32 = 255;
+/// How long the last output may take to arrive. Windows never tells that it has ended.
+const LAST_OUTPUT: Duration = Duration::from_millis(500);
+/// Leaves the modes that a program may have been cut off in, so that only keys are input.
+const CONNECTION_FAILED: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\
+    \x1b[?25h\x1b[0m\r\nThe connection failed. Press any key to close.";
 
 pub struct Pane {
     pub id: PaneId,
@@ -38,6 +46,12 @@ pub struct Pane {
     pub cwd: Mutex<Option<PathBuf>>,
     /// The host the pane was opened for.
     pub host: Option<String>,
+    /// The program has exited, and the pane only shows why.
+    ended: AtomicBool,
+    /// Someone asked for the pane to close.
+    closing: AtomicBool,
+    /// Closes the pane once it has ended.
+    dismiss: SyncSender<()>,
     input: Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -56,6 +70,7 @@ impl Pane {
         host: Option<String>,
     ) {
         let (input, queued) = mpsc::channel();
+        let (dismiss, dismissed) = mpsc::sync_channel(1);
         let pane = Arc::new(Self {
             id,
             term: FairMutex::new(Terminal::new(size)),
@@ -63,6 +78,9 @@ impl Pane {
             process: Mutex::default(),
             cwd: Mutex::default(),
             host,
+            ended: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            dismiss,
             input,
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),
@@ -79,17 +97,22 @@ impl Pane {
             let output = output.clone();
             move || read_loop(&output, reader)
         });
-        thread::spawn({
-            let mux = mux.clone();
+        let parser = thread::spawn({
+            let (mux, weak) = (mux.clone(), weak.clone());
             move || parse_loop(&mux, &weak, &output)
         });
         thread::spawn({
             let mux = mux.clone();
-            move || wait_for_exit(&mux, id, child)
+            move || wait_for_exit(&mux, id, child, &weak, &parser, &dismissed)
         });
     }
 
     pub fn write(&self, data: Vec<u8>) {
+        if self.ended.load(Ordering::SeqCst) {
+            // Fails only when the pane is about to close anyway.
+            let _ = self.dismiss.try_send(());
+            return;
+        }
         let _ = self.input.send(data);
     }
 
@@ -100,6 +123,9 @@ impl Pane {
 
     /// Whether closing the pane would end more than a waiting shell.
     pub fn is_busy(&self) -> bool {
+        if self.ended.load(Ordering::SeqCst) {
+            return false;
+        }
         let Some(shell) = self.shell else { return true };
         pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
     }
@@ -123,6 +149,8 @@ impl Pane {
     }
 
     pub fn kill(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let _ = self.dismiss.try_send(());
         // Fails only when the program has already exited.
         let _ = self.killer.lock().unwrap().kill();
     }
@@ -285,11 +313,40 @@ fn end_sync_at(mux: &Mux, pane: &Weak<Pane>, mut deadline: Instant) {
     }
 }
 
-fn wait_for_exit(mux: &Mux, id: PaneId, mut child: Box<dyn Child + Send + Sync>) {
+fn wait_for_exit(
+    mux: &Mux,
+    id: PaneId,
+    mut child: Box<dyn Child + Send + Sync>,
+    pane: &Weak<Pane>,
+    parser: &thread::JoinHandle<()>,
+    dismissed: &Receiver<()>,
+) {
     let code = child.wait().map_or(1, |status| status.exit_code());
+    if code == SSH_FAILED && show_failure(mux, pane, parser) {
+        // Fails only when the pane is gone already.
+        let _ = dismissed.recv();
+    }
     let pane = mux.state.lock().unwrap().remove_pane(id, code);
     // Dropped only now, after the state lock is released.
     drop(pane);
+}
+
+/// Keeps what `ssh` said on the screen. Returns false if nobody is to read it.
+fn show_failure(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>) -> bool {
+    let Some(pane) = pane.upgrade().filter(|pane| pane.host.is_some()) else {
+        return false;
+    };
+    let deadline = Instant::now() + LAST_OUTPUT;
+    while !parser.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if pane.closing.load(Ordering::SeqCst) {
+        return false;
+    }
+    let events = pane.term.lock().advance(CONNECTION_FAILED);
+    pane.ended.store(true, Ordering::SeqCst);
+    mux.pane_changed(&pane, events);
+    true
 }
 
 #[cfg(test)]
