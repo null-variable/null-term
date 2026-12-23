@@ -446,6 +446,19 @@ pub struct CommandBlocks {
     #[serde(deserialize_with = "theme::color")]
     #[schemars(schema_with = "theme::color_schema")]
     pub failed_color: Option<u32>,
+    /// What the padding next to a prompt shows about how the command ended.
+    pub marker: Marker,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Marker {
+    /// Along all rows of the prompt.
+    #[default]
+    Bar,
+    /// Next to the first row of the prompt.
+    Dot,
+    None,
 }
 
 /// Fails with the first name in braces that stands for nothing. Braces in the values stay.
@@ -1171,7 +1184,7 @@ mod tests {
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3, cell_opacity = 0.7 }
-            command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f" }
+            command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f", marker = "dot" }
             [appearance.profiles.big.font]
             family = "Mono"
             bold_family = "Mono B"
@@ -1259,6 +1272,7 @@ mod tests {
                 separator: 1.5,
                 separator_color: Some(0x0a0b0c),
                 failed_color: Some(0x0d0e0f),
+                marker: Marker::Dot,
             }
         );
         assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);

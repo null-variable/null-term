@@ -396,9 +396,10 @@ impl Grid {
                 Some(_) => failed,
             };
             let row = cell.bounds(origin, (0, row as u16), 1, scale);
-            let start = point(row.left() - px(padding.min(8.)), row.top());
-            let bar = Bounds::new(start, size(px(padding.min(3.)), row.size.height));
-            window.paint_quad(fill(bar, rgb(color)));
+            if let Some((bounds, radius)) = place_marker(blocks.marker, end.first_row, row, padding)
+            {
+                window.paint_quad(fill(bounds, rgb(color)).corner_radii(radius));
+            }
         }
         for (index, range) in self.matches.iter().enumerate() {
             let color = if index == self.current_match {
@@ -691,6 +692,31 @@ fn place_end(row: &Row, end: CommandEnd, cols: u16) -> Option<(u16, String)> {
     (col >= used + 2).then_some((col, text))
 }
 
+/// Where the marker of a command goes next to `row`, and the radius of its corners.
+fn place_marker(
+    marker: config::Marker,
+    first_row: bool,
+    row: Bounds<Pixels>,
+    padding: f32,
+) -> Option<(Bounds<Pixels>, Pixels)> {
+    let left = row.left() - px(padding.min(8.));
+    match marker {
+        config::Marker::Bar => {
+            let bar = size(px(padding.min(3.)), row.size.height);
+            Some((Bounds::new(point(left, row.top()), bar), px(0.)))
+        }
+        config::Marker::Dot if first_row => {
+            let width = px(padding.min(6.));
+            let top = row.top() + (row.size.height - width) / 2.;
+            Some((
+                Bounds::new(point(left, top), size(width, width)),
+                width / 2.,
+            ))
+        }
+        config::Marker::Dot | config::Marker::None => None,
+    }
+}
+
 /// How long something took, in a few characters.
 pub fn duration(ms: u64) -> String {
     let secs = ms / 1000;
@@ -912,6 +938,25 @@ mod tests {
         assert_eq!(at(5), Some(("글".into(), 4, 2)));
         assert_eq!(at(6), Some(("e\u{301}".into(), 6, 1)));
         assert_eq!(at(7), None);
+    }
+
+    #[test]
+    fn command_markers_stay_in_the_padding() {
+        use config::Marker;
+        let row = Bounds::new(point(px(12.), px(20.)), size(px(8.), px(16.)));
+        let place = |marker, first_row, padding| place_marker(marker, first_row, row, padding);
+        let at =
+            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        for first_row in [true, false] {
+            let bar = place(Marker::Bar, first_row, 12.);
+            assert_eq!(bar, Some((at(4., 20., 3., 16.), px(0.))));
+            assert_eq!(place(Marker::None, first_row, 12.), None);
+        }
+        let dot = place(Marker::Dot, true, 12.);
+        assert_eq!(dot, Some((at(4., 25., 6., 6.), px(3.))));
+        let dot = place(Marker::Dot, true, 4.);
+        assert_eq!(dot, Some((at(8., 26., 4., 4.), px(2.))));
+        assert_eq!(place(Marker::Dot, false, 12.), None);
     }
 
     #[test]
