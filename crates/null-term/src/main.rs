@@ -3,6 +3,7 @@ mod keymap;
 mod notifications;
 mod palette;
 mod picture;
+mod quick;
 mod settings;
 mod tabs;
 mod windows;

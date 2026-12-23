@@ -713,6 +713,25 @@ fn tabs_belong_to_windows() {
 }
 
 #[test]
+fn the_quick_terminal_opens_by_its_id_and_moves_to_a_window() {
+    let (socket, _mux) = start("quick", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let target = SpawnTarget::NewTab {
+        window: Some(mux_protocol::QUICK_WINDOW),
+    };
+    let response = client.call(spawn_request(target, &["/bin/cat"])).unwrap();
+    let Response::Pane(pane) = response else {
+        panic!("expected a pane");
+    };
+    assert_eq!(tabs(&client)[0].window, mux_protocol::QUICK_WINDOW);
+    let target = SpawnTarget::NewTab { window: None };
+    client.call(Request::MovePane { pane, target }).unwrap();
+    let tabs = tabs(&client);
+    assert_eq!(tabs.len(), 1);
+    assert_ne!(tabs[0].window, mux_protocol::QUICK_WINDOW);
+}
+
+#[test]
 fn a_tab_is_rearranged_only_with_its_own_panes() {
     let (socket, _mux) = start("layout", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

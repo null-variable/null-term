@@ -1,14 +1,25 @@
 //! Keeps one GUI window open for each of the mux's windows.
 
-use crate::workspace::{TAB_BAR_HEIGHT, Workspace};
+use crate::{
+    notifications,
+    quick::{self, Order, Quick},
+    workspace::{DEFAULT_TITLE, TAB_BAR_HEIGHT, Workspace, spawn_shell},
+};
 use config::Titlebar;
-use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
+use futures::{
+    StreamExt,
+    channel::{
+        mpsc::{self, UnboundedReceiver},
+        oneshot,
+    },
+    stream,
+};
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, Pixels, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use ipc::Client;
-use mux_protocol::{Event, PaneId, PaneInfo, Tab, WindowId};
+use mux_protocol::{Event, PaneId, PaneInfo, QUICK_WINDOW, SpawnTarget, Tab, WindowId};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub type Events = UnboundedReceiver<Option<Event>>;
@@ -26,15 +37,30 @@ struct Windows {
     client: Arc<Client>,
     open: Vec<(WindowId, WindowHandle<Workspace>)>,
     programs: Programs,
+    /// The tabs of the quick terminal, also while it is hidden.
+    quick_tabs: Vec<Tab>,
+    /// Whether the quick terminal shows as soon as its first tab arrives.
+    opening_quick: bool,
+}
+
+enum Message {
+    Event(Option<Event>),
+    Order(Order),
 }
 
 /// `events` yields what [`Client::connect`] reported, ending with `None`.
 pub fn open(
     client: Arc<Client>,
     (tabs, panes): (Vec<Tab>, Vec<PaneInfo>),
-    mut events: Events,
+    events: Events,
     cx: &mut App,
 ) {
+    let (sender, orders) = mpsc::unbounded();
+    cx.set_global(Quick {
+        orders: sender,
+        has_tabs: false,
+    });
+    let mut messages = stream::select(events.map(Message::Event), orders.map(Message::Order));
     let mut windows = Windows {
         client,
         open: Vec::new(),
@@ -45,6 +71,8 @@ pub fn open(
                 (pane.id, Program { title, name, cwd })
             })
             .collect(),
+        quick_tabs: Vec::new(),
+        opening_quick: false,
     };
     cx.spawn(async move |cx| {
         windows.arrange(tabs, cx).await;
@@ -54,8 +82,11 @@ pub fn open(
         }
         cx.update(|cx| cx.activate(true));
         // Events wait while a window opens, so a new window misses none.
-        while let Some(event) = events.next().await {
-            windows.handle_event(event, cx).await;
+        while let Some(message) = messages.next().await {
+            match message {
+                Message::Event(event) => windows.handle_event(event, cx).await,
+                Message::Order(order) => windows.handle_order(order, cx).await,
+            }
         }
     })
     .detach();
@@ -108,7 +139,16 @@ impl Windows {
             Some(Event::CwdChanged { pane, cwd }) => {
                 self.programs.entry(*pane).or_default().cwd = Some(cwd.clone());
             }
+            None => {
+                self.set_quick_tabs(Vec::new(), cx);
+                if self.open.is_empty() {
+                    cx.update(|cx| cx.quit());
+                }
+            }
             _ => {}
+        }
+        if let Some(event) = &event {
+            self.handle_hidden(event, cx);
         }
         for (_, handle) in &self.open {
             // Fails only for a window that has just closed.
@@ -118,11 +158,102 @@ impl Windows {
         }
     }
 
+    /// Does what a window would do for its panes, for the quick terminal without one.
+    fn handle_hidden(&self, event: &Event, cx: &mut AsyncApp) {
+        let Some(pane) = event.pane() else { return };
+        if self.is_open(QUICK_WINDOW) || !self.is_quick(pane) {
+            return;
+        }
+        let program = self.programs.get(&pane);
+        let title = program.map(|program| program.title.as_str());
+        let title = title.filter(|title| !title.is_empty());
+        cx.update(|cx| {
+            if let Event::ClipboardStore { text, .. } = event {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }
+            notifications::show(event, title.unwrap_or(DEFAULT_TITLE), cx);
+        });
+    }
+
+    async fn handle_order(&mut self, order: Order, cx: &mut AsyncApp) {
+        let is_open = self.is_open(QUICK_WINDOW);
+        match order {
+            Order::Toggle if is_open => self.hide_quick(cx),
+            Order::Toggle if self.opening_quick => self.opening_quick = false,
+            Order::Toggle => self.show_quick(cx).await,
+            Order::Hide => self.hide_quick(cx),
+            Order::Reveal(pane) if self.is_quick(pane) => {
+                if !is_open {
+                    self.show_quick(cx).await;
+                }
+                for (_, handle) in self.open.iter().filter(|(id, _)| *id == QUICK_WINDOW) {
+                    let _ = handle.update(cx, |workspace, window, cx| {
+                        workspace.reveal(pane, window, cx);
+                    });
+                }
+            }
+            Order::Reveal(_) => {}
+        }
+    }
+
+    async fn show_quick(&mut self, cx: &mut AsyncApp) {
+        if !self.quick_tabs.is_empty() {
+            let tabs = self.quick_tabs.clone();
+            self.open_window(QUICK_WINDOW, tabs, cx).await;
+            return;
+        }
+        // It opens when the mux announces its tab.
+        self.opening_quick = true;
+        let (reply, response) = oneshot::channel();
+        let target = SpawnTarget::NewTab {
+            window: Some(QUICK_WINDOW),
+        };
+        self.client
+            .request(spawn_shell(target, None), move |result| {
+                let _ = reply.send(result);
+            });
+        if let Ok(Err(error)) = response.await {
+            self.opening_quick = false;
+            eprintln!("could not open the quick terminal: {error}");
+        }
+    }
+
+    fn hide_quick(&mut self, cx: &mut AsyncApp) {
+        let quick = self.open.iter().position(|(id, _)| *id == QUICK_WINDOW);
+        if let Some(index) = quick {
+            let (_, handle) = self.open.remove(index);
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn is_open(&self, window: WindowId) -> bool {
+        self.open.iter().any(|(id, _)| *id == window)
+    }
+
+    fn is_quick(&self, pane: PaneId) -> bool {
+        let mut tabs = self.quick_tabs.iter();
+        tabs.any(|tab| tab.layout.panes().contains(&pane))
+    }
+
+    fn set_quick_tabs(&mut self, tabs: Vec<Tab>, cx: &mut AsyncApp) {
+        let has_tabs = !tabs.is_empty();
+        self.quick_tabs = tabs;
+        cx.update(|cx| cx.global_mut::<Quick>().has_tabs = has_tabs);
+    }
+
     async fn arrange(&mut self, tabs: Vec<Tab>, cx: &mut AsyncApp) {
+        let quick_tabs = tabs.iter().filter(|tab| tab.window == QUICK_WINDOW);
+        self.set_quick_tabs(quick_tabs.cloned().collect(), cx);
+        let shows_quick = self.is_open(QUICK_WINDOW)
+            || (!self.quick_tabs.is_empty() && std::mem::take(&mut self.opening_quick));
         let panes: Vec<_> = tabs.iter().flat_map(|tab| tab.layout.panes()).collect();
         self.programs.retain(|pane, _| panes.contains(pane));
         let mut layout: Vec<(WindowId, Vec<Tab>)> = Vec::new();
+        let is_empty = tabs.is_empty();
         for tab in tabs {
+            if tab.window == QUICK_WINDOW && !shows_quick {
+                continue;
+            }
             match layout.iter_mut().find(|(id, _)| *id == tab.window) {
                 Some((_, tabs)) => tabs.push(tab),
                 None => layout.push((tab.window, vec![tab])),
@@ -144,6 +275,10 @@ impl Windows {
                 self.open_window(id, tabs, cx).await;
             }
         }
+        // The last program was in the hidden quick terminal, so no closing window quits.
+        if is_empty && gone.is_empty() {
+            cx.update(|cx| cx.quit());
+        }
         for (_, handle) in gone {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
@@ -151,31 +286,24 @@ impl Windows {
 
     /// After a failure, the next layout change tries again.
     async fn open_window(&mut self, id: WindowId, tabs: Vec<Tab>, cx: &mut AsyncApp) {
-        // GPUI places later windows next to the active one.
-        let first = self.open.is_empty();
-        let bounds = first.then(|| WindowBounds::Windowed(cx.update(|cx| first_bounds(cx))));
-        let titlebar = cx.update(|cx| terminal_view::appearance(cx).window.titlebar);
-        let is_native = titlebar == Titlebar::Native;
-        // In the middle of the tab bar.
-        let buttons = point(px(12.), px((TAB_BAR_HEIGHT - 14.) / 2.));
-        let options = WindowOptions {
-            window_bounds: bounds,
-            titlebar: Some(TitlebarOptions {
-                title: Some("null-term".into()),
-                appears_transparent: !is_native,
-                traffic_light_position: (titlebar == Titlebar::Integrated).then_some(buttons),
-            }),
-            app_owns_titlebar_drag: !is_native,
-            window_decorations: (!is_native).then_some(WindowDecorations::Client),
-            ..Default::default()
+        let is_quick = id == QUICK_WINDOW;
+        let (options, titlebar) = if is_quick {
+            (cx.update(|cx| quick_options(cx)), Titlebar::Hidden)
+        } else {
+            // GPUI places later windows next to the active one.
+            let first = self.open.is_empty();
+            cx.update(|cx| window_options(first, cx))
         };
         let client = self.client.clone();
         let programs = self.programs.clone();
         let opening = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "macos")]
             present_without_waiting(window);
+            if is_quick {
+                window.activate_window();
+            }
             #[cfg(target_os = "macos")]
-            if titlebar == Titlebar::Hidden {
+            if titlebar == Titlebar::Hidden && !is_quick {
                 window.set_native_titlebar_visibility(false);
             }
             cx.new(|cx| {
@@ -190,6 +318,45 @@ impl Windows {
             Ok(handle) => self.open.push((id, handle)),
             Err(error) => eprintln!("could not open a window: {error:#}"),
         }
+    }
+}
+
+fn window_options(first: bool, cx: &App) -> (WindowOptions, Titlebar) {
+    let titlebar = terminal_view::appearance(cx).window.titlebar;
+    let is_native = titlebar == Titlebar::Native;
+    // In the middle of the tab bar.
+    let buttons = point(px(12.), px((TAB_BAR_HEIGHT - 14.) / 2.));
+    let options = WindowOptions {
+        window_bounds: first.then(|| WindowBounds::Windowed(first_bounds(cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("null-term".into()),
+            appears_transparent: !is_native,
+            traffic_light_position: (titlebar == Titlebar::Integrated).then_some(buttons),
+        }),
+        app_owns_titlebar_drag: !is_native,
+        window_decorations: (!is_native).then_some(WindowDecorations::Client),
+        ..Default::default()
+    };
+    (options, titlebar)
+}
+
+fn quick_options(cx: &App) -> WindowOptions {
+    let (display, bounds) = quick::bounds(cx).unzip();
+    WindowOptions {
+        window_bounds: bounds.map(WindowBounds::Windowed),
+        display_id: display,
+        titlebar: None,
+        // X11 never gives the keyboard to a pop-up.
+        kind: if cfg!(any(target_os = "macos", windows)) {
+            WindowKind::PopUp
+        } else {
+            WindowKind::Normal
+        },
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_decorations: Some(WindowDecorations::Client),
+        ..Default::default()
     }
 }
 

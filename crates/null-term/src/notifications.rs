@@ -1,6 +1,10 @@
 //! Shows the system's notifications and brings their pane to the front when clicked.
 
-use crate::{settings, workspace::Workspace};
+use crate::{
+    quick::{self, Order},
+    settings,
+    workspace::Workspace,
+};
 use config::Notifications;
 use gpui::{App, SystemNotification};
 use mux_protocol::{Event, PaneId};
@@ -35,6 +39,7 @@ fn reveal(pane: PaneId, cx: &mut App) {
             return;
         }
     }
+    quick::order(Order::Reveal(pane), cx);
 }
 
 /// Tells the user about an event, unless null-term is in front. A newer notification of the same

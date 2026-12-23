@@ -4,6 +4,7 @@ use crate::{
     notifications,
     palette::{Palette, PaletteEvent},
     picture,
+    quick::{self, Order},
     settings::{self, Settings},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::{Program, Programs},
@@ -19,8 +20,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    Event, GridSize, MuxError, PaneId, Request, Response, SpawnTarget, SplitDir, Tab, TabId,
-    WindowId,
+    Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget, SplitDir, Tab,
+    TabId, WindowId,
 };
 use std::{collections::HashMap, sync::Arc};
 use terminal_view::TerminalView;
@@ -39,6 +40,8 @@ actions!(
         FocusRight,
         FocusUp,
         FocusDown,
+        MoveToNewWindow,
+        ToggleQuickTerminal,
         TogglePalette,
         SelectTheme,
         NextTheme,
@@ -60,7 +63,7 @@ struct DividerDrag {
 
 /// How wide the area around a divider that takes the mouse is.
 const DIVIDER_GRIP: f32 = 7.;
-const DEFAULT_TITLE: &str = "null-term";
+pub const DEFAULT_TITLE: &str = "null-term";
 pub const TAB_BAR_HEIGHT: f32 = 32.;
 /// What the window buttons of macOS take of a tab bar in place of the title bar.
 const MAC_BUTTONS_WIDTH: f32 = 80.;
@@ -97,6 +100,8 @@ pub struct Workspace {
     /// A pane this window opened, whose layout has not arrived yet.
     opening: Option<PaneId>,
     disconnected: bool,
+    /// Whether a question about closing is open, which takes the keyboard from the window.
+    asking: bool,
     palette: Option<OpenPalette>,
     /// What the window was last told to show behind it.
     backdrop: WindowBackgroundAppearance,
@@ -134,6 +139,15 @@ impl Workspace {
             this.show_title(window, cx);
         })
         .detach();
+        if id == QUICK_WINDOW {
+            cx.observe_window_activation(window, |this, window, cx| {
+                let left = !window.is_window_active() && !this.asking;
+                if left && settings::quick_terminal(cx).auto_hide {
+                    quick::order(Order::Hide, cx);
+                }
+            })
+            .detach();
+        }
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.should_close(window, cx))
@@ -147,6 +161,7 @@ impl Workspace {
             panes: HashMap::new(),
             opening: None,
             disconnected: false,
+            asking: false,
             palette: None,
             backdrop: WindowBackgroundAppearance::Opaque,
         };
@@ -388,13 +403,36 @@ impl Workspace {
     }
 
     /// The window opens when the mux announces its tab.
-    fn open_window(&self) {
+    fn open_window(&self, cx: &App) {
+        self.leave_quick(cx);
         let request = spawn_shell(SpawnTarget::NewTab { window: None }, self.focused_pane());
         self.client.request(request, |result| {
             if let Err(error) = result {
                 eprintln!("could not open a window: {error}");
             }
         });
+    }
+
+    fn move_to_new_window(&self, cx: &App) {
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
+        self.leave_quick(cx);
+        let target = SpawnTarget::NewTab { window: None };
+        self.client
+            .request(Request::MovePane { pane, target }, |result| {
+                if let Err(error) = result {
+                    eprintln!("could not move the pane: {error}");
+                }
+            });
+    }
+
+    /// The quick terminal shows over other apps without bringing null-term to the front, where a
+    /// new window has to go.
+    fn leave_quick(&self, cx: &App) {
+        if self.id == QUICK_WINDOW {
+            cx.activate(true);
+        }
     }
 
     /// Closes the panes instead, after which the mux's layout closes the window.
@@ -432,7 +470,8 @@ impl Workspace {
             let Ok(Err(MuxError::Busy { .. })) = response.await else {
                 return;
             };
-            let answer = this.update_in(cx, |_, window, cx| {
+            let answer = this.update_in(cx, |this, window, cx| {
+                this.asking = true;
                 window.prompt(
                     PromptLevel::Warning,
                     "A program is still running. Close anyway?",
@@ -442,13 +481,15 @@ impl Workspace {
                 )
             });
             let Ok(answer) = answer else { return };
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, _| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, _| {
+                this.asking = false;
+                if answer == Ok(0) {
                     let force = true;
                     this.client
                         .request(Request::ClosePanes { panes, force }, |_| {});
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -938,7 +979,11 @@ impl Render for Workspace {
             .when(backdrop == WindowBackgroundAppearance::Opaque, |window| {
                 window.bg(rgb(colors.background))
             })
-            .on_action(cx.listener(|this, _: &NewWindow, _, _| this.open_window()))
+            .on_action(cx.listener(|this, _: &NewWindow, _, cx| this.open_window(cx)))
+            .on_action(cx.listener(|this, _: &MoveToNewWindow, _, cx| this.move_to_new_window(cx)))
+            .on_action(cx.listener(|_, _: &ToggleQuickTerminal, _, cx| {
+                quick::order(Order::Toggle, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(tab) = this.tabs.active() {
@@ -1166,6 +1211,57 @@ mod tests {
         // The close button ends the window's programs, which the mux then reports.
         assert!(!in_second.simulate_close());
         wait_for_windows(cx, 0);
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn the_quick_terminal_keeps_its_programs_while_hidden(cx: &mut TestAppContext) {
+        let (client, mux) = start("quick", cx);
+        let first = wait_for_windows(cx, 1)[0];
+        let (workspace, mut in_first) = enter(first, cx);
+        wait_for(&workspace, &mut in_first, &[1], (0, 0));
+        let show = |cx: &mut TestAppContext| {
+            cx.update(|cx| quick::order(Order::Toggle, cx));
+            let windows = wait_for_windows(cx, 2);
+            let quick = windows.into_iter().find(|window| *window != first).unwrap();
+            let (quick, mut in_quick) = enter(quick, cx);
+            wait_for(&quick, &mut in_quick, &[1], (0, 0));
+            let (id, pane) = quick.update(cx, |this, _| (this.id, this.focused_pane().unwrap()));
+            assert_eq!(id, QUICK_WINDOW);
+            (pane, in_quick)
+        };
+        let (pane, _) = show(cx);
+        cx.update(|cx| quick::order(Order::Toggle, cx));
+        assert_eq!(wait_for_windows(cx, 1), [first]);
+        assert!(cx.update(|cx| quick::has_tabs(cx)));
+
+        // It is the same shell, and hides again when another window gets the keyboard.
+        assert_eq!(show(cx).0, pane);
+        enter(first, cx);
+        assert_eq!(wait_for_windows(cx, 1), [first]);
+
+        // A click on a notification of a hidden pane shows it.
+        cx.update(|cx| quick::order(Order::Reveal(pane), cx));
+        wait_for_windows(cx, 2);
+        cx.update(|cx| quick::order(Order::Hide, cx));
+        wait_for_windows(cx, 1);
+
+        let (_, mut in_quick) = show(cx);
+        in_quick.dispatch_action(MoveToNewWindow);
+        let start = Instant::now();
+        while cx.update(|cx| quick::has_tabs(cx)) {
+            assert!(start.elapsed() < PATIENCE, "the pane did not move");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let windows = wait_for_windows(cx, 2);
+        let moved = windows.into_iter().find(|window| *window != first).unwrap();
+        let (moved, _) = enter(moved, cx);
+        moved.update(cx, |this, _| {
+            assert_ne!(this.id, QUICK_WINDOW);
+            assert_eq!(this.focused_pane(), Some(pane));
+        });
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
     }

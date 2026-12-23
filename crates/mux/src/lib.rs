@@ -7,8 +7,8 @@ mod pane;
 use ipc::{Listener, Stream};
 use mux_protocol::{
     ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter,
-    PaneId, PaneInfo, Request, Response, SpawnTarget, SplitTree, Tab, TabId, WindowId,
-    read_message, write_message,
+    PaneId, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget, SplitTree, Tab, TabId,
+    WindowId, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -104,7 +104,8 @@ impl State {
     }
 
     fn check_window(&self, window: Option<WindowId>) -> Result<(), MuxError> {
-        if window.is_none_or(|window| self.tabs.iter().any(|tab| tab.window == window)) {
+        let exists = |window| self.tabs.iter().any(|tab| tab.window == window);
+        if window.is_none_or(|window| window == QUICK_WINDOW || exists(window)) {
             return Ok(());
         }
         Err(MuxError::InvalidArgument {
@@ -143,7 +144,10 @@ impl State {
                 let alone = self.tabs.iter().any(|tab| {
                     let in_place = match window {
                         Some(window) => tab.window == window,
-                        None => tabs.iter().all(|other| other.window != tab.window),
+                        None => {
+                            tab.window != QUICK_WINDOW
+                                && tabs.iter().all(|other| other.window != tab.window)
+                        }
                     };
                     in_place && tab.layout == SplitTree::Pane(id)
                 });

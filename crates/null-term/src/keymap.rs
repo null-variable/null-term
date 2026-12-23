@@ -28,7 +28,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 35] = [
+const COMMANDS: [(&str, &str); 37] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -45,6 +45,7 @@ const COMMANDS: [(&str, &str); 35] = [
     ("pane::split_right", "Pane: Split Right"),
     ("pane::split_down", "Pane: Split Down"),
     ("pane::close", "Pane: Close"),
+    ("pane::move_to_new_window", "Pane: Move to New Window"),
     ("pane::focus_left", "Pane: Focus Left"),
     ("pane::focus_right", "Pane: Focus Right"),
     ("pane::focus_up", "Pane: Focus Up"),
@@ -71,6 +72,7 @@ const COMMANDS: [(&str, &str); 35] = [
         "Terminal: Decrease Font Size",
     ),
     ("terminal::reset_font_size", "Terminal: Reset Font Size"),
+    ("quick_terminal::toggle", "Quick Terminal: Toggle"),
     ("theme::select", "Theme: Select"),
     ("theme::next", "Theme: Next"),
     ("theme::previous", "Theme: Previous"),
@@ -149,6 +151,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "none" => Box::new(NoAction {}),
         "app::quit" => Box::new(Quit),
         "palette::toggle" => Box::new(TogglePalette),
+        "quick_terminal::toggle" => Box::new(ToggleQuickTerminal),
         "theme::select" => Box::new(SelectTheme),
         "theme::next" => Box::new(NextTheme),
         "theme::previous" => Box::new(PreviousTheme),
@@ -160,6 +163,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "pane::close" => Box::new(ClosePane),
         "pane::split_right" => Box::new(SplitRight),
         "pane::split_down" => Box::new(SplitDown),
+        "pane::move_to_new_window" => Box::new(MoveToNewWindow),
         "pane::focus_left" => Box::new(FocusLeft),
         "pane::focus_right" => Box::new(FocusRight),
         "pane::focus_up" => Box::new(FocusUp),

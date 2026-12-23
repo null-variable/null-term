@@ -1,6 +1,6 @@
 //! Applies the user's settings, again whenever their files change.
 
-use crate::{keymap, picture};
+use crate::{keymap, picture, quick};
 use config::{Appearance, Conditions, Config};
 use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{App, Global, SharedString, WindowAppearance};
@@ -78,7 +78,10 @@ fn watch(dir: &Path, changed: impl Fn() + Send + 'static) -> notify::Result<Reco
 }
 
 fn update(result: Result<Config, String>, cx: &mut App) {
-    let result = result.and_then(|config| Ok((keymap::load(&config.keybindings, cx)?, config)));
+    let result = result.and_then(|config| {
+        quick::parse_hotkey(&config.quick_terminal.hotkey)?;
+        Ok((keymap::load(&config.keybindings, cx)?, config))
+    });
     let settings = cx.global_mut::<Settings>();
     match result {
         Ok((keys, config)) => {
@@ -232,6 +235,12 @@ pub fn look(focused: bool, process: &str, cwd: Option<&Path>, cx: &App) -> Appea
 pub fn notifications(cx: &App) -> config::Notifications {
     cx.try_global::<Settings>()
         .map(|settings| settings.config.notifications.clone())
+        .unwrap_or_default()
+}
+
+pub fn quick_terminal(cx: &App) -> config::QuickTerminal {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.config.quick_terminal.clone())
         .unwrap_or_default()
 }
 

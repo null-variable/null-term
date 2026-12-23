@@ -1,5 +1,5 @@
 {
-  "protocol": 22,
+  "protocol": 23,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -665,7 +665,7 @@
       "SpawnTarget": {
         "oneOf": [
           {
-            "description": "Opens a new window when `window` is `None`.",
+            "description": "Opens a new window when `window` is `None`, and the one of the quick terminal when it is\n`QUICK_WINDOW` and not open yet.",
             "type": "object",
             "properties": {
               "NewTab": {

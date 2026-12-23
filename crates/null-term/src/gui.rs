@@ -1,14 +1,14 @@
 use crate::{
-    keymap, notifications, settings,
+    keymap, notifications, quick, settings,
     windows::{self, Events},
     workspace::spawn_shell,
 };
 use anyhow::{Context, Result, bail};
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, actions};
+use gpui::{App, QuitMode, actions};
 use ipc::Client;
 use mux_protocol::{
-    ClientRole, EventKind, PaneFilter, PaneInfo, Request, Response, SpawnTarget, Tab,
+    ClientRole, EventKind, PaneFilter, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget, Tab,
 };
 use std::{
     io::{self, ErrorKind},
@@ -34,7 +34,20 @@ pub fn run() -> Result<()> {
     }
     let state = attach(&client)?;
     let client = Arc::new(client);
-    gpui_platform::application().run(move |cx| start(client, state, events, cx));
+    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let reopening = client.clone();
+    // Only macOS asks for this, as when its Dock icon is clicked.
+    app.on_reopen(move |cx| {
+        if cx.windows().is_empty() {
+            let request = spawn_shell(SpawnTarget::NewTab { window: None }, None);
+            reopening.request(request, |result| {
+                if let Err(error) = result {
+                    eprintln!("could not open a window: {error}");
+                }
+            });
+        }
+    });
+    app.run(move |cx| start(client, state, events, cx));
     Ok(())
 }
 
@@ -55,7 +68,7 @@ fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, 
     }
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+        if cx.windows().is_empty() && !quick::has_tabs(cx) {
             cx.quit();
         }
     })
@@ -74,6 +87,7 @@ fn start(client: Arc<Client>, state: (Vec<Tab>, Vec<PaneInfo>), events: Events, 
     .detach();
 
     windows::open(client, state, events, cx);
+    quick::init(cx);
 }
 
 fn configure(terminal: &config::Terminal) -> Request {
@@ -87,7 +101,8 @@ fn configure(terminal: &config::Terminal) -> Request {
 /// Picks up the session a lost GUI left behind, or starts a shell.
 pub fn attach(client: &Client) -> Result<(Vec<Tab>, Vec<PaneInfo>)> {
     let state = get_state(client)?;
-    if !state.0.is_empty() {
+    // The quick terminal alone would leave nothing to see.
+    if state.0.iter().any(|tab| tab.window != QUICK_WINDOW) {
         return Ok(state);
     }
     client

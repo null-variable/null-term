@@ -56,6 +56,7 @@ const DIVIDERS: RangeInclusive<f32> = 0.0..=20.0;
 const ANGLES: RangeInclusive<f32> = 0.0..=360.0;
 const IMAGE_BLURS: RangeInclusive<f32> = 0.0..=100.0;
 const CONTRASTS: RangeInclusive<f32> = 1.0..=21.0;
+const QUICK_TERMINAL_SIZES: RangeInclusive<f32> = 0.1..=1.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
 /// Everything that decides how the terminal looks. Replaced as a whole when a setting changes.
@@ -697,6 +698,53 @@ impl Appearance {
     }
 }
 
+/// A terminal that a key opens over any other app.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuickTerminal {
+    /// Shows and hides it from anywhere, such as `alt-space`. `none` turns it off.
+    pub hotkey: String,
+    /// The edge of the screen it is attached to.
+    pub position: QuickTerminalPosition,
+    /// The part of the screen it covers, from 0.1 to 1.
+    #[schemars(range(min = *QUICK_TERMINAL_SIZES.start(), max = *QUICK_TERMINAL_SIZES.end()))]
+    pub size: f32,
+    pub monitor: QuickTerminalMonitor,
+    /// Whether it hides when another window gets the keyboard.
+    pub auto_hide: bool,
+}
+
+impl Default for QuickTerminal {
+    fn default() -> Self {
+        // Alt+Space opens the window menu on Windows.
+        let hotkey = if cfg!(windows) { "ctrl-`" } else { "alt-space" };
+        Self {
+            hotkey: hotkey.into(),
+            position: QuickTerminalPosition::Top,
+            size: 0.4,
+            monitor: QuickTerminalMonitor::Mouse,
+            auto_hide: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickTerminalPosition {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickTerminalMonitor {
+    /// The one with the mouse pointer.
+    Mouse,
+    Primary,
+}
+
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -705,6 +753,7 @@ pub struct Config {
     pub looks: Looks,
     pub terminal: Terminal,
     pub notifications: Notifications,
+    pub quick_terminal: QuickTerminal,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
     pub confirm_paste: ConfirmPaste,
@@ -726,6 +775,7 @@ struct ConfigFile {
     appearance: AppearanceTable,
     terminal: TerminalTable,
     notifications: Notifications,
+    quick_terminal: QuickTerminal,
     keys: KeysTable,
     /// Win over the default ones.
     #[schemars(with = "Vec<KeyBindingTable>")]
@@ -1154,6 +1204,11 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
     };
     let (dark, light) = (outside(true), outside(false));
     let terminal = terminal(file.terminal)?;
+    check(
+        "size of the quick terminal",
+        file.quick_terminal.size,
+        QUICK_TERMINAL_SIZES,
+    )?;
     let mut keybindings = parse::<ConfigFile>(DEFAULT_KEYMAP, "the default keymap")?.keybindings;
     keybindings.extend(file.keybindings);
     Ok(Config {
@@ -1162,6 +1217,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         looks,
         terminal,
         notifications: file.notifications,
+        quick_terminal: file.quick_terminal,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
         keybindings,
@@ -1709,6 +1765,26 @@ mod tests {
         let set = load_files("terminal", &[(FILE, &text)]).unwrap().terminal;
         assert_eq!((set.shell, set.scrollback), (Some(shell), 1_000_000));
         assert!(!set.shell_integration);
+    }
+
+    #[test]
+    fn the_quick_terminal_can_be_changed() {
+        let load = |text: &str| {
+            let text = format!("[quick_terminal]\n{text}");
+            load_files("quick", &[(FILE, &text)]).map(|config| config.quick_terminal)
+        };
+        let set = "hotkey = \"none\"\nposition = \"left\"\nsize = 0.5\nmonitor = \"primary\"\nauto_hide = false";
+        let expected = QuickTerminal {
+            hotkey: "none".into(),
+            position: QuickTerminalPosition::Left,
+            size: 0.5,
+            monitor: QuickTerminalMonitor::Primary,
+            auto_hide: false,
+        };
+        assert_eq!(load(set), Ok(expected));
+        assert_eq!(load(""), Ok(QuickTerminal::default()));
+        assert!(load("size = 0.05").unwrap_err().contains("quick terminal"));
+        assert!(load("position = \"middle\"").is_err());
     }
 
     #[test]

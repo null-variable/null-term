@@ -4,15 +4,15 @@
 
 mod layout;
 
-pub use layout::{SplitDir, SplitTree, Tab, TabId, WindowId};
+pub use layout::{QUICK_WINDOW, SplitDir, SplitTree, Tab, TabId, WindowId};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 22;
-pub const MIN_PROTOCOL: u16 = 22;
+pub const PROTOCOL: u16 = 23;
+pub const MIN_PROTOCOL: u16 = 23;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -288,7 +288,8 @@ pub enum PaneFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum SpawnTarget {
-    /// Opens a new window when `window` is `None`.
+    /// Opens a new window when `window` is `None`, and the one of the quick terminal when it is
+    /// `QUICK_WINDOW` and not open yet.
     NewTab { window: Option<WindowId> },
     /// Takes space from `pane`, which keeps `ratio` of it.
     Split {

@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub type TabId = u64;
 /// A window lasts as long as it has tabs.
 pub type WindowId = u64;
+/// The window of the quick terminal. Unlike others, clients can open it by this id, and a new GUI
+/// recognizes it.
+pub const QUICK_WINDOW: WindowId = 0;
 
 /// Splits inside one another. Trees are walked recursively, so a message must not be able to
 /// nest them deeply enough to exhaust the stack.
