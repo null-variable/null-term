@@ -11,7 +11,9 @@ gethostname.workspace = true
 memchr.workspace = true
 mux_protocol.workspace = true
 percent-encoding.workspace = true
+postcard.workspace = true
 regex.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

@@ -607,7 +607,9 @@ dependencies = [
  "memchr",
  "mux_protocol",
  "percent-encoding",
+ "postcard",
  "regex",
+ "serde",
 ]
 
 [[package]]

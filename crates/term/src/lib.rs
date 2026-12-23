@@ -3,6 +3,7 @@
 mod link;
 mod osc;
 mod packed;
+mod saved;
 pub mod search;
 
 pub use alacritty_terminal::sync::FairMutex;
@@ -124,6 +125,8 @@ pub struct Terminal {
     /// Sits in the first cell of the line after the packed ones. The grid does not report that a
     /// program cleared the scrollback, but the cell is gone then.
     marker: Arc<CellExtra>,
+    /// The latest output, from its last escape on. See `keep_tail`.
+    tail: Vec<u8>,
 }
 
 impl Terminal {
@@ -145,6 +148,7 @@ impl Terminal {
             scrollback,
             packed: VecDeque::new(),
             marker: Arc::default(),
+            tail: Vec::new(),
         }
     }
 
@@ -177,7 +181,14 @@ impl Terminal {
             .extend(lines.map(|line| PackedRow::new(&grid[Line(line)])));
         grid.update_history(1);
         grid.update_history(self.scrollback);
-        let first = &mut grid[Line(-1)][Column(0)];
+        self.mark_top();
+    }
+
+    /// Puts the marker into the line after the packed ones.
+    fn mark_top(&mut self) {
+        let grid = self.term.grid_mut();
+        let top = Line(-(grid.history_size() as i32));
+        let first = &mut grid[top][Column(0)];
         // Equal content in a new allocation, which tells it apart from every other cell.
         self.marker = Arc::new(first.extra.as_deref().cloned().unwrap_or_default());
         first.extra = Some(self.marker.clone());
@@ -259,6 +270,7 @@ impl Terminal {
             start = end;
         }
         self.parser.advance(&mut self.term, &bytes[start..]);
+        self.keep_tail(bytes);
         self.trim_packed();
         self.stamp_damage();
         if !ended.is_empty() {

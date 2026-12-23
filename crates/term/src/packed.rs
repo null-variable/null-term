@@ -5,7 +5,9 @@ use alacritty_terminal::{
     index::Column,
     term::cell::{Cell, Flags, Hyperlink},
 };
+use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize)]
 pub struct PackedRow {
     text: Box<str>,
     /// Blank cells at the end of the line are left out.
@@ -13,6 +15,7 @@ pub struct PackedRow {
 }
 
 /// Neighbouring characters that differ in nothing else.
+#[derive(Serialize, Deserialize)]
 struct Span {
     /// The first character's cell.
     cell: Cell,

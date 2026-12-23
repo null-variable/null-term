@@ -3,6 +3,7 @@
 use alacritty_terminal::term::cell::{Cell, Hyperlink};
 use memchr::memchr;
 use percent_encoding::{percent_decode, percent_decode_str};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// In bytes. Longer sequences are ignored.
@@ -13,13 +14,13 @@ const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
 
 /// Follows the output next to the real parser, which does not report unknown sequences.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Scanner {
     state: State,
     text: Vec<u8>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 enum State {
     #[default]
     Ground,

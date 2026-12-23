@@ -19,7 +19,7 @@ term = { path = "crates/term" }
 terminal_view = { path = "crates/terminal_view" }
 updater = { path = "crates/updater" }
 
-alacritty_terminal = "=0.26.0"
+alacritty_terminal = { version = "=0.26.0", features = ["serde"] }
 anyhow = "1"
 futures = "0.3"
 gethostname = "1"
