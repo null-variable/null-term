@@ -1,3 +1,4 @@
+use schemars::{Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -123,6 +124,10 @@ impl TryFrom<String> for Color {
 /// Reads a color outside of themes.
 pub fn color<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
     Ok(Option::<Color>::deserialize(from)?.map(|color| color.0))
+}
+
+pub fn color_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" })
 }
 
 /// Names and files.

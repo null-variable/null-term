@@ -2,10 +2,13 @@
 
 mod export;
 mod import;
+mod schema;
 mod theme;
 
 pub use export::export_theme;
 pub use import::import_theme;
+pub use schema::schema;
+use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -68,7 +71,7 @@ pub struct Appearance {
     pub colors: Colors,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Font {
     pub family: String,
@@ -77,14 +80,20 @@ pub struct Font {
     pub italic_family: Option<String>,
     pub bold_italic_family: Option<String>,
     /// From 100 (thin) to 900 (black). The font's closest one is used.
+    #[schemars(range(min = *FONT_WEIGHTS.start(), max = *FONT_WEIGHTS.end()))]
     pub weight: f32,
+    #[schemars(range(min = *FONT_WEIGHTS.start(), max = *FONT_WEIGHTS.end()))]
     pub bold_weight: f32,
+    #[schemars(range(min = *FONT_SIZES.start(), max = *FONT_SIZES.end()))]
     pub size: f32,
     /// Of the font size.
+    #[schemars(range(min = *LINE_HEIGHTS.start(), max = *LINE_HEIGHTS.end()))]
     pub line_height: f32,
     /// Pixels to add to the width of each cell.
+    #[schemars(range(min = *LETTER_SPACINGS.start(), max = *LETTER_SPACINGS.end()))]
     pub letter_spacing: f32,
     /// Pixels to move text down within its line, or up if negative.
+    #[schemars(range(min = *FONT_OFFSETS.start(), max = *FONT_OFFSETS.end()))]
     pub offset: f32,
     /// Tried in order for characters `family` lacks, before the system's own choice.
     pub fallback: Vec<String>,
@@ -114,19 +123,21 @@ impl Default for Font {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Text {
     /// Between text and the background of its cell, as WCAG counts it from 1 to 21. Colors that are
     /// too close get lighter or darker. Faint text is still drawn fainter than this.
+    #[schemars(range(min = *CONTRASTS.start(), max = *CONTRASTS.end()))]
     pub minimum_contrast: f32,
     pub bold: Bold,
     /// Of faint text, from 0 to 1.
+    #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
     pub dim_opacity: f32,
 }
 
 /// How bold text stands out.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Bold {
     Font,
@@ -145,7 +156,7 @@ impl Default for Text {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cursor {
     /// Programs can choose another one while they run.
@@ -153,10 +164,12 @@ pub struct Cursor {
     /// In panes without the keyboard focus.
     pub inactive_shape: CursorShape,
     /// Of bars and underlines, in pixels.
+    #[schemars(range(min = *CURSOR_THICKNESSES.start(), max = *CURSOR_THICKNESSES.end()))]
     pub thickness: f32,
     /// Programs can choose this too.
     pub blink: bool,
     /// How long the cursor stays on, and then off, in milliseconds.
+    #[schemars(range(min = *BLINK_INTERVALS.start(), max = *BLINK_INTERVALS.end()))]
     pub blink_interval: f32,
     /// Slides to its new place instead of jumping, unless the system asks for less motion.
     pub smooth: bool,
@@ -175,7 +188,7 @@ impl Default for Cursor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorShape {
     Block,
@@ -184,31 +197,37 @@ pub enum CursorShape {
     HollowBlock,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Window {
     /// Around the text of each pane, in pixels: above and below, then left and right.
+    #[schemars(inner(range(min = *PADDINGS.start(), max = *PADDINGS.end())))]
     pub padding: [f32; 2],
     /// Of the background. Text stays opaque.
+    #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
     pub opacity: f32,
     /// Whether the system blurs what is behind a translucent window, where it can.
     pub blur: bool,
     /// Width and height of the first window, in pixels. Later ones open like the active window.
+    #[schemars(inner(range(min = *WINDOW_SIZES.start(), max = *WINDOW_SIZES.end())))]
     pub size: [f32; 2],
     /// Of the first window, from the left and the top of the main screen. In the middle if there is
     /// none or it is not on the screen.
+    #[schemars(inner(range(min = *WINDOW_POSITIONS.start(), max = *WINDOW_POSITIONS.end())))]
     pub position: Option<[f32; 2]>,
     /// Around the whole window, while a pane with this setting has the focus.
     pub border: WindowBorder,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WindowBorder {
     /// In pixels.
+    #[schemars(range(min = *DIVIDERS.start(), max = *DIVIDERS.end()))]
     pub width: f32,
     /// Instead of the theme's accent color.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub color: Option<u32>,
 }
 
@@ -225,20 +244,25 @@ impl Default for Window {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Pane {
     /// How far the panes of a split fade while another one has the focus, from 0 to 1.
+    #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
     pub inactive_dim: f32,
     /// How thick the lines between the panes of a split are, in pixels. The same for all panes.
+    #[schemars(range(min = *DIVIDERS.start(), max = *DIVIDERS.end()))]
     pub divider: f32,
     /// Instead of the theme's border color. The same for all panes.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub divider_color: Option<u32>,
     /// How thick the border around the focused pane of a split is, in pixels.
+    #[schemars(range(min = *DIVIDERS.start(), max = *DIVIDERS.end()))]
     pub focused_border: f32,
     /// Instead of the theme's accent color.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub focused_border_color: Option<u32>,
     /// Above each pane of a split, with the same names in braces as tab titles. Empty for none.
     pub title: String,
@@ -263,7 +287,7 @@ impl Pane {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TabBar {
     /// The same for all panes.
@@ -272,6 +296,7 @@ pub struct TabBar {
     pub width: TabWidth,
     /// Marks the tab whose focused pane has this setting.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub color: Option<u32>,
     /// For tabs and windows, with `{title}`, `{process}` and `{cwd}` of the focused pane.
     /// `{cwd_short}` is only the name of the directory.
@@ -289,7 +314,7 @@ impl Default for TabBar {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TabBarPosition {
     Top,
@@ -297,7 +322,7 @@ pub enum TabBarPosition {
     Hidden,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TabWidth {
     /// As wide as the title needs, up to a limit.
@@ -313,26 +338,30 @@ impl TabBar {
 }
 
 /// What is behind the text of a pane.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Background {
     /// What the theme's background color gradually turns into.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub gradient_color: Option<u32>,
     /// Where the gradient leads, in degrees clockwise from the top.
+    #[schemars(range(min = *ANGLES.start(), max = *ANGLES.end()))]
     pub gradient_angle: f32,
     /// Drawn over the color. A full path, or one that starts with `~/`.
     #[serde(deserialize_with = "full_path")]
     pub image: Option<PathBuf>,
     /// Of the image, from 0 to 1.
+    #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
     pub opacity: f32,
     pub fit: Fit,
     /// How far the image is blurred, in its own pixels.
+    #[schemars(range(min = *IMAGE_BLURS.start(), max = *IMAGE_BLURS.end()))]
     pub blur: f32,
 }
 
 /// How an image fills a pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Fit {
     /// Covers the pane. What does not fit is cut off.
@@ -374,16 +403,19 @@ impl Default for Background {
 }
 
 /// How shell commands that ended look.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandBlocks {
     /// How thick the line above each command is, in pixels.
+    #[schemars(range(min = *DIVIDERS.start(), max = *DIVIDERS.end()))]
     pub separator: f32,
     /// Instead of the theme's border color.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub separator_color: Option<u32>,
     /// Marks commands that failed, instead of the theme's red.
     #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
     pub failed_color: Option<u32>,
 }
 
@@ -436,7 +468,7 @@ pub struct Terminal {
 }
 
 /// What the system shows a notification for while null-term is in the background.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Notifications {
     /// Shell commands that ran for at least `long_command_seconds`.
@@ -459,7 +491,7 @@ impl Default for Notifications {
 }
 
 /// Which pastes need the user's agreement.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfirmPaste {
     /// Several lines, and all that `WhenUnsafe` covers.
@@ -485,11 +517,14 @@ pub enum Command {
     SendText(String),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct KeyBindingTable {
+    /// Like `cmd-shift-d`.
     key: String,
+    /// Like `tab::new`, or `none` to leave the key to the program.
     action: Option<String>,
+    /// What the program gets instead of the key.
     send_text: Option<String>,
 }
 
@@ -584,24 +619,27 @@ impl Default for Config {
 }
 
 // Unknown keys are errors, so that a misspelled or unsupported setting is not silently ignored.
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     appearance: AppearanceTable,
     terminal: TerminalTable,
     notifications: Notifications,
     keys: KeysTable,
+    /// Win over the default ones.
+    #[schemars(with = "Vec<KeyBindingTable>")]
     keybindings: Vec<KeyBinding>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct KeysTable {
+    /// Has no effect on macOS.
     copy_on_ctrl_c: CopyOnCtrlC,
     confirm_paste: ConfirmPaste,
 }
 
-#[derive(Default, PartialEq, Deserialize)]
+#[derive(Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum CopyOnCtrlC {
     #[default]
@@ -609,11 +647,15 @@ enum CopyOnCtrlC {
     Never,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct TerminalTable {
+    /// The full path of a program, or `auto` for the login shell.
     shell: String,
+    /// Lines kept above the screen.
+    #[schemars(range(max = MAX_SCROLLBACK))]
     scrollback: u32,
+    /// Whether shells report their directory and prompts.
     shell_integration: bool,
 }
 
@@ -627,19 +669,22 @@ impl Default for TerminalTable {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct AppearanceTable {
+    /// For profiles that name no theme.
     theme: ThemeChoice,
+    /// The name of the profile in use.
     profile: String,
-    /// Only checked here, where mistakes still have a line. `profile` reads them again, to tell
-    /// what each leaves out.
+    // Only checked here, where mistakes still have a line. `profile` reads them again, to tell
+    // what each leaves out.
     #[serde(rename = "profiles")]
     _profiles: BTreeMap<String, Profile>,
+    /// Change the profile where they match. Later ones win.
     rules: Vec<Rule>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Rule {
     when: When,
@@ -647,7 +692,7 @@ struct Rule {
 }
 
 /// All that is set has to match.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct When {
     os_appearance: Option<Mode>,
@@ -665,18 +710,18 @@ impl When {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Dark,
     Light,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(untagged, expecting = "expected the name of a profile or its settings")]
 enum ProfileChoice {
     Named(String),
-    Inline(Table),
+    Inline(#[schemars(with = "Profile")] Table),
 }
 
 impl Default for AppearanceTable {
@@ -693,7 +738,7 @@ impl Default for AppearanceTable {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(
     untagged,
     expecting = "expected a theme name or { dark = \"...\", light = \"...\" }"
@@ -713,7 +758,7 @@ impl ThemeChoice {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Profile {
     #[serde(rename = "inherits")]

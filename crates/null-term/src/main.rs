@@ -19,7 +19,13 @@ fn main() -> Result<()> {
         ["mux"] => run_mux(),
         ["theme", "import", file] => import_theme(Path::new(file)),
         ["theme", "export", name, format] => export_theme(name, format),
-        _ => bail!("usage: null-term [mux | theme import <file> | theme export <name> <format>]"),
+        ["config", "schema"] => {
+            print!("{}", config::schema());
+            Ok(())
+        }
+        _ => bail!(
+            "usage: null-term [mux | theme import <file> | theme export <name> <format> | config schema]"
+        ),
     }
 }
 
