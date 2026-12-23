@@ -1811,6 +1811,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_padding_can_have_its_own_color(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-padding-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = "appearance.profiles.default.window = \
+                      { padding = [10, 20], padding_color = \"#010203\" }";
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("padding", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let top = cx.debug_bounds("padding-top").unwrap();
+        assert_eq!(top.origin, point(px(0.), px(0.)));
+        assert_eq!(top.size, gpui::size(viewport.width, px(10.)));
+        let left = cx.debug_bounds("padding-left").unwrap();
+        assert_eq!(left.origin, point(px(0.), px(10.)));
+        assert_eq!(left.size, gpui::size(px(20.), viewport.height - px(20.)));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
     fn the_focused_pane_decides_on_the_window_border(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("nt-border-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

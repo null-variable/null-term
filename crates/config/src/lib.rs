@@ -219,6 +219,10 @@ pub struct Window {
     pub border: WindowBorder,
     /// The same for all panes. Changes apply to windows opened later.
     pub titlebar: Titlebar,
+    /// Of the space that `padding` leaves, instead of what is behind the text.
+    #[serde(deserialize_with = "theme::color")]
+    #[schemars(schema_with = "theme::color_schema")]
+    pub padding_color: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
@@ -254,6 +258,7 @@ impl Default for Window {
             position: None,
             border: WindowBorder::default(),
             titlebar: Titlebar::Native,
+            padding_color: None,
         }
     }
 }
@@ -1122,7 +1127,7 @@ mod tests {
             font = { size = 10 }
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
-            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" }, titlebar = "integrated" }
+            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" }, titlebar = "integrated", padding_color = "#0b0c0d" }
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
@@ -1187,6 +1192,7 @@ mod tests {
                     color: Some(0x0a0b0c),
                 },
                 titlebar: Titlebar::Integrated,
+                padding_color: Some(0x0b0c0d),
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);

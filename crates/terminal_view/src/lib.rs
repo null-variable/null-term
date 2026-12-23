@@ -929,6 +929,22 @@ impl Render for TerminalView {
             },
         );
         let [vertical, horizontal] = self.look.window.padding;
+        // Four parts that do not overlap, because the color can be translucent.
+        let padding = self.look.window.padding_color.map(|color| {
+            let color = gpui::Hsla::from(rgb(color)).opacity(self.look.window.opacity);
+            let part = || div().absolute().bg(color);
+            let across = || part().left_0().right_0().h(px(vertical));
+            let along = || {
+                let part = part().top(px(vertical)).bottom(px(vertical));
+                part.w(px(horizontal))
+            };
+            [
+                across().top_0().debug_selector(|| "padding-top".into()),
+                across().bottom_0(),
+                along().left_0().debug_selector(|| "padding-left".into()),
+                along().right_0(),
+            ]
+        });
         div()
             .size_full()
             .relative()
@@ -958,6 +974,8 @@ impl Render for TerminalView {
                 }),
             )
             .on_scroll(cx.listener(Self::on_scroll))
+            // Below the marks of the commands, which are in the padding too.
+            .children(padding.into_iter().flatten())
             .child(screen.size_full())
             .children(self.link_target(cx))
             .children(self.search.as_ref().map(|search| search.bar.clone()))
