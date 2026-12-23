@@ -17,7 +17,8 @@ pub use theme::{Colors, contrast, mix, themes};
 use toml::{Table, Value};
 use toml_edit::{DocumentMut, InlineTable, Item, TomlError};
 
-const FILE: &str = "config.toml";
+/// The name of the file with the settings.
+pub const FILE: &str = "config.toml";
 const DEFAULT_PROFILE: &str = "default";
 const AUTO_SHELL: &str = "auto";
 const DEFAULT_FAMILY: &str = if cfg!(target_os = "macos") {

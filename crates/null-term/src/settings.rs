@@ -7,6 +7,7 @@ use gpui::{App, Global, SharedString, WindowAppearance};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -147,6 +148,54 @@ pub fn save_theme(name: &str, cx: &mut App) -> bool {
     settings.previews = !is_saved;
     update(result, cx);
     is_saved
+}
+
+/// Saves the theme that is `step` places after the one in use, passing over any with a mistake.
+pub fn cycle_theme(step: isize, cx: &mut App) {
+    let (names, current) = themes(cx);
+    let mut index = names.iter().position(|name| *name == current).unwrap_or(0);
+    for _ in 1..names.len() {
+        let next = index.checked_add_signed(step);
+        index = next.unwrap_or(names.len() - 1) % names.len();
+        if save_theme(&names[index], cx) {
+            return;
+        }
+    }
+}
+
+/// Opens the file in the user's editor. Creates it if there is none.
+pub fn open(cx: &mut App) {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return;
+    };
+    let path = settings.dir.join(config::FILE);
+    match fs::File::create_new(&path) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+            let problem = format!("{}: {error}", config::FILE);
+            cx.global_mut::<Settings>().problem = Some(problem.into());
+        }
+        _ => open_text(path, cx),
+    }
+}
+
+/// Without an app for TOML files, macOS would not open one, so this asks for the text editor.
+#[cfg(all(target_os = "macos", not(test)))]
+fn open_text(path: PathBuf, cx: &App) {
+    let opening = async move {
+        let status = std::process::Command::new("open")
+            .arg("-t")
+            .arg(&path)
+            .status();
+        if !status.as_ref().is_ok_and(|status| status.success()) {
+            eprintln!("cannot open {}: {status:?}", path.display());
+        }
+    };
+    cx.background_executor().spawn(opening).detach();
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn open_text(path: PathBuf, cx: &App) {
+    cx.open_with_system(&path);
 }
 
 /// Call when the system switches between dark and light.

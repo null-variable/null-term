@@ -39,7 +39,10 @@ actions!(
         FocusUp,
         FocusDown,
         TogglePalette,
-        SelectTheme
+        SelectTheme,
+        NextTheme,
+        PreviousTheme,
+        OpenSettings
     ]
 );
 
@@ -854,6 +857,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.select_theme(window, cx);
             }))
+            .on_action(cx.listener(|_, _: &NextTheme, _, cx| settings::cycle_theme(1, cx)))
+            .on_action(cx.listener(|_, _: &PreviousTheme, _, cx| settings::cycle_theme(-1, cx)))
+            .on_action(cx.listener(|_, _: &OpenSettings, _, cx| settings::open(cx)))
             .children(above)
             .child(panes)
             .children(below)
@@ -1360,6 +1366,28 @@ mod tests {
         assert_eq!(background(cx), light);
         let saved = std::fs::read_to_string(&file).unwrap();
         assert_eq!(saved, "appearance.theme = \"null-light\" # mine\n");
+
+        // Before the first theme comes the last one that works.
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(dir.join("themes/broken.toml"), "kind = 3").unwrap();
+        cx.dispatch_action(PreviousTheme);
+        assert_eq!(background(cx), dark);
+        cx.dispatch_action(PreviousTheme);
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved, "appearance.theme = \"null-color-blind\" # mine\n");
+        assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
+        cx.dispatch_action(NextTheme);
+        assert_eq!(background(cx), dark);
+
+        // Opening the settings leaves a file as it is, and creates a missing one.
+        let saved = std::fs::read_to_string(&file).unwrap();
+        cx.simulate_keystrokes(key("cmd-,", "ctrl-,"));
+        assert_eq!(cx.opened_path(), Some(file.clone()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        std::fs::remove_file(&file).unwrap();
+        cx.simulate_keystrokes(key("cmd-,", "ctrl-,"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
