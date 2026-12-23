@@ -194,6 +194,18 @@ pub struct Window {
     /// Of the first window, from the left and the top of the main screen. In the middle if there is
     /// none or it is not on the screen.
     pub position: Option<[f32; 2]>,
+    /// Around the whole window, while a pane with this setting has the focus.
+    pub border: WindowBorder,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowBorder {
+    /// In pixels.
+    pub width: f32,
+    /// Instead of the theme's accent color.
+    #[serde(deserialize_with = "theme::color")]
+    pub color: Option<u32>,
 }
 
 impl Default for Window {
@@ -204,6 +216,7 @@ impl Default for Window {
             blur: false,
             size: [960., 640.],
             position: None,
+            border: WindowBorder::default(),
         }
     }
 }
@@ -849,6 +862,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         check("window position", offset, WINDOW_POSITIONS)?;
     }
     check("window opacity", window.opacity, FRACTIONS)?;
+    check("window border", window.border.width, DIVIDERS)?;
     check("gradient angle", background.gradient_angle, ANGLES)?;
     check(
         "opacity of the background image",
@@ -988,7 +1002,7 @@ mod tests {
             font = { size = 10 }
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
-            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20] }
+            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" } }
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
@@ -1048,6 +1062,10 @@ mod tests {
                 blur: true,
                 size: [800., 600.],
                 position: Some([10., 20.]),
+                border: WindowBorder {
+                    width: 2.,
+                    color: Some(0x0a0b0c),
+                },
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);
@@ -1428,6 +1446,10 @@ mod tests {
             (
                 config("appearance.profiles.default.window.opacity = 1.5"),
                 "window opacity must be from 0 to 1",
+            ),
+            (
+                config("appearance.profiles.default.window.border.width = 21"),
+                "window border must be from 0 to 20",
             ),
             (
                 config("appearance.profiles.default.text.minimum_contrast = 0"),

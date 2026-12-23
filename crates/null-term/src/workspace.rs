@@ -657,6 +657,19 @@ impl Render for Workspace {
         let divider_color = appearance.pane.divider_color.unwrap_or(colors.border);
         let focused = self.focused_pane();
         let is_split = places.len() > 1;
+        // Over everything else, so that moving the focus does not resize the terminals.
+        let window_border = places.iter().find(|(id, ..)| Some(*id) == focused);
+        let window_border = window_border.and_then(|(_, _, look)| {
+            let border = &look.window.border;
+            (border.width > 0.).then(|| {
+                div()
+                    .debug_selector(|| "window-border".into())
+                    .absolute()
+                    .inset_0()
+                    .border(px(border.width))
+                    .border_color(rgb(border.color.unwrap_or(look.colors.accent)))
+            })
+        });
         let mut problems = Vec::new();
         let mut pictures = Vec::new();
         for (_, _, look) in &places {
@@ -834,6 +847,7 @@ impl Render for Workspace {
                     .text_size(px(12.))
                     .child(notice)
             }))
+            .children(window_border)
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
     }
 }
@@ -1542,6 +1556,38 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_focused_pane_decides_on_the_window_border(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-border-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (focused, is_drawn) in [(false, false), (true, true)] {
+            let config = format!(
+                "[[appearance.rules]]\nwhen.focused = {focused}\nprofile.window.border.width = 2"
+            );
+            std::fs::write(dir.join("config.toml"), config).unwrap();
+            let (client, mux) = start(&format!("border-{focused}"), cx);
+            cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+            let window = wait_for_windows(cx, 1)[0];
+            let (workspace, mut cx) = enter(window, cx);
+            let cx = &mut cx;
+            wait_for(&workspace, cx, &[1], (0, 0));
+            cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
+            wait_for(&workspace, cx, &[2], (0, 1));
+            assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
+            let border = cx.debug_bounds("window-border");
+            assert_eq!(border.is_some(), is_drawn);
+            if let Some(border) = border {
+                assert_eq!(border.size, cx.update(|window, _| window.viewport_size()));
+            }
+
+            client.call(Request::Shutdown).unwrap();
+            mux.join().unwrap();
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
