@@ -1,4 +1,7 @@
-//! Decides which release to update to, and whether what was downloaded is that release.
+//! Finds, downloads, checks and installs new releases.
+
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 use anyhow::{Context, Result, bail, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
