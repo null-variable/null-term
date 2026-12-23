@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 pub use theme::Colors;
+use toml::{Table, Value};
 
 const FILE: &str = "config.toml";
 const DEFAULT_PROFILE: &str = "default";
@@ -233,7 +234,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         // Built-in themes are not read from the directory.
-        resolve(ConfigFile::default(), Path::new("")).expect("the defaults are valid")
+        resolve("", Path::new("")).expect("the defaults are valid")
     }
 }
 
@@ -286,7 +287,10 @@ impl Default for TerminalTable {
 struct AppearanceTable {
     theme: ThemeChoice,
     profile: String,
-    profiles: BTreeMap<String, Profile>,
+    /// Only checked here, where mistakes still have a line. `profile` reads them again, to tell
+    /// what each leaves out.
+    #[serde(rename = "profiles")]
+    _profiles: BTreeMap<String, Profile>,
 }
 
 impl Default for AppearanceTable {
@@ -297,7 +301,7 @@ impl Default for AppearanceTable {
                 light: theme::LIGHT.into(),
             },
             profile: DEFAULT_PROFILE.into(),
-            profiles: BTreeMap::new(),
+            _profiles: BTreeMap::new(),
         }
     }
 }
@@ -315,6 +319,10 @@ enum ThemeChoice {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Profile {
+    #[serde(rename = "inherits")]
+    _inherits: Option<String>,
+    /// Instead of the theme for all profiles.
+    theme: Option<ThemeChoice>,
     font: Font,
     cursor: Cursor,
     window: Window,
@@ -338,31 +346,68 @@ pub fn dir() -> Option<PathBuf> {
 
 /// Without a file, the defaults apply. The error is one line to show the user.
 pub fn load(dir: &Path) -> Result<Config, String> {
-    let file = match fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => parse(&text, FILE)?,
-        Err(error) if error.kind() == ErrorKind::NotFound => ConfigFile::default(),
+    let text = match fs::read_to_string(dir.join(FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(error) => return Err(format!("{FILE}: {error}")),
     };
-    resolve(file, dir)
+    resolve(&text, dir)
 }
 
-fn resolve(file: ConfigFile, dir: &Path) -> Result<Config, String> {
-    let AppearanceTable {
-        theme,
-        profile: name,
-        mut profiles,
-    } = file.appearance;
-    let profile = match profiles.remove(&name) {
-        Some(profile) => profile,
-        None if name == DEFAULT_PROFILE => Profile::default(),
-        None => return Err(format!("{FILE}: there is no profile \"{name}\"")),
-    };
+/// Reads a profile on top of those it inherits from.
+fn profile(name: String, file: &Table) -> Result<Profile, String> {
+    let profiles = file
+        .get("appearance")
+        .and_then(|appearance| appearance.get("profiles"));
+    let mut merged = Table::new();
+    let mut names = Vec::new();
+    let mut next = Some(name);
+    while let Some(name) = next {
+        if names.contains(&name) {
+            return Err(format!("{FILE}: the profile \"{name}\" inherits itself"));
+        }
+        let found = profiles.and_then(|profiles| profiles.get(&name)?.as_table());
+        let table = match found {
+            Some(table) => table,
+            None if name == DEFAULT_PROFILE => break,
+            None => return Err(format!("{FILE}: there is no profile \"{name}\"")),
+        };
+        fill(&mut merged, table);
+        next = table
+            .get("inherits")
+            .and_then(Value::as_str)
+            .map(String::from);
+        names.push(name);
+    }
+    merged
+        .try_into()
+        .map_err(|error: toml::de::Error| format!("{FILE}: {}", error.message()))
+}
+
+/// Adds what `table` leaves out, also in the tables inside.
+fn fill(table: &mut Table, from: &Table) {
+    for (key, value) in from {
+        match (table.get_mut(key), value) {
+            (Some(Value::Table(table)), Value::Table(from)) => fill(table, from),
+            (Some(_), _) => {}
+            (None, value) => {
+                table.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
+    let file: ConfigFile = parse(text, FILE)?;
     let Profile {
+        theme,
         font,
         cursor,
         window,
         pane,
-    } = profile;
+        ..
+    } = profile(file.appearance.profile, &parse(text, FILE)?)?;
+    let theme = theme.unwrap_or(file.appearance.theme);
     check("font size", font.size, FONT_SIZES)?;
     check("line height", font.line_height, LINE_HEIGHTS)?;
     for tag in &font.features {
@@ -547,6 +592,42 @@ mod tests {
     }
 
     #[test]
+    fn profiles_inherit_what_they_leave_out() {
+        let text = r#"
+            [appearance]
+            profile = "child"
+            [appearance.profiles.default]
+            font = { family = "Mono", size = 20 }
+            pane = { inactive_dim = 0.5 }
+            [appearance.profiles.parent]
+            inherits = "default"
+            theme = "null-light"
+            font = { size = 10, fallback = ["Hangul"] }
+            [appearance.profiles.child]
+            inherits = "parent"
+            font = { fallback = [] }
+            cursor = { shape = "bar" }
+        "#;
+        let config = load_files("profiles", &[(FILE, text)]).unwrap();
+        let defaults = Config::default();
+        assert_eq!(config.dark.colors, defaults.light.colors);
+        assert_eq!(config.dark, config.light);
+        let font = Font {
+            family: "Mono".into(),
+            size: 10.,
+            ..Font::default()
+        };
+        assert_eq!(config.dark.font, font);
+        assert_eq!(config.dark.cursor.shape, CursorShape::Bar);
+        assert_eq!(config.dark.pane.inactive_dim, 0.5);
+
+        // The default profile is there to inherit even if nothing sets it up.
+        let text = "appearance = { profile = \"a\", profiles.a.inherits = \"default\" }";
+        let config = load_files("profiles", &[(FILE, text)]);
+        assert_eq!(config, Ok(defaults));
+    }
+
+    #[test]
     fn themes_inherit_what_they_leave_out() {
         let config = "appearance.theme = \"child\"";
         // The status bar and agents do not exist yet, but their colors are no mistake.
@@ -674,6 +755,18 @@ mod tests {
             (
                 config("appearance.profile = \"none\""),
                 "no profile \"none\"",
+            ),
+            (
+                config("appearance.profiles.default.inherits = \"none\""),
+                "no profile \"none\"",
+            ),
+            (
+                config("appearance.profiles.default.inherits = \"default\""),
+                "profile \"default\" inherits itself",
+            ),
+            (
+                config("\nappearance.profiles.unused.font.sise = 3"),
+                "config.toml, line 2: ",
             ),
             (
                 config("[[keybindings]]\nkey = \"f5\""),
