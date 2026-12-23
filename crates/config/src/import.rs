@@ -190,6 +190,17 @@ fn convert(title: &str, found: &Found) -> Result<String, String> {
         "Cursor Color",
     ])
     .unwrap_or(foreground);
+    let cursor_text = optional(&[
+        "colors.cursor.text",
+        "colors.terminalCursor.background",
+        "colors.editorCursor.background",
+        "colors.cursor_fg",
+        "cursor_text_color",
+        "cursor-text",
+        "Cursor Text Color",
+    ])
+    .map(|color| format!("cursor_text = \"#{color:06x}\"\n"))
+    .unwrap_or_default();
     let selection = optional(&[
         "colors.selection.background",
         "colors.terminal.selectionBackground",
@@ -253,7 +264,8 @@ fn convert(title: &str, found: &Found) -> Result<String, String> {
     Ok(format!(
         "name = {title}\nkind = \"{kind}\"\n\n[terminal]\n\
          foreground = \"#{foreground:06x}\"\nbackground = \"#{background:06x}\"\n\
-         cursor = \"#{cursor:06x}\"\nselection_background = \"#{selection:06x}\"\n\
+         cursor = \"#{cursor:06x}\"\n{cursor_text}\
+         selection_background = \"#{selection:06x}\"\n\
          palette = [{palette}\n]\n"
     ))
 }
@@ -482,6 +494,34 @@ mod tests {
             theme.contains("selection_background = \"#333333\""),
             "{theme}"
         );
+    }
+
+    #[test]
+    fn text_under_the_cursor_keeps_its_color() {
+        let mut theme = "background #000\nforeground #fff\n".to_owned();
+        for index in 0..16 {
+            theme += &format!("color{index} #888\n");
+        }
+        let found = read(&theme).unwrap();
+        for key in [
+            "colors.cursor.text",
+            "colors.terminalCursor.background",
+            "colors.editorCursor.background",
+            "colors.cursor_fg",
+            "cursor_text_color",
+            "cursor-text",
+            "Cursor Text Color",
+        ] {
+            let with = |color: &str| {
+                let mut found = found.clone();
+                found.insert(key.into(), color.into());
+                convert("", &found).unwrap()
+            };
+            let theme = with("#010203");
+            assert!(theme.contains("\ncursor_text = \"#010203\"\n"), "{theme}");
+            // Without a color of its own it is that of the background.
+            assert!(!with("CellBackground").contains("cursor_text"), "{key}");
+        }
     }
 
     #[test]
