@@ -5,8 +5,11 @@ use ipc::Client;
 use mux_protocol::{
     ClientRole, GridSize, PaneId, Request, Response, SpawnTarget, TextPoint, TextRange,
 };
+use rustix::process::{Pid, test_kill_process};
 use std::{
+    fs,
     io::ErrorKind,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command},
     thread,
@@ -88,7 +91,7 @@ fn sessions_go_on_in_another_program() {
 
     // Pauses now and then, so that it is still printing during the handoffs.
     let script = format!(
-        "echo pid-$$-; i=0; while [ $i -lt {LINES} ]; do i=$((i+1)); echo line-$i-; \
+        "trap '' HUP; echo pid-$$-; i=0; while [ $i -lt {LINES} ]; do i=$((i+1)); echo line-$i-; \
          [ $((i%50)) = 0 ] && sleep 0.02; done; echo printed; \
          read x; echo got-$x-$$-; exec cat"
     );
@@ -118,9 +121,17 @@ fn sessions_go_on_in_another_program() {
     );
     assert_eq!(hand_off(&client, "false"), ErrorKind::Other);
 
+    // Like an AppImage, whose mount is served by a process that inherits what is open.
+    let wrapper = socket.with_extension("sh");
+    let script =
+        format!("#!/bin/sh\nsleep 60 < /dev/null > /dev/null 2>&1 &\nexec '{PROGRAM}' \"$@\"\n");
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
     // The second one checks that what was taken over can be handed on.
     for _ in 0..2 {
-        assert_eq!(hand_off(&client, PROGRAM), ErrorKind::ConnectionAborted);
+        let program = wrapper.to_str().unwrap();
+        assert_eq!(hand_off(&client, program), ErrorKind::ConnectionAborted);
         client = connect(&socket);
         assert!(!text(&client, pane).contains("printed"), "was too slow");
     }
@@ -142,6 +153,14 @@ fn sessions_go_on_in_another_program() {
     let start = Instant::now();
     while mux.0.try_wait().unwrap().is_none() {
         assert!(start.elapsed() < PATIENCE, "the mux did not end");
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::remove_file(&wrapper).unwrap();
+
+    // It ignores the hangup, so it ends only once nobody has its terminal open.
+    let pid = Pid::from_raw(pid.trim_end_matches('-').parse().unwrap()).unwrap();
+    while test_kill_process(pid).is_ok() {
+        assert!(start.elapsed() < PATIENCE, "the terminal is still open");
         thread::sleep(Duration::from_millis(10));
     }
 }

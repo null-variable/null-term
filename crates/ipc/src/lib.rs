@@ -9,9 +9,7 @@ use interprocess::local_socket::{
     GenericFilePath, Listener as SocketListener, ListenerOptions, Name, prelude::*,
 };
 #[cfg(unix)]
-use rustix::io::{FdFlags, fcntl_setfd};
-#[cfg(unix)]
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::{
     fs::{self, File, TryLockError},
     io,
@@ -51,6 +49,10 @@ impl Listener {
             TryLockError::WouldBlock => io::ErrorKind::AddrInUse.into(),
             TryLockError::Error(error) => error,
         })?;
+        Self::listen(path, lock)
+    }
+
+    fn listen(path: &Path, lock: File) -> io::Result<Self> {
         // With the lock held, a leftover socket file can only belong to a dead mux.
         #[cfg(unix)]
         if let Err(error) = fs::remove_file(path)
@@ -67,38 +69,18 @@ impl Listener {
         })
     }
 
-    /// Sets whether the listener stays open across `exec`, for `adopt` to take the result.
+    /// Another descriptor of the lock, for `rebind`.
     #[cfg(unix)]
-    pub fn keep_open(&self, keep: bool) -> io::Result<[RawFd; 2]> {
-        let SocketListener::UdSocket(socket) = &self.socket;
-        let flags = if keep {
-            FdFlags::empty()
-        } else {
-            FdFlags::CLOEXEC
-        };
-        let fds = [socket.as_fd(), self._lock.as_fd()];
-        for fd in fds {
-            fcntl_setfd(fd, flags)?;
-        }
-        Ok(fds.map(|fd| fd.as_raw_fd()))
+    pub fn lock(&self) -> io::Result<OwnedFd> {
+        Ok(self._lock.try_clone()?.into())
     }
 
-    /// Takes over what `keep_open` left open. Unlike with `bind`, dropping it leaves the socket
-    /// file behind, which the next `bind` removes.
-    ///
-    /// # Safety
-    ///
-    /// `fds` must come from `keep_open` before an `exec`, and be used only once.
+    /// Works like `bind`, with the lock that this process had before an `exec`.
+    /// The socket is a new one, as macOS disconnects sockets that are only in the queue of another
+    /// socket whose sender has closed.
     #[cfg(unix)]
-    pub unsafe fn adopt(fds: [RawFd; 2]) -> io::Result<Self> {
-        // SAFETY: the caller guarantees that they are open and have no other owner.
-        let [socket, lock] = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        let listener = Self {
-            socket: SocketListener::UdSocket(socket.into()),
-            _lock: lock.into(),
-        };
-        listener.keep_open(false)?;
-        Ok(listener)
+    pub fn rebind(path: &Path, lock: OwnedFd) -> io::Result<Self> {
+        Self::listen(path, lock.into())
     }
 
     pub fn accept(&self) -> io::Result<Stream> {

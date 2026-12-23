@@ -7,7 +7,7 @@ use crate::{Pty, output_waiter};
 use anyhow::{Context, Result};
 use portable_pty::{Child, ChildKiller, ExitStatus, MasterPty, PtySize};
 use rustix::{
-    io::{FdFlags, fcntl_setfd, retry_on_intr},
+    io::retry_on_intr,
     process::{Pid, Signal, WaitOptions, kill_process, waitpid},
     termios::{Winsize, tcgetpgrp, tcgetwinsize, tcsetwinsize},
 };
@@ -15,38 +15,24 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::process::ExitStatusExt,
     },
     path::PathBuf,
 };
 
-/// Sets whether the terminal stays open across `exec`, and returns its descriptor.
-pub fn keep_open(master: &dyn MasterPty, keep: bool) -> Result<RawFd> {
+/// Another descriptor of the terminal, for `adopt`.
+pub fn descriptor(master: &dyn MasterPty) -> Result<OwnedFd> {
     let fd = master
         .as_raw_fd()
         .context("the terminal has no descriptor")?;
     // SAFETY: `master` keeps it open during this call.
-    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-    let flags = if keep {
-        FdFlags::empty()
-    } else {
-        FdFlags::CLOEXEC
-    };
-    fcntl_setfd(borrowed, flags)?;
-    Ok(fd)
+    Ok(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?)
 }
 
 /// Takes over the terminal and the child process that the program before `exec` had.
-///
-/// # Safety
-///
-/// `fd` must be open, and nothing else may own it.
-pub unsafe fn adopt(fd: RawFd, pid: u32) -> Result<Pty> {
-    // SAFETY: the caller promises it.
-    let master = Master(unsafe { OwnedFd::from_raw_fd(fd) });
-    // Programs started from now on must not inherit it.
-    keep_open(&master, false)?;
+pub fn adopt(terminal: OwnedFd, pid: u32) -> Result<Pty> {
+    let master = Master(terminal);
     let pid = pid.try_into().ok().and_then(Pid::from_raw);
     let pid = pid.context("not a process id")?;
     Ok(Pty {
@@ -143,7 +129,6 @@ mod tests {
     use super::*;
     use crate::{Program, foreground, resize, spawn};
     use mux_protocol::GridSize;
-    use std::os::fd::IntoRawFd;
 
     const SIZE: GridSize = GridSize {
         cols: 80,
@@ -159,14 +144,11 @@ mod tests {
         let mut ready = [0; 5];
         pty.reader.read_exact(&mut ready).unwrap();
         assert_eq!(&ready, b"ready");
-        let fd = keep_open(&*pty.master, true).unwrap();
-        // SAFETY: `pty.master` keeps it open.
-        let copy = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned();
+        let terminal = descriptor(&*pty.master).unwrap();
         let pid = pty.child.process_id().unwrap();
         // As with `exec`, the writer does not get to say goodbye.
         std::mem::forget(pty.writer);
-        // SAFETY: the copy belongs to nothing else.
-        unsafe { adopt(copy.unwrap().into_raw_fd(), pid) }.unwrap()
+        adopt(terminal, pid).unwrap()
     }
 
     #[test]

@@ -3060,7 +3060,6 @@ version = "0.1.0"
 dependencies = [
  "interprocess",
  "mux_protocol",
- "rustix",
 ]
 
 [[package]]

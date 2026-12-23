@@ -1,6 +1,8 @@
 use crate::Mux;
 use mux_protocol::{GridSize, PaneId, SpawnTarget};
 use pty::{Child, ChildKiller, MasterPty, Pty};
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
 use std::{
     fmt::Display,
     io::{ErrorKind, Read, Write},
@@ -80,8 +82,6 @@ pub struct SavedPane {
     host: Option<String>,
     ended: bool,
     is_shell: bool,
-    /// The terminal, which stays open across `exec`.
-    fd: i32,
     pid: u32,
 }
 
@@ -195,19 +195,18 @@ impl Pane {
         true
     }
 
-    /// Goes on after `hold`, and after `save` if the `exec` failed.
+    /// Goes on after `hold`.
     #[cfg(unix)]
     pub fn release(&self) {
-        // Fails only if the terminal has no descriptor, and then `save` did not open it up either.
-        let _ = pty::adopt::keep_open(&**self.master.lock().unwrap(), false);
         self.output.release();
     }
 
-    /// Call between `hold` and an `exec`, which the terminal stays open across from now on.
+    /// Call after `hold`. Returns the terminal as well, for `restore`.
     #[cfg(unix)]
-    pub fn save(&self) -> anyhow::Result<SavedPane> {
+    pub fn save(&self) -> anyhow::Result<(SavedPane, OwnedFd)> {
         use anyhow::Context;
-        Ok(SavedPane {
+        let terminal = pty::adopt::descriptor(&**self.master.lock().unwrap())?;
+        let saved = SavedPane {
             id: self.id,
             term: self.term.lock().save(),
             title: self.title.lock().unwrap().clone(),
@@ -216,21 +215,16 @@ impl Pane {
             host: self.host.clone(),
             ended: self.ended.load(Ordering::SeqCst),
             is_shell: self.shell.is_some(),
-            fd: pty::adopt::keep_open(&**self.master.lock().unwrap(), true)?,
             pid: self.pid.context("the program has no process id")?,
-        })
+        };
+        Ok((saved, terminal))
     }
 
-    /// Works like `new`.
-    ///
-    /// # Safety
-    ///
-    /// `saved` must come from the mux that this process was before `exec`, and be used only once.
+    /// Works like `new`, with what `save` returned before an `exec` of this process.
     #[cfg(unix)]
-    pub unsafe fn restore(saved: SavedPane) -> anyhow::Result<(Arc<Self>, Start)> {
+    pub fn restore(saved: SavedPane, terminal: OwnedFd) -> anyhow::Result<(Arc<Self>, Start)> {
         let term = Terminal::restore(&saved.term)?;
-        // SAFETY: `save` left the descriptor open for this process, which knows of no other owner.
-        let pty = unsafe { pty::adopt::adopt(saved.fd, saved.pid) }?;
+        let pty = pty::adopt::adopt(terminal, saved.pid)?;
         let (pane, run) = Self::new(saved.id, term, pty, saved.is_shell, saved.host, saved.ended);
         *pane.title.lock().unwrap() = saved.title;
         *pane.process.lock().unwrap() = saved.process;
