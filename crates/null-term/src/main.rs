@@ -18,7 +18,8 @@ fn main() -> Result<()> {
         [] => gui::run(),
         ["mux"] => run_mux(),
         ["theme", "import", file] => import_theme(Path::new(file)),
-        _ => bail!("usage: null-term [mux | theme import <file>]"),
+        ["theme", "export", name, format] => export_theme(name, format),
+        _ => bail!("usage: null-term [mux | theme import <file> | theme export <name> <format>]"),
     }
 }
 
@@ -26,6 +27,14 @@ fn import_theme(file: &Path) -> Result<()> {
     let dir = config::dir().context("found no directory for the settings")?;
     let name = config::import_theme(file, &dir).map_err(Error::msg)?;
     println!("Imported. To use it, set this in config.toml:\n\n[appearance]\ntheme = \"{name}\"");
+    Ok(())
+}
+
+/// Prints the theme, to be redirected to a file.
+fn export_theme(name: &str, format: &str) -> Result<()> {
+    let dir = config::dir().context("found no directory for the settings")?;
+    let theme = config::export_theme(name, format, &dir).map_err(Error::msg)?;
+    print!("{theme}");
     Ok(())
 }
 

@@ -1,8 +1,10 @@
 //! Reads `config.toml` and the theme files next to it.
 
+mod export;
 mod import;
 mod theme;
 
+pub use export::export_theme;
 pub use import::import_theme;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{

@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-const NAMES: [&str; 8] = [
+pub const NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
