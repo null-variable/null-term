@@ -217,6 +217,19 @@ pub struct Window {
     pub position: Option<[f32; 2]>,
     /// Around the whole window, while a pane with this setting has the focus.
     pub border: WindowBorder,
+    /// The same for all panes. Changes apply to windows opened later.
+    pub titlebar: Titlebar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Titlebar {
+    /// The one of the system.
+    Native,
+    /// The tab bar takes its place, always shown and at the top.
+    Integrated,
+    /// None, not even the window buttons.
+    Hidden,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
@@ -240,6 +253,7 @@ impl Default for Window {
             size: [960., 640.],
             position: None,
             border: WindowBorder::default(),
+            titlebar: Titlebar::Native,
         }
     }
 }
@@ -1108,7 +1122,7 @@ mod tests {
             font = { size = 10 }
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
-            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" } }
+            window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" }, titlebar = "integrated" }
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
@@ -1172,6 +1186,7 @@ mod tests {
                     width: 2.,
                     color: Some(0x0a0b0c),
                 },
+                titlebar: Titlebar::Integrated,
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);

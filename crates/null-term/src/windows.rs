@@ -1,10 +1,11 @@
 //! Keeps one GUI window open for each of the mux's windows.
 
-use crate::workspace::Workspace;
+use crate::workspace::{TAB_BAR_HEIGHT, Workspace};
+use config::Titlebar;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AppContext, AsyncApp, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, point, px, size,
 };
 use ipc::Client;
 use mux_protocol::{Event, PaneId, PaneInfo, Tab, WindowId};
@@ -153,12 +154,19 @@ impl Windows {
         // GPUI places later windows next to the active one.
         let first = self.open.is_empty();
         let bounds = first.then(|| WindowBounds::Windowed(cx.update(|cx| first_bounds(cx))));
+        let titlebar = cx.update(|cx| terminal_view::appearance(cx).window.titlebar);
+        let is_native = titlebar == Titlebar::Native;
+        // In the middle of the tab bar.
+        let buttons = point(px(12.), px((TAB_BAR_HEIGHT - 14.) / 2.));
         let options = WindowOptions {
             window_bounds: bounds,
             titlebar: Some(TitlebarOptions {
                 title: Some("null-term".into()),
-                ..Default::default()
+                appears_transparent: !is_native,
+                traffic_light_position: (titlebar == Titlebar::Integrated).then_some(buttons),
             }),
+            app_owns_titlebar_drag: !is_native,
+            window_decorations: (!is_native).then_some(WindowDecorations::Client),
             ..Default::default()
         };
         let client = self.client.clone();
@@ -166,12 +174,16 @@ impl Windows {
         let opening = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "macos")]
             present_without_waiting(window);
+            #[cfg(target_os = "macos")]
+            if titlebar == Titlebar::Hidden {
+                window.set_native_titlebar_visibility(false);
+            }
             cx.new(|cx| {
                 // The setting may have changed while another app was in front.
                 #[cfg(target_os = "macos")]
                 cx.observe_window_activation(window, |_, _, cx| follow_motion_setting(cx))
                     .detach();
-                Workspace::new(client, id, tabs, &programs, window, cx)
+                Workspace::new(client, id, titlebar, tabs, &programs, window, cx)
             })
         });
         match opening.await {

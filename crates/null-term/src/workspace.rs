@@ -8,13 +8,14 @@ use crate::{
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     windows::{Program, Programs},
 };
-use config::{Appearance, TabBarPosition, TabWidth};
+use config::{Appearance, TabBarPosition, TabWidth, Titlebar};
 use futures::channel::oneshot;
 use gpui::{
-    Action, App, AppContext, Background, ClipboardItem, Context, DragMoveEvent, Empty, Entity,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PromptLevel,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance,
-    actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
+    Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
+    Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge, StatefulInteractiveElement,
+    Styled, Subscription, Window, WindowBackgroundAppearance, WindowControlArea, actions, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -60,6 +61,13 @@ struct DividerDrag {
 /// How wide the area around a divider that takes the mouse is.
 const DIVIDER_GRIP: f32 = 7.;
 const DEFAULT_TITLE: &str = "null-term";
+pub const TAB_BAR_HEIGHT: f32 = 32.;
+/// What the window buttons of macOS take of a tab bar in place of the title bar.
+const MAC_BUTTONS_WIDTH: f32 = 80.;
+/// What always stays free in such a tab bar to drag the window with.
+const WINDOW_GRIP: f32 = 40.;
+/// How far from the edges of a window without system decorations the mouse resizes it.
+const RESIZE_GRIP: f32 = 5.;
 /// Only until the first layout measures the pane.
 const INITIAL_SIZE: GridSize = GridSize {
     cols: 80,
@@ -82,6 +90,8 @@ pub fn spawn_shell(target: SpawnTarget, cwd_from: Option<PaneId>) -> Request {
 pub struct Workspace {
     client: Arc<Client>,
     id: WindowId,
+    /// What the window was opened with.
+    titlebar: Titlebar,
     tabs: Tabs,
     panes: HashMap<PaneId, PaneView>,
     /// A pane this window opened, whose layout has not arrived yet.
@@ -111,6 +121,7 @@ impl Workspace {
     pub fn new(
         client: Arc<Client>,
         id: WindowId,
+        titlebar: Titlebar,
         tabs: Vec<Tab>,
         programs: &Programs,
         window: &mut Window,
@@ -131,6 +142,7 @@ impl Workspace {
         let mut this = Self {
             client,
             id,
+            titlebar,
             tabs: Tabs::default(),
             panes: HashMap::new(),
             opening: None,
@@ -533,10 +545,56 @@ impl Workspace {
         self.show_active(window, cx);
     }
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tab_bar_position(&self, cx: &App) -> TabBarPosition {
+        match self.titlebar {
+            Titlebar::Integrated => TabBarPosition::Top,
+            _ => terminal_view::appearance(cx).tab_bar.position,
+        }
+    }
+
+    fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let appearance = terminal_view::appearance(cx);
         let colors = &appearance.colors;
-        let at_bottom = appearance.tab_bar.position == TabBarPosition::Bottom;
+        let at_bottom = self.tab_bar_position(cx) == TabBarPosition::Bottom;
+        let is_titlebar = self.titlebar == Titlebar::Integrated;
+        let is_fullscreen = window.is_fullscreen();
+        let on_mac = cfg!(target_os = "macos");
+        let mac_buttons = (is_titlebar && on_mac && !is_fullscreen)
+            .then(|| window_grip().flex_none().w(px(MAC_BUTTONS_WIDTH)));
+        let grip = is_titlebar.then(|| match appearance.tab_bar.width {
+            TabWidth::Content => window_grip().flex_1().min_w(px(WINDOW_GRIP)),
+            TabWidth::Full => window_grip().flex_none().w(px(WINDOW_GRIP)),
+        });
+        let buttons = (is_titlebar && !on_mac && !is_fullscreen).then(|| {
+            let accent = colors.accent;
+            let button = |id, label, area| {
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px_3()
+                    .hover(move |button| button.text_color(rgb(accent)))
+                    // Windows handles the clicks itself.
+                    .window_control_area(area)
+                    .child(label)
+            };
+            let minimize = button("minimize", "–", WindowControlArea::Min);
+            let maximize = button("maximize", "□", WindowControlArea::Max);
+            let close = button("close-window", "×", WindowControlArea::Close);
+            if cfg!(windows) {
+                return [minimize, maximize, close];
+            }
+            [
+                minimize.on_click(|_, window, _| window.minimize_window()),
+                maximize.on_click(|_, window, _| window.zoom_window()),
+                close.on_click(cx.listener(|this, _, window, cx| {
+                    if this.should_close(window, cx) {
+                        window.remove_window();
+                    }
+                })),
+            ]
+        });
         let active = self.tabs.active().map(|tab| tab.id);
         let tabs = self.tabs.list().iter().enumerate().map(|(index, tab)| {
             let is_active = Some(tab.id) == active;
@@ -600,9 +658,10 @@ impl Workspace {
                 )
         });
         div()
+            .debug_selector(|| "tab-bar".into())
             .flex()
             .flex_none()
-            .h(px(32.))
+            .h(px(TAB_BAR_HEIGHT))
             .bg(rgb(colors.tab_bar))
             .map(|bar| {
                 if at_bottom {
@@ -614,6 +673,7 @@ impl Workspace {
             .border_color(rgb(colors.border))
             .text_size(px(12.))
             .text_color(rgb(colors.muted))
+            .children(mac_buttons)
             .children(tabs)
             .child(
                 div()
@@ -626,7 +686,59 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)))
                     .child("+"),
             )
+            .children(grip)
+            .children(buttons.into_iter().flatten())
     }
+}
+
+/// Moves the window like a title bar. Windows does it itself for this kind of area.
+fn window_grip() -> gpui::Div {
+    let grip = div().window_control_area(WindowControlArea::Drag);
+    if cfg!(windows) {
+        return grip;
+    }
+    grip.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+        if event.click_count != 2 {
+            window.start_window_move();
+        } else if cfg!(target_os = "macos") {
+            window.titlebar_double_click();
+        } else {
+            window.zoom_window();
+        }
+    })
+}
+
+/// The edges that resize a window the system draws no frame for, which only happens on Linux.
+fn resize_grips(window: &Window) -> Vec<gpui::Div> {
+    let is_framed = matches!(window.window_decorations(), Decorations::Server);
+    if is_framed || window.is_maximized() || window.is_fullscreen() {
+        return Vec::new();
+    }
+    let grip = |edge| {
+        div()
+            .absolute()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                window.start_window_resize(edge);
+            })
+    };
+    let side = px(RESIZE_GRIP);
+    let corner = px(RESIZE_GRIP * 2.);
+    let across = |edge| grip(edge).left_0().right_0().h(side).cursor_ns_resize();
+    let along = |edge| grip(edge).top_0().bottom_0().w(side).cursor_ew_resize();
+    let falling = |edge| grip(edge).size(corner).cursor_nwse_resize();
+    let rising = |edge| grip(edge).size(corner).cursor_nesw_resize();
+    // The corners lie over the sides.
+    vec![
+        across(ResizeEdge::Top).top_0(),
+        across(ResizeEdge::Bottom).bottom_0(),
+        along(ResizeEdge::Left).left_0(),
+        along(ResizeEdge::Right).right_0(),
+        falling(ResizeEdge::TopLeft).top_0().left_0(),
+        falling(ResizeEdge::BottomRight).bottom_0().right_0(),
+        rising(ResizeEdge::TopRight).top_0().right_0(),
+        rising(ResizeEdge::BottomLeft).bottom_0().left_0(),
+    ]
 }
 
 /// What the system shows behind a window with these panes.
@@ -804,9 +916,10 @@ impl Render for Workspace {
             settings::problem(cx),
             self.disconnected.then(|| disconnected.into()),
         ];
-        let position = appearance.tab_bar.position;
+        let position = self.tab_bar_position(cx);
         let shown = self.tabs.list().len() > 1 && position != TabBarPosition::Hidden;
-        let tab_bar = shown.then(|| self.tab_bar(cx));
+        let shown = shown || self.titlebar == Titlebar::Integrated;
+        let tab_bar = shown.then(|| self.tab_bar(window, cx));
         let (above, below) = match position {
             TabBarPosition::Bottom => (None, tab_bar),
             _ => (tab_bar, None),
@@ -874,6 +987,7 @@ impl Render for Workspace {
                     .child(notice)
             }))
             .children(window_border)
+            .children(resize_grips(window))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
     }
 }
@@ -1655,6 +1769,44 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_tab_bar_can_replace_the_title_bar(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-titlebar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (titlebar, is_shown) in [("hidden", false), ("integrated", true)] {
+            let config = format!(
+                "[appearance.profiles.default]\nwindow.titlebar = \"{titlebar}\"\n\
+                 tab_bar.position = \"bottom\""
+            );
+            std::fs::write(dir.join("config.toml"), config).unwrap();
+            let (client, mux) = start(&format!("titlebar-{titlebar}"), cx);
+            cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+            let window = wait_for_windows(cx, 1)[0];
+            let (workspace, mut cx) = enter(window, cx);
+            let cx = &mut cx;
+            wait_for(&workspace, cx, &[1], (0, 0));
+            assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
+            // Even for a single tab, and at the top whatever the position is.
+            let bar = cx.debug_bounds("tab-bar");
+            assert_eq!(bar.is_some(), is_shown);
+            if let Some(bar) = bar {
+                assert_eq!(bar.origin, point(px(0.), px(0.)));
+                cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+                wait_for(&workspace, cx, &[1, 1], (1, 0));
+                let on_mac = cfg!(target_os = "macos");
+                let start = if on_mac { MAC_BUTTONS_WIDTH } else { 0. };
+                cx.simulate_click(point(px(start + 20.), px(16.)), Modifiers::none());
+                wait_for(&workspace, cx, &[1, 1], (0, 0));
+            }
+
+            client.call(Request::Shutdown).unwrap();
+            mux.join().unwrap();
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
