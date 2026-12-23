@@ -1,4 +1,4 @@
-//! What installing has in common on all systems where an app can be moved while it runs.
+//! What installing has in common on all systems.
 
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
@@ -109,6 +109,29 @@ pub(crate) mod tests {
         remove(&dir).unwrap();
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Windows does not let a running program be overwritten or deleted, but it can be moved.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_can_be_replaced() {
+        let dir = temp_dir("running");
+        let [current, new, old] = ["current.exe", "new.exe", "old.exe"].map(|name| dir.join(name));
+        fs::copy(std::env::var_os("ComSpec").unwrap(), &current).unwrap();
+        fs::write(&new, "2").unwrap();
+        // Waits for commands until its input closes.
+        let mut child = Command::new(&current)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        replace(&current, &new, &old).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(fs::read_to_string(&current).unwrap(), "2");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

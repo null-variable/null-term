@@ -14,7 +14,7 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 
 ## Build
 
-`cargo run --release -p null-term` starts null-term. On macOS, `packaging/macos/bundle.sh` builds `null-term.app` and a `.dmg` in `target/macos`; system notifications work only from the app. On Linux, `packaging/linux/package.sh` builds a `.deb`, an `.rpm` and an AppImage in `target/linux`. On Windows, `packaging/windows/package.ps1` builds an `.msi` in `target/windows`.
+`cargo run --release -p null-term` starts null-term. On macOS, `packaging/macos/bundle.sh` builds `null-term.app` and a `.dmg` in `target/macos`; system notifications work only from the app. On Linux, `packaging/linux/package.sh` builds a `.deb`, an `.rpm` and an AppImage in `target/linux`. On Windows, `packaging/windows/package.ps1` builds an `.msi`, and the `.exe` that updates download, in `target/windows`.
 
 ## Release
 

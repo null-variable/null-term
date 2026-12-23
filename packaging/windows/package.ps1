@@ -18,4 +18,6 @@ $wix = Join-Path $env:WIX 'bin'
 # ICE91 warns that files in a profile are for one user, which is the point.
 & "$wix/light.exe" -nologo -sice:ICE91 -spdb -out "$out/null-term-$version-$arch.msi" "$out/null-term.wixobj"
 Remove-Item "$out/null-term.wixobj"
+# Updates replace only the program.
+Copy-Item target/release/null-term.exe "$out/null-term-$version-$arch.exe"
 Get-ChildItem $out

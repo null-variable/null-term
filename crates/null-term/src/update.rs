@@ -326,14 +326,13 @@ pub fn appimage() -> Option<PathBuf> {
     is_inside.then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
-    use rustix::fs::{Access, access};
     use std::process::{Command, Stdio};
     pub use updater::{
         install::replace,
-        linux::{APP, program, unpack},
+        single_file::{APP, program, unpack},
     };
 
     pub fn launch(app: &Path) -> Result<()> {
@@ -347,10 +346,22 @@ mod platform {
     }
 
     /// Only an AppImage updates itself. Package managers do that for the others.
+    #[cfg(target_os = "linux")]
     pub fn installed() -> Option<PathBuf> {
+        use rustix::fs::{Access, access};
         let app = appimage()?;
         access(app.parent()?, Access::WRITE_OK).ok()?;
         Some(app)
+    }
+
+    /// The program this runs from, if it is where the .msi puts it.
+    #[cfg(windows)]
+    pub fn installed() -> Option<PathBuf> {
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        let app = dir.join("Programs").join("null-term").join(APP);
+        let program = std::env::current_exe().ok()?;
+        let is_this = fs::canonicalize(&app).ok()? == fs::canonicalize(program).ok()?;
+        is_this.then_some(app)
     }
 
     pub fn by_homebrew() -> bool {
@@ -414,38 +425,5 @@ mod tests {
         assert!(has_failed(&versions, &failed));
         assert!(!has_failed(&versions, &Version::new(9, 0, 1)));
         fs::remove_dir_all(&dir).unwrap();
-    }
-}
-
-/// Updates do not install themselves on Windows yet.
-#[cfg(windows)]
-mod platform {
-    use super::*;
-    use anyhow::bail;
-
-    pub const APP: &str = "null-term.exe";
-
-    pub fn program(app: &Path) -> PathBuf {
-        app.to_owned()
-    }
-
-    pub fn launch(_: &Path) -> Result<()> {
-        bail!("updates are not supported here")
-    }
-
-    pub fn installed() -> Option<PathBuf> {
-        None
-    }
-
-    pub fn by_homebrew() -> bool {
-        false
-    }
-
-    pub fn unpack(_: &Path, _: &Path, _: &Version, _: u16) -> Result<PathBuf> {
-        bail!("updates are not supported here")
-    }
-
-    pub fn replace(_: &Path, _: &Path, _: &Path) -> Result<()> {
-        bail!("updates are not supported here")
     }
 }

@@ -96,7 +96,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: target/windows/*.msi
+          path: target/windows/*
           if-no-files-found: error
 
   draft:
@@ -111,7 +111,6 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      # Windows does not install updates itself yet.
       - name: Sign the update manifest
         env:
           NULL_TERM_SIGNING_KEY: ${{ secrets.NULL_TERM_SIGNING_KEY }}
@@ -128,7 +127,8 @@ jobs:
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
             "macos-aarch64=packages/null-term-$version-arm64.dmg" \
             "macos-x86_64=packages/null-term-$version-x86_64.dmg" \
-            "linux-x86_64=packages/null-term-$version-x86_64.AppImage"
+            "linux-x86_64=packages/null-term-$version-x86_64.AppImage" \
+            "windows-x86_64=packages/null-term-$version-x64.exe"
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}

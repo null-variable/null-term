@@ -1,22 +1,25 @@
-//! Gets an AppImage ready, which is the app in a single file.
+//! Gets an app ready that is a single file: an AppImage, or the program on Windows.
 
 use crate::install::{fill_dir, self_check};
 use anyhow::{Context, Result};
 use semver::Version;
 use std::{
-    fs::{self, Permissions},
-    os::unix::fs::PermissionsExt,
+    fs,
     path::{Path, PathBuf},
 };
 
-pub const APP: &str = "null-term.AppImage";
+pub const APP: &str = if cfg!(windows) {
+    "null-term.exe"
+} else {
+    "null-term.AppImage"
+};
 
 /// Where `app` has its program.
 pub fn program(app: &Path) -> PathBuf {
     app.to_owned()
 }
 
-/// Moves the AppImage `file` to `versions/<version>/`, and returns its path once it has shown that
+/// Moves the download `file` to `versions/<version>/`, and returns its path once it has shown that
 /// it runs here and can talk to a mux that speaks `mux_protocol`.
 pub fn unpack(
     file: &Path,
@@ -28,21 +31,25 @@ pub fn unpack(
     let app = dir.join(APP);
     fill_dir(&dir, || {
         fs::rename(file, &app).context("could not move the download")?;
-        fs::set_permissions(&app, Permissions::from_mode(0o755))
-            .context("could not make the download executable")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&app, fs::Permissions::from_mode(0o755))
+                .context("could not make the download executable")?;
+        }
         self_check(&app, version, mux_protocol)
     })?;
     Ok(app)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::install::tests::temp_dir;
 
     #[test]
-    fn only_an_appimage_that_passes_its_self_check_is_kept() {
-        let dir = temp_dir("appimage");
+    fn only_a_file_that_passes_its_self_check_is_kept() {
+        let dir = temp_dir("single-file");
         let (file, versions) = (dir.join("download"), dir.join("versions"));
         let unpack = |version: &Version, mux_protocol| {
             fs::write(&file, "#!/bin/sh\necho 0.5.0 25 26\n").unwrap();
