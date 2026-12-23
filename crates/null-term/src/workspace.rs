@@ -10,10 +10,10 @@ use crate::{
 use config::{Appearance, TabBarPosition, TabWidth};
 use futures::channel::oneshot;
 use gpui::{
-    Action, App, AppContext, ClipboardItem, Context, DragMoveEvent, Empty, Entity, FocusHandle,
-    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PromptLevel, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance, actions,
-    div, prelude::FluentBuilder, px, relative, rgb,
+    Action, App, AppContext, Background, ClipboardItem, Context, DragMoveEvent, Empty, Entity,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement, PromptLevel,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance,
+    actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -613,6 +613,20 @@ fn backdrop(panes: &[(PaneId, Area, Arc<Appearance>)]) -> WindowBackgroundAppear
     }
 }
 
+/// What is behind the text of a pane.
+fn background(look: &Appearance) -> Background {
+    let start = Hsla::from(rgb(look.colors.background));
+    let background = match look.background.gradient_color {
+        Some(end) => linear_gradient(
+            look.background.gradient_angle,
+            linear_color_stop(start, 0.),
+            linear_color_stop(rgb(end), 1.),
+        ),
+        None => start.into(),
+    };
+    background.opacity(look.window.opacity)
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = terminal_view::appearance(cx);
@@ -649,7 +663,7 @@ impl Render for Workspace {
                 .top(relative(at.y))
                 .w(relative(at.width))
                 .h(relative(at.height))
-                .bg(Hsla::from(rgb(look.colors.background)).opacity(look.window.opacity))
+                .bg(background(&look))
                 .border_color(rgb(divider_color))
                 .when(at.x > 0., |pane| pane.border_l(px(divider)))
                 .when(at.y > 0., |pane| pane.border_t(px(divider)))

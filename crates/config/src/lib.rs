@@ -43,6 +43,7 @@ const BLINK_INTERVALS: RangeInclusive<f32> = 100.0..=5000.0;
 const PADDINGS: RangeInclusive<f32> = 0.0..=200.0;
 const FRACTIONS: RangeInclusive<f32> = 0.0..=1.0;
 const DIVIDERS: RangeInclusive<f32> = 0.0..=20.0;
+const ANGLES: RangeInclusive<f32> = 0.0..=360.0;
 const CONTRASTS: RangeInclusive<f32> = 1.0..=21.0;
 const MAX_SCROLLBACK: u32 = 1_000_000;
 
@@ -53,6 +54,7 @@ pub struct Appearance {
     pub text: Text,
     pub cursor: Cursor,
     pub window: Window,
+    pub background: Background,
     pub pane: Pane,
     pub tab_bar: TabBar,
     pub command_blocks: CommandBlocks,
@@ -270,6 +272,26 @@ impl TabBar {
     }
 }
 
+/// What is behind the text of a pane.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Background {
+    /// What the theme's background color gradually turns into.
+    #[serde(deserialize_with = "theme::color")]
+    pub gradient_color: Option<u32>,
+    /// Where the gradient leads, in degrees clockwise from the top.
+    pub gradient_angle: f32,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self {
+            gradient_color: None,
+            gradient_angle: 180.,
+        }
+    }
+}
+
 /// How shell commands that ended look.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -428,6 +450,7 @@ impl Looks {
             text: profile.text,
             cursor: profile.cursor,
             window: profile.window,
+            background: profile.background,
             pane: profile.pane,
             tab_bar: profile.tab_bar,
             command_blocks: profile.command_blocks,
@@ -589,6 +612,7 @@ struct Profile {
     text: Text,
     cursor: Cursor,
     window: Window,
+    background: Background,
     pane: Pane,
     tab_bar: TabBar,
     command_blocks: CommandBlocks,
@@ -704,6 +728,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         text,
         cursor,
         window,
+        background,
         pane,
         tab_bar,
         command_blocks,
@@ -734,6 +759,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
         check("window padding", padding, PADDINGS)?;
     }
     check("window opacity", window.opacity, FRACTIONS)?;
+    check("gradient angle", background.gradient_angle, ANGLES)?;
     check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
     check("pane divider", pane.divider, DIVIDERS)?;
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
@@ -868,6 +894,7 @@ mod tests {
             pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
+            background = { gradient_color = "#101112", gradient_angle = 45 }
             command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f" }
             [appearance.profiles.big.font]
             family = "Mono"
@@ -927,6 +954,13 @@ mod tests {
         assert_eq!(config.dark.pane.focused_border, 2.);
         assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
         assert_eq!(config.dark.pane.divider, 3.);
+        assert_eq!(
+            config.dark.background,
+            Background {
+                gradient_color: Some(0x101112),
+                gradient_angle: 45.,
+            }
+        );
         assert_eq!(
             config.dark.command_blocks,
             CommandBlocks {
@@ -1340,6 +1374,10 @@ mod tests {
             (
                 config("appearance.profiles.default.command_blocks.separator = 21"),
                 "command separator must be from 0 to 20",
+            ),
+            (
+                config("appearance.profiles.default.background.gradient_angle = 361"),
+                "gradient angle must be from 0 to 360",
             ),
             (config("terminal.scrollback = -1"), "line 1: "),
             (config("terminal.shell = \"zsh\""), "not \"zsh\""),
