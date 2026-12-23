@@ -1,0 +1,43 @@
+# Publishing a release updates its cask in null-variable/homebrew-tap.
+#
+# Needs the secret HOMEBREW_TAP_TOKEN, which may write the contents of that repository.
+name: Homebrew
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  cask:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: null-variable/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Write the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --pattern '*.dmg' --dir packages
+          version=${TAG#v}
+          packaging/macos/cask.sh "$version" "packages/null-term-$version-arm64.dmg" \
+            "packages/null-term-$version-x86_64.dmg" > tap/Casks/null-term.rb
+      - name: Push it
+        working-directory: tap
+        run: |
+          git add Casks/null-term.rb
+          # Nothing changes when the workflow runs again.
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update null-term to ${TAG#v}"
+          git push

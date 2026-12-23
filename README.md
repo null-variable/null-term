@@ -18,7 +18,7 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 
 ## Release
 
-Pushing an annotated tag `v<version>` that matches the version in `Cargo.toml` builds the packages into a draft release. Its message becomes the release notes. Publishing the draft offers the update to users. `.github/workflows/release.yml` lists the keys and certificates it needs.
+Pushing an annotated tag `v<version>` that matches the version in `Cargo.toml` builds the packages into a draft release. Its message becomes the release notes. Publishing the draft offers the update to users and updates the Homebrew cask. `release.yml` and `homebrew.yml` in `.github/workflows` list the keys and certificates they need.
 
 ## License
 
