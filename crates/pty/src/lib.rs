@@ -5,10 +5,11 @@ pub mod integration;
 use anyhow::{Context, Result};
 use mux_protocol::GridSize;
 pub use portable_pty::{Child, ChildKiller, MasterPty};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, PtyPair, PtySize, native_pty_system};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// Makes the macOS allocator give freed memory back. Set for the mux, and kept from the programs it
@@ -92,9 +93,7 @@ pub fn spawn(
         }
     }
 
-    let pair = native_pty_system()
-        .openpty(pty_size(size))
-        .context("could not open a pseudo terminal")?;
+    let pair = open(pty_size(size)).context("could not open a pseudo terminal")?;
     let child = pair
         .slave
         .spawn_command(command)
@@ -105,6 +104,19 @@ pub fn spawn(
         master: pair.master,
         child,
     })
+}
+
+/// macOS now and then fails to open a pseudo terminal while other programs open theirs, so this
+/// tries a few times.
+fn open(size: PtySize) -> Result<PtyPair> {
+    let system = native_pty_system();
+    for _ in 0..4 {
+        if let Ok(pair) = system.openpty(size) {
+            return Ok(pair);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    system.openpty(size)
 }
 
 pub fn resize(master: &dyn MasterPty, size: GridSize) -> Result<()> {
