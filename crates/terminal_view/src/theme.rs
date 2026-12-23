@@ -1,6 +1,6 @@
 //! The appearance in use, and what the mux's symbolic colors look like in it.
 
-use config::{Appearance, Bold, Colors, contrast, mix};
+use config::{Appearance, Bold, Colors, contrast, desaturate, mix};
 use gpui::{App, Global, Hsla, rgb};
 use mux_protocol::{Color, Style};
 use std::sync::Arc;
@@ -74,13 +74,14 @@ fn hex(color: Color, colors: &Colors) -> u32 {
     match color {
         Color::Foreground => colors.foreground,
         Color::Background => colors.background,
-        Color::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
+        Color::Rgb(r, g, b) => desaturate(u32::from_be_bytes([0, r, g, b]), colors.saturation),
         Color::Indexed(index @ 0..=15) => colors.palette[index as usize],
         Color::Indexed(index) if colors.indexed.contains_key(&index) => colors.indexed[&index],
         Color::Indexed(index @ 16..=231) => {
             let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
             let cube = index - 16;
-            u32::from_be_bytes([0, level(cube / 36), level(cube / 6 % 6), level(cube % 6)])
+            let color = [0, level(cube / 36), level(cube / 6 % 6), level(cube % 6)];
+            desaturate(u32::from_be_bytes(color), colors.saturation)
         }
         Color::Indexed(index) => {
             let gray = 8 + 10 * (index - 232);
@@ -112,6 +113,11 @@ mod tests {
         changed.indexed.insert(17, 0x123456);
         assert_eq!(hex(Color::Indexed(17), &changed), 0x123456);
         assert_eq!(hex(Color::Indexed(18), &changed), 0x000087);
+        changed.saturation = 0.;
+        assert_eq!(hex(Color::Indexed(196), &changed), 0x4d4d4d);
+        assert_eq!(hex(Color::Rgb(255, 0, 0), &changed), 0x4d4d4d);
+        changed.saturation = 0.5;
+        assert_eq!(hex(Color::Rgb(255, 0, 0), &changed), 0xa62727);
     }
 
     #[test]

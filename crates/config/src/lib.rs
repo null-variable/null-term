@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub use theme::{Colors, contrast, mix, themes};
+pub use theme::{Colors, contrast, desaturate, mix, themes};
 use toml::{Table, Value};
 use toml_edit::{DocumentMut, InlineTable, Item, TomlError};
 
@@ -269,6 +269,10 @@ pub struct Pane {
     /// How far the panes of a split fade while another one has the focus, from 0 to 1.
     #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
     pub inactive_dim: f32,
+    /// How much of their color the panes of a split keep while another one has the focus, from 0
+    /// for shades of gray to 1. Images and emoji stay as they are.
+    #[schemars(range(min = *FRACTIONS.start(), max = *FRACTIONS.end()))]
+    pub inactive_saturation: f32,
     /// How thick the lines between the panes of a split are, in pixels. The same for all panes.
     #[schemars(range(min = *DIVIDERS.start(), max = *DIVIDERS.end()))]
     pub divider: f32,
@@ -291,6 +295,7 @@ impl Default for Pane {
     fn default() -> Self {
         Self {
             inactive_dim: 0.,
+            inactive_saturation: 1.,
             divider: 1.,
             divider_color: None,
             focused_border: 0.,
@@ -601,7 +606,7 @@ impl Looks {
         let profile: Profile = merged.try_into().expect("every part was checked");
         let theme = profile.theme.as_ref().unwrap_or(&self.theme);
         let theme = theme.name(conditions.dark);
-        Appearance {
+        let mut appearance = Appearance {
             font: profile.font,
             text: profile.text,
             cursor: profile.cursor,
@@ -611,6 +616,25 @@ impl Looks {
             tab_bar: profile.tab_bar,
             command_blocks: profile.command_blocks,
             colors: self.colors[theme].clone(),
+        };
+        if conditions.focused == Some(false) {
+            appearance.desaturate(appearance.pane.inactive_saturation);
+        }
+        appearance
+    }
+}
+
+impl Appearance {
+    fn desaturate(&mut self, saturation: f32) {
+        self.colors.desaturate(saturation);
+        let own = [
+            &mut self.window.padding_color,
+            &mut self.background.gradient_color,
+            &mut self.command_blocks.separator_color,
+            &mut self.command_blocks.failed_color,
+        ];
+        for color in own.into_iter().flatten() {
+            *color = desaturate(*color, saturation);
         }
     }
 }
@@ -996,6 +1020,11 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     )?;
     check("blur of the background image", background.blur, IMAGE_BLURS)?;
     check("dimming of inactive panes", pane.inactive_dim, FRACTIONS)?;
+    check(
+        "saturation of inactive panes",
+        pane.inactive_saturation,
+        FRACTIONS,
+    )?;
     check("pane divider", pane.divider, DIVIDERS)?;
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
     check("command separator", command_blocks.separator, DIVIDERS)?;
@@ -1128,7 +1157,7 @@ mod tests {
             [appearance.profiles.big]
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" }, titlebar = "integrated", padding_color = "#0b0c0d" }
-            pane = { inactive_dim = 0.25, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
+            pane = { inactive_dim = 0.25, inactive_saturation = 0.5, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
             tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3 }
@@ -1196,6 +1225,7 @@ mod tests {
             }
         );
         assert_eq!(config.dark.pane.inactive_dim, 0.25);
+        assert_eq!(config.dark.pane.inactive_saturation, 0.5);
         assert_eq!(config.dark.pane.divider_color, Some(0x010203));
         assert_eq!(config.dark.pane.focused_border, 2.);
         assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
@@ -1336,6 +1366,34 @@ mod tests {
 
         assert_eq!(running("vim", true, Some(true)).font.size, 40.);
         assert_eq!(running("vim", true, Some(false)).font.size, 10.);
+    }
+
+    #[test]
+    fn only_panes_without_the_focus_lose_their_color() {
+        let text = r##"
+            [appearance.profiles.default]
+            pane = { inactive_saturation = 0 }
+            window = { padding_color = "#ff0000" }
+        "##;
+        let config = load_files("saturation", &[(FILE, text)]).unwrap();
+        let look = |focused| {
+            config.looks.appearance(&Conditions {
+                dark: true,
+                focused,
+                process: "",
+            })
+        };
+        for focused in [None, Some(true)] {
+            let look = look(focused);
+            assert_eq!(look.colors, Config::default().dark.colors);
+            assert_eq!(look.window.padding_color, Some(0xff0000));
+        }
+        let back = look(Some(false));
+        assert_eq!(back.window.padding_color, Some(0x4d4d4d));
+        for color in back.colors.palette {
+            let [_, r, g, b] = color.to_be_bytes();
+            assert!(r == g && g == b, "{color:06x}");
+        }
     }
 
     #[test]

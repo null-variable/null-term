@@ -8,6 +8,8 @@ pub const LIGHT: &str = "null-light";
 /// Colors as `0xrrggbb`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
+    /// How much of their color the ones that programs choose themselves keep, from 0 to 1.
+    pub saturation: f32,
     pub foreground: u32,
     pub background: u32,
     pub cursor: u32,
@@ -230,6 +232,7 @@ fn colors(chain: &[ThemeFile]) -> Colors {
     let is_light = luma(background) > luma(foreground);
     let shade = if is_light { 0.06 } else { 0.25 };
     Colors {
+        saturation: 1.,
         foreground,
         background,
         cursor: terminal(|colors| colors.cursor),
@@ -248,6 +251,37 @@ fn colors(chain: &[ThemeFile]) -> Colors {
         border: ui(|ui| ui.border).unwrap_or(mix(background, foreground, 0.08)),
         muted: mix(background, foreground, 0.55),
     }
+}
+
+impl Colors {
+    pub(crate) fn desaturate(&mut self, saturation: f32) {
+        self.saturation = saturation;
+        let single = [
+            &mut self.foreground,
+            &mut self.background,
+            &mut self.cursor,
+            &mut self.cursor_text,
+            &mut self.selection,
+            &mut self.search_match,
+            &mut self.current_match,
+            &mut self.link,
+            &mut self.accent,
+            &mut self.tab_bar,
+            &mut self.active_tab,
+            &mut self.border,
+            &mut self.muted,
+        ];
+        let listed = self.palette.iter_mut().chain(self.indexed.values_mut());
+        for color in single.into_iter().chain(listed) {
+            *color = desaturate(*color, saturation);
+        }
+    }
+}
+
+/// `saturation` is how much of its color is left, from 0 for a gray of like brightness to 1.
+pub fn desaturate(color: u32, saturation: f32) -> u32 {
+    let gray = (luma(color) as f32 / 10.).round() as u8;
+    mix(u32::from_be_bytes([0, gray, gray, gray]), color, saturation)
 }
 
 /// `share` is how much of `b` the result has.
