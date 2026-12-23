@@ -16,9 +16,12 @@ const SETTLE: Duration = Duration::from_millis(100);
 
 /// Observers hear about every change to how something looks.
 pub struct Settings {
+    dir: PathBuf,
     /// The last settings without a mistake.
     config: Config,
     problem: Option<SharedString>,
+    /// Whether `config` may have a theme that is not in the file.
+    previews: bool,
     /// Passes on the settings that the mux applies.
     configure: Box<dyn Fn(&config::Terminal)>,
 }
@@ -32,8 +35,10 @@ pub fn init(dir: PathBuf, configure: impl Fn(&config::Terminal) + 'static, cx: &
         let _ = sender.unbounded_send(());
     });
     cx.set_global(Settings {
+        dir: dir.clone(),
         config: Config::default(),
         problem: None,
+        previews: false,
         configure: Box::new(configure),
     });
     update(config::load(&dir), cx);
@@ -92,6 +97,56 @@ fn update(result: Result<Config, String>, cx: &mut App) {
         Err(problem) => settings.problem = Some(problem.into()),
     }
     apply(cx);
+}
+
+/// The names of all themes, and of the one in use.
+pub fn themes(cx: &App) -> (Vec<String>, String) {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return Default::default();
+    };
+    let current = settings.config.looks.theme(is_dark(cx)).to_owned();
+    (config::themes(&settings.dir), current)
+}
+
+/// Shows a theme everywhere until `end_preview` or `save_theme`.
+pub fn preview_theme(name: &str, cx: &mut App) {
+    let dark = is_dark(cx);
+    let settings = cx.global_mut::<Settings>();
+    settings.previews = true;
+    match config::preview_theme(&settings.dir, name, dark) {
+        Ok(config) => {
+            settings.config.dark = config.dark;
+            settings.config.light = config.light;
+            settings.config.looks = config.looks;
+            settings.problem = None;
+        }
+        Err(problem) => settings.problem = Some(problem.into()),
+    }
+    apply(cx);
+}
+
+/// Goes back to what the files say.
+pub fn end_preview(cx: &mut App) {
+    if cx
+        .try_global::<Settings>()
+        .is_some_and(|settings| settings.previews)
+    {
+        let settings = cx.global_mut::<Settings>();
+        settings.previews = false;
+        let result = config::load(&settings.dir);
+        update(result, cx);
+    }
+}
+
+/// Returns whether it worked. If not, `problem` says why.
+pub fn save_theme(name: &str, cx: &mut App) -> bool {
+    let dark = is_dark(cx);
+    let settings = cx.global_mut::<Settings>();
+    let result = config::save_theme(&settings.dir, name, dark);
+    let is_saved = result.is_ok();
+    settings.previews = !is_saved;
+    update(result, cx);
+    is_saved
 }
 
 /// Call when the system switches between dark and light.

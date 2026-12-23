@@ -125,19 +125,48 @@ pub fn color<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error
     Ok(Option::<Color>::deserialize(from)?.map(|color| color.0))
 }
 
+/// Names and files.
+const BUILT_IN: [(&str, &str); 5] = [
+    (DARK, include_str!("../../../assets/themes/null-dark.toml")),
+    (
+        LIGHT,
+        include_str!("../../../assets/themes/null-light.toml"),
+    ),
+    (
+        "null-high-contrast-dark",
+        include_str!("../../../assets/themes/null-high-contrast-dark.toml"),
+    ),
+    (
+        "null-high-contrast-light",
+        include_str!("../../../assets/themes/null-high-contrast-light.toml"),
+    ),
+    (
+        "null-color-blind",
+        include_str!("../../../assets/themes/null-color-blind.toml"),
+    ),
+];
+
 pub fn built_in(name: &str) -> Option<&'static str> {
-    Some(match name {
-        DARK => include_str!("../../../assets/themes/null-dark.toml"),
-        LIGHT => include_str!("../../../assets/themes/null-light.toml"),
-        "null-high-contrast-dark" => {
-            include_str!("../../../assets/themes/null-high-contrast-dark.toml")
-        }
-        "null-high-contrast-light" => {
-            include_str!("../../../assets/themes/null-high-contrast-light.toml")
-        }
-        "null-color-blind" => include_str!("../../../assets/themes/null-color-blind.toml"),
-        _ => return None,
-    })
+    let mut themes = BUILT_IN.iter();
+    themes
+        .find(|(each, _)| *each == name)
+        .map(|(_, text)| *text)
+}
+
+/// The names of the built-in themes, then of those in the settings directory.
+pub fn themes(dir: &Path) -> Vec<String> {
+    let files = fs::read_dir(dir.join("themes")).into_iter().flatten();
+    let mut own: Vec<_> = files
+        .filter_map(|file| {
+            let path = file.ok()?.path();
+            let is_theme = path.extension()? == "toml";
+            let name = path.file_stem()?.to_str()?;
+            (is_theme && built_in(name).is_none()).then(|| name.to_owned())
+        })
+        .collect();
+    own.sort();
+    let built_in = BUILT_IN.iter().map(|(name, _)| (*name).to_owned());
+    built_in.chain(own).collect()
 }
 
 pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {

@@ -28,7 +28,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 31] = [
+const COMMANDS: [(&str, &str); 32] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -71,6 +71,7 @@ const COMMANDS: [(&str, &str); 31] = [
         "Terminal: Decrease Font Size",
     ),
     ("terminal::reset_font_size", "Terminal: Reset Font Size"),
+    ("theme::select", "Theme: Select"),
     ("app::quit", "App: Quit"),
 ];
 
@@ -145,6 +146,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "none" => Box::new(NoAction {}),
         "app::quit" => Box::new(Quit),
         "palette::toggle" => Box::new(TogglePalette),
+        "theme::select" => Box::new(SelectTheme),
         "window::new" => Box::new(NewWindow),
         "tab::new" => Box::new(NewTab),
         "tab::next" => Box::new(NextTab),

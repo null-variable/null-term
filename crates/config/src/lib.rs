@@ -13,8 +13,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub use theme::{Colors, contrast, mix};
+pub use theme::{Colors, contrast, mix, themes};
 use toml::{Table, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, TomlError};
 
 const FILE: &str = "config.toml";
 const DEFAULT_PROFILE: &str = "default";
@@ -526,6 +527,11 @@ pub struct Looks {
 }
 
 impl Looks {
+    /// The name of the theme where neither the profile nor a rule names one.
+    pub fn theme(&self, dark: bool) -> &str {
+        self.theme.name(dark)
+    }
+
     /// Later rules win over earlier ones, and all of them over the profile.
     pub fn appearance(&self, conditions: &Conditions) -> Appearance {
         let mut merged = Table::new();
@@ -537,11 +543,7 @@ impl Looks {
         fill(&mut merged, &self.profile);
         let profile: Profile = merged.try_into().expect("every part was checked");
         let theme = profile.theme.as_ref().unwrap_or(&self.theme);
-        let theme = match theme {
-            ThemeChoice::Always(theme) => theme,
-            ThemeChoice::BySystem { dark, .. } if conditions.dark => dark,
-            ThemeChoice::BySystem { light, .. } => light,
-        };
+        let theme = theme.name(conditions.dark);
         Appearance {
             font: profile.font,
             text: profile.text,
@@ -698,6 +700,16 @@ enum ThemeChoice {
     BySystem { dark: String, light: String },
 }
 
+impl ThemeChoice {
+    fn name(&self, is_dark: bool) -> &str {
+        match self {
+            Self::Always(theme) => theme,
+            Self::BySystem { dark, .. } if is_dark => dark,
+            Self::BySystem { light, .. } => light,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Profile {
@@ -732,12 +744,58 @@ pub fn dir() -> Option<PathBuf> {
 
 /// Without a file, the defaults apply. The error is one line to show the user.
 pub fn load(dir: &Path) -> Result<Config, String> {
-    let text = match fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("{FILE}: {error}")),
-    };
-    resolve(&text, dir)
+    resolve(&read(dir)?, dir)
+}
+
+fn read(dir: &Path) -> Result<String, String> {
+    match fs::read_to_string(dir.join(FILE)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        result => result.map_err(|error| format!("{FILE}: {error}")),
+    }
+}
+
+/// The settings as they would be with this theme. Where the theme follows the system, only the one
+/// for the given mode changes.
+pub fn preview_theme(dir: &Path, name: &str, dark: bool) -> Result<Config, String> {
+    resolve(&with_theme(&read(dir)?, name, dark)?, dir)
+}
+
+/// Like `preview_theme`, but also changes the file, unless the settings would have a mistake.
+pub fn save_theme(dir: &Path, name: &str, dark: bool) -> Result<Config, String> {
+    let text = with_theme(&read(dir)?, name, dark)?;
+    let config = resolve(&text, dir)?;
+    fs::write(dir.join(FILE), text).map_err(|error| format!("{FILE}: {error}"))?;
+    Ok(config)
+}
+
+/// Leaves everything else in the file as it is, with the comments.
+fn with_theme(text: &str, name: &str, dark: bool) -> Result<String, String> {
+    fn set(item: &mut Item, name: &str) {
+        let mut value = toml_edit::Value::from(name);
+        if let Some(old) = item.as_value() {
+            *value.decor_mut() = old.decor().clone();
+        }
+        *item = Item::Value(value);
+    }
+    let mut file: DocumentMut = text
+        .parse()
+        .map_err(|error: TomlError| format!("{FILE}: {}", error.message().replace('\n', " ")))?;
+    let appearance = file.entry("appearance").or_insert_with(toml_edit::table);
+    let appearance = appearance
+        .as_table_like_mut()
+        .ok_or_else(|| format!("{FILE}: the appearance must be a table"))?;
+    let theme = appearance.entry("theme").or_insert_with(|| {
+        let by_system = [("dark", theme::DARK), ("light", theme::LIGHT)];
+        toml_edit::value(InlineTable::from_iter(by_system))
+    });
+    match theme.as_table_like_mut() {
+        Some(by_system) => {
+            let mode = if dark { "dark" } else { "light" };
+            set(by_system.entry(mode).or_insert(Item::None), name);
+        }
+        None => set(theme, name),
+    }
+    Ok(file.to_string())
 }
 
 /// Puts a profile on top of those it inherits from.
@@ -1209,6 +1267,61 @@ mod tests {
 
         assert_eq!(running("vim", true, Some(true)).font.size, 40.);
         assert_eq!(running("vim", true, Some(false)).font.size, 10.);
+    }
+
+    #[test]
+    fn choosing_a_theme_keeps_the_rest_of_the_file() {
+        for (dark, before, after) in [
+            (
+                true,
+                "",
+                "[appearance]\ntheme = { dark = \"new\", light = \"null-light\" }\n",
+            ),
+            (
+                true,
+                "# mine\n[appearance]\ntheme = \"old\" # why\nprofile = \"default\"\n",
+                "# mine\n[appearance]\ntheme = \"new\" # why\nprofile = \"default\"\n",
+            ),
+            (
+                false,
+                "appearance.theme = { dark = \"a\", light = \"b\" } # both\n",
+                "appearance.theme = { dark = \"a\", light = \"new\" } # both\n",
+            ),
+        ] {
+            assert_eq!(with_theme(before, "new", dark).unwrap(), after);
+        }
+        // Wherever the table ends up, the file stays valid.
+        let text = "terminal.scrollback = 5\n[appearance.profiles.default]\nfont.size = 20\n";
+        let config = resolve(
+            &with_theme(text, "null-light", true).unwrap(),
+            Path::new(""),
+        );
+        let config = config.unwrap();
+        assert_eq!(config.looks.theme(true), "null-light");
+        assert_eq!(
+            (config.terminal.scrollback, config.dark.font.size),
+            (5, 20.)
+        );
+        assert!(with_theme("appearance = 3", "new", true).is_err());
+    }
+
+    #[test]
+    fn only_themes_that_work_are_saved() {
+        let dir = env::temp_dir().join(format!("nt-config-save-{}", std::process::id()));
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        fs::write(dir.join("themes/mine.toml"), "").unwrap();
+        fs::write(dir.join("themes/broken.toml"), "kind = 3").unwrap();
+        fs::write(dir.join("themes/notes.txt"), "").unwrap();
+        let names = themes(&dir);
+        assert_eq!(names[0], "null-dark");
+        assert_eq!(names[5..], ["broken", "mine"]);
+
+        assert!(save_theme(&dir, "broken", true).is_err());
+        assert!(!dir.join(FILE).exists());
+        let saved = save_theme(&dir, "mine", true).unwrap();
+        assert_eq!(saved.looks.theme(true), "mine");
+        assert_eq!(load(&dir), Ok(saved));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

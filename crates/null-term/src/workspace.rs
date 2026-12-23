@@ -38,7 +38,8 @@ actions!(
         FocusRight,
         FocusUp,
         FocusDown,
-        TogglePalette
+        TogglePalette,
+        SelectTheme
     ]
 );
 
@@ -485,10 +486,26 @@ impl Workspace {
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_palette(window, cx);
-            return;
+        } else {
+            self.open_palette(Palette::commands, window, cx);
         }
+    }
+
+    fn select_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        self.open_palette(Palette::themes, window, cx);
+    }
+
+    fn open_palette(
+        &mut self,
+        palette: fn(&mut Context<Palette>) -> Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let previous = window.focused(cx);
-        let view = cx.new(Palette::new);
+        let view = cx.new(palette);
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.close_palette(window, cx);
             if let PaletteEvent::Run(action) = event {
@@ -833,6 +850,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 this.toggle_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
+                this.select_theme(window, cx);
             }))
             .children(above)
             .child(panes)
@@ -1293,6 +1313,57 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn themes_show_while_selected_and_stay_once_chosen(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-themes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "appearance.theme = \"null-dark\" # mine\n").unwrap();
+        let (client, mux) = start("themes", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let background = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let pane = workspace.read_with(cx, |this, cx| {
+                let pane = this.panes.values().next().unwrap();
+                pane.view.read(cx).look().colors.background
+            });
+            let window = cx.update(|_, cx| terminal_view::appearance(cx).colors.background);
+            assert_eq!(pane, window);
+            pane
+        };
+        let (dark, light) = (0x0f1117, 0xf7f8fa);
+        let open = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(key("cmd-shift-p", "ctrl-shift-p"));
+            cx.simulate_input("theme select");
+            cx.simulate_keystrokes("enter");
+        };
+
+        // It starts at the current theme, which is followed by the light one.
+        open(cx);
+        assert_eq!(background(cx), dark);
+        cx.simulate_keystrokes("down");
+        assert_eq!(background(cx), light);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(background(cx), dark);
+
+        open(cx);
+        cx.simulate_input("null-light");
+        assert_eq!(background(cx), light);
+        cx.simulate_keystrokes("enter");
+        assert!(workspace.read_with(cx, |this, _| this.palette.is_none()));
+        assert_eq!(background(cx), light);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved, "appearance.theme = \"null-light\" # mine\n");
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

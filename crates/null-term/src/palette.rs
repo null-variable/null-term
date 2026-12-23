@@ -1,10 +1,11 @@
-//! The command palette: finds an action by its title. The workspace runs it.
+//! The command palette: finds an action by its title. The workspace runs it. Also finds themes.
 
-use crate::keymap;
+use crate::{keymap, settings};
 use gpui::{
     Action, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    relative, rgb,
 };
 use terminal_view::{TextChanged, TextInput};
 
@@ -13,10 +14,17 @@ pub enum PaletteEvent {
     Close,
 }
 
+struct Entry {
+    title: SharedString,
+    /// `None` for a theme, which has its name as the title.
+    action: Option<Box<dyn Action>>,
+}
+
 pub struct Palette {
     input: Entity<TextInput>,
-    /// The commands that match the input.
-    found: Vec<(&'static str, Box<dyn Action>)>,
+    entries: Vec<Entry>,
+    /// Indexes of the entries that match the input.
+    found: Vec<usize>,
     /// Index into `found`.
     selected: usize,
     scroll: ScrollHandle,
@@ -25,25 +33,61 @@ pub struct Palette {
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::new("Run a command", cx));
+    pub fn commands(cx: &mut Context<Self>) -> Self {
+        Self::new("Run a command", commands(), 0, cx)
+    }
+
+    /// Shows the selected theme until the palette is gone.
+    pub fn themes(cx: &mut Context<Self>) -> Self {
+        cx.on_release(|_, cx| settings::end_preview(cx)).detach();
+        let (names, current) = settings::themes(cx);
+        let selected = names.iter().position(|name| *name == current);
+        let entries = names.into_iter().map(|name| Entry {
+            title: name.into(),
+            action: None,
+        });
+        let entries = entries.collect();
+        Self::new("Select a theme", entries, selected.unwrap_or(0), cx)
+    }
+
+    fn new(
+        hint: &'static str,
+        entries: Vec<Entry>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| TextInput::new(hint, cx));
         cx.subscribe(&input, |this, input, _: &TextChanged, cx| {
-            this.found = find(input.read(cx).text());
+            this.found = find(&this.entries, input.read(cx).text());
             this.select(0, cx);
         })
         .detach();
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(selected);
         Self {
             input,
-            found: find(""),
-            selected: 0,
-            scroll: ScrollHandle::new(),
+            found: find(&entries, ""),
+            entries,
+            selected,
+            scroll,
         }
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = index;
         self.scroll.scroll_to_item(index);
+        if let Some(Entry {
+            title,
+            action: None,
+        }) = self.entry(index)
+        {
+            settings::preview_theme(title, cx);
+        }
         cx.notify();
+    }
+
+    fn entry(&self, index: usize) -> Option<&Entry> {
+        self.found.get(index).map(|entry| &self.entries[*entry])
     }
 
     /// Wraps around at both ends.
@@ -55,8 +99,14 @@ impl Palette {
     }
 
     fn run(&self, index: usize, cx: &mut Context<Self>) {
-        if let Some((_, action)) = self.found.get(index) {
-            cx.emit(PaletteEvent::Run(action.boxed_clone()));
+        let Some(Entry { title, action }) = self.entry(index) else {
+            return;
+        };
+        match action {
+            Some(action) => cx.emit(PaletteEvent::Run(action.boxed_clone())),
+            // Stays open if that failed, to choose another one.
+            None if settings::save_theme(title, cx) => cx.emit(PaletteEvent::Close),
+            None => cx.notify(),
         }
     }
 
@@ -72,14 +122,25 @@ impl Palette {
     }
 }
 
-/// Finds the commands whose title has every word of `query`, in any order.
-fn find(query: &str) -> Vec<(&'static str, Box<dyn Action>)> {
+fn commands() -> Vec<Entry> {
+    let commands = keymap::commands().map(|(title, action)| Entry {
+        title: title.into(),
+        action: Some(action),
+    });
+    commands.collect()
+}
+
+/// Finds the entries whose title has every word of `query`, in any order.
+fn find(entries: &[Entry], query: &str) -> Vec<usize> {
     let query = query.to_lowercase();
-    keymap::commands()
-        .filter(|(title, _)| {
-            let title = title.to_lowercase();
-            query.split_whitespace().all(|word| title.contains(word))
-        })
+    let matches = |entry: &Entry| {
+        let title = entry.title.to_lowercase();
+        query.split_whitespace().all(|word| title.contains(word))
+    };
+    let entries = entries.iter().enumerate();
+    entries
+        .filter(|(_, entry)| matches(entry))
+        .map(|(index, _)| index)
         .collect()
 }
 
@@ -102,10 +163,12 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = terminal_view::appearance(cx);
         let colors = &appearance.colors;
-        let commands = self.found.iter().enumerate().map(|(index, command)| {
-            let (title, action) = command;
+        let entries = self.found.iter().enumerate().map(|(index, entry)| {
+            let Entry { title, action } = &self.entries[*entry];
+            let keys = action.as_ref();
+            let keys = keys.and_then(|action| shortcut(action.as_ref(), window, cx));
             div()
-                .id(("command", index))
+                .id(("entry", index))
                 .flex()
                 .flex_none()
                 .justify_between()
@@ -118,26 +181,25 @@ impl Render for Palette {
                 })
                 .hover(|row| row.text_color(rgb(colors.accent)))
                 .on_click(cx.listener(move |this, _, _, cx| this.run(index, cx)))
-                .child(*title)
+                .child(title.clone())
                 .children(
-                    shortcut(action.as_ref(), window, cx)
-                        .map(|keys| div().flex_none().text_color(rgb(colors.muted)).child(keys)),
+                    keys.map(|keys| div().flex_none().text_color(rgb(colors.muted)).child(keys)),
                 )
         });
-        let commands = div()
-            .id("commands")
+        let entries = div()
+            .id("entries")
             .flex()
             .flex_col()
             .max_h(px(320.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .children(commands);
+            .children(entries);
         let nothing = self.found.is_empty().then(|| {
             div()
                 .px_3()
                 .py_1()
                 .text_color(rgb(colors.muted))
-                .child("No matching commands")
+                .child("No matches")
         });
         let palette = div()
             .w(px(520.))
@@ -162,7 +224,7 @@ impl Render for Palette {
                     .border_color(rgb(colors.border))
                     .child(div().h(px(18.)).child(self.input.clone())),
             )
-            .child(commands)
+            .child(entries)
             .children(nothing);
         // Covers the window, so that a click outside only closes the palette.
         div()
@@ -186,9 +248,11 @@ mod tests {
 
     #[test]
     fn every_word_has_to_match() {
+        let entries = commands();
         let titles = |query| {
-            let found = find(query).into_iter();
-            found.map(|(title, _)| title).collect::<Vec<_>>()
+            let found = find(&entries, query).into_iter();
+            let titles = found.map(|index| entries[index].title.as_ref());
+            titles.collect::<Vec<&str>>()
         };
         assert_eq!(titles("SPLIT"), ["Pane: Split Right", "Pane: Split Down"]);
         assert_eq!(titles(" down  split "), ["Pane: Split Down"]);
