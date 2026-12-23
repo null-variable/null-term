@@ -894,7 +894,11 @@ mod tests {
             .unwrap();
         let start = Instant::now();
         while workspace.update(cx, |this, _| this.panes[&pane].program.title != "moved") {
-            assert!(start.elapsed() < PATIENCE, "the title did not arrive");
+            assert!(
+                start.elapsed() < PATIENCE,
+                "the title did not arrive, the screen shows:\n{}",
+                screen(&client, pane)
+            );
             cx.run_until_parked();
             thread::sleep(Duration::from_millis(10));
         }
@@ -915,6 +919,17 @@ mod tests {
         wait_for_windows(cx, 0);
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    fn screen(client: &Client, pane: PaneId) -> String {
+        let Ok(Response::Frame(frame)) = client.call(Request::GetFrame { pane, since: 0 }) else {
+            return "nothing, the pane is gone".into();
+        };
+        let row = |row: &mux_protocol::Row| -> String {
+            row.runs.iter().map(|run| run.text.as_str()).collect()
+        };
+        let rows: Vec<_> = frame.changed.iter().map(|(_, line)| row(line)).collect();
+        rows.join("\n").trim_end().into()
     }
 
     /// Waits until the screen of `pane` shows `text`, and returns how far up it is scrolled.
@@ -979,7 +994,11 @@ mod tests {
             client.call(Request::Input { pane, data }).unwrap();
             let start = Instant::now();
             while sizes(cx) != [30., 20.] {
-                assert!(start.elapsed() < PATIENCE, "the rule for cat did not apply");
+                assert!(
+                    start.elapsed() < PATIENCE,
+                    "the rule for cat did not apply, the screen shows:\n{}",
+                    screen(&client, pane)
+                );
                 cx.run_until_parked();
                 thread::sleep(Duration::from_millis(10));
             }
