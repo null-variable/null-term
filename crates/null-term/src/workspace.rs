@@ -365,10 +365,13 @@ impl Workspace {
             .get(&tab.focused)
             .map(|pane| {
                 let Program {
-                    title, name, cwd, ..
+                    title,
+                    name,
+                    cwd,
+                    host,
                 } = &pane.program;
                 let tab_bar = &pane.view.read(cx).look().tab_bar;
-                tab_bar.title(title, name, cwd.as_deref())
+                tab_bar.title(title, name, cwd.as_deref(), host.as_deref())
             })
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_TITLE.into())
@@ -896,9 +899,14 @@ impl Render for Workspace {
             let PaneView { view, program, .. } = self.panes.get(&id)?;
             let title = (is_split && !look.pane.title.is_empty()).then(|| {
                 let Program {
-                    title, name, cwd, ..
+                    title,
+                    name,
+                    cwd,
+                    host,
                 } = program;
-                let title = look.pane.title(title, name, cwd.as_deref());
+                let title = look
+                    .pane
+                    .title(title, name, cwd.as_deref(), host.as_deref());
                 let is_blank = title.trim().is_empty();
                 div()
                     .debug_selector(|| "pane-title".into())

@@ -310,8 +310,14 @@ impl Default for Pane {
 }
 
 impl Pane {
-    pub fn title(&self, title: &str, process: &str, cwd: Option<&Path>) -> String {
-        fill_in(&self.title, title, process, cwd).expect("the template was checked")
+    pub fn title(
+        &self,
+        title: &str,
+        process: &str,
+        cwd: Option<&Path>,
+        host: Option<&str>,
+    ) -> String {
+        fill_in(&self.title, title, process, cwd, host).expect("the template was checked")
     }
 }
 
@@ -327,7 +333,8 @@ pub struct TabBar {
     #[schemars(schema_with = "tab_color_schema")]
     pub color: Option<TabColor>,
     /// For tabs and windows, with `{title}`, `{process}` and `{cwd}` of the focused pane.
-    /// `{cwd_short}` is only the name of the directory.
+    /// `{cwd_short}` is only the name of the directory, and `{host}` the name of the host that the
+    /// pane was opened for.
     pub title: String,
 }
 
@@ -397,8 +404,14 @@ impl TabColor {
 }
 
 impl TabBar {
-    pub fn title(&self, title: &str, process: &str, cwd: Option<&Path>) -> String {
-        fill_in(&self.title, title, process, cwd).expect("the template was checked")
+    pub fn title(
+        &self,
+        title: &str,
+        process: &str,
+        cwd: Option<&Path>,
+        host: Option<&str>,
+    ) -> String {
+        fill_in(&self.title, title, process, cwd, host).expect("the template was checked")
     }
 }
 
@@ -508,6 +521,7 @@ fn fill_in(
     title: &str,
     process: &str,
     cwd: Option<&Path>,
+    host: Option<&str>,
 ) -> Result<String, String> {
     let cwd = cwd.map(from_home).unwrap_or_default();
     let (mut filled, mut rest) = (String::new(), template);
@@ -521,6 +535,7 @@ fn fill_in(
             "cwd" => cwd.to_string_lossy(),
             // The root has no name.
             "cwd_short" => cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy(),
+            "host" => host.unwrap_or_default().into(),
             _ => return Err(name.to_owned()),
         };
         rest = after;
@@ -1200,7 +1215,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
     check("border of the focused pane", pane.focused_border, DIVIDERS)?;
     check("command separator", command_blocks.separator, DIVIDERS)?;
     for (place, template) in [("tab", &tab_bar.title), ("pane", &pane.title)] {
-        fill_in(template, "", "", None)
+        fill_in(template, "", "", None, None)
             .map_err(|name| format!("{FILE}: {place} titles have no \"{{{name}}}\""))?;
     }
     Ok(())
@@ -1411,7 +1426,7 @@ mod tests {
         assert_eq!(config.dark.pane.divider_color, Some(0x010203));
         assert_eq!(config.dark.pane.focused_border, 2.);
         assert_eq!(config.dark.pane.focused_border_color, Some(0x040506));
-        assert_eq!(config.dark.pane.title("", "vim", None), "in vim");
+        assert_eq!(config.dark.pane.title("", "vim", None, None), "in vim");
         assert_eq!(config.dark.pane.divider, 3.);
         assert_eq!(
             config.dark.background,
@@ -1438,8 +1453,14 @@ mod tests {
         assert_eq!(config.dark.tab_bar.width, TabWidth::Full);
         assert_eq!(config.dark.tab_bar.color, Some(TabColor::Fixed(0x070809)));
         // What a program puts in its title is not a template.
-        let title = config.dark.tab_bar.title("{process} }{", "vim", None);
+        let title = config.dark.tab_bar.title("{process} }{", "vim", None, None);
         assert_eq!(title, "vim: {process} }{");
+        let tab_bar = TabBar {
+            title: "{host}: {title}".into(),
+            ..TabBar::default()
+        };
+        assert_eq!(tab_bar.title("top", "ssh", None, Some("web")), "web: top");
+        assert_eq!(tab_bar.title("top", "zsh", None, None), ": top");
         let tab_bar = TabBar {
             title: "{cwd_short} {cwd}".into(),
             ..TabBar::default()
@@ -1451,7 +1472,7 @@ mod tests {
             (home, "~ ~".into()),
             ("/".into(), "/ /".into()),
         ] {
-            assert_eq!(tab_bar.title("", "", Some(&cwd)), expected);
+            assert_eq!(tab_bar.title("", "", Some(&cwd), None), expected);
         }
         assert_eq!(
             config.dark.text,
