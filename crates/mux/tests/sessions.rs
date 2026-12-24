@@ -811,6 +811,26 @@ fn an_ssh_typed_on_a_host_is_reported_until_its_prompt_is_back() {
         let data = data.into();
         client.call(Request::Input { pane, data }).unwrap();
     };
+    let wait_for_line = |part: &str| {
+        let begin = std::time::Instant::now();
+        loop {
+            let request = Request::GetFrame { pane, since: 0 };
+            let Response::Frame(frame) = client.call(request).unwrap() else {
+                panic!("expected a frame");
+            };
+            let mut lines = frame.changed.iter().map(|(_, row)| {
+                let line: String = row.runs.iter().map(|run| run.text.as_str()).collect();
+                line.trim().to_owned()
+            });
+            if let Some(line) = lines.find(|line| !line.is_empty() && line.contains(part)) {
+                return line;
+            }
+            assert!(begin.elapsed() < PATIENCE, "no line with {part:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Otherwise the host's prompt ends up behind that of the shell here.
+    wait_for_line("");
     // Stands in for the shell of a host: it shows a prompt, and once more when the file is there.
     let shell = r#"a=nt; printf \$a-a: >&2; until test -e \$BACK; do sleep 0.1; done"#;
     let shell = format!(r#"{shell}; printf \$a-a: >&2; sleep 60"#);
@@ -819,19 +839,7 @@ fn an_ssh_typed_on_a_host_is_reported_until_its_prompt_is_back() {
     ));
     let first = next();
     assert_eq!(first.len(), 1);
-    let begin = std::time::Instant::now();
-    loop {
-        let request = Request::GetFrame { pane, since: 0 };
-        let Response::Frame(frame) = client.call(request).unwrap() else {
-            panic!("expected a frame");
-        };
-        let mut runs = frame.changed.iter().flat_map(|(_, row)| &row.runs);
-        if runs.any(|run| run.text.contains("nt-a:")) {
-            break;
-        }
-        assert!(begin.elapsed() < PATIENCE, "no prompt");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert_eq!(wait_for_line("nt-a:"), "nt-a:");
     input("ssh -p 2222 'nt-b'\r");
     let hop = ["ssh", "-p", "2222", "nt-b"].map(str::to_owned).to_vec();
     assert_eq!(next(), [first[0].clone(), hop]);
