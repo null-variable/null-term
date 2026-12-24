@@ -119,9 +119,13 @@ impl Server {
 
         let pane = self.mux.pane(id)?;
         check_open(&pane)?;
-        let modes = pane.term.lock().modes();
+        let (modes, last) = {
+            let term = pane.term.lock();
+            (term.modes(), term.commands().last())
+        };
         pane.write(encode(&text, &keys, modes)?);
-        Ok(json!({}))
+        // From before the input, to wait for the command that it starts.
+        Ok(json!({ "last_command": last.map_or(0, |command| command.number) }))
     }
 
     pub async fn close_pane(&self, ClosePane { pane: id }: ClosePane) -> Result<Value, MuxError> {

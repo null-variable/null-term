@@ -3,6 +3,7 @@
 mod control;
 mod output;
 mod run;
+mod watch;
 
 use crate::{Mux, NewPane, agent_status, pane::Pane, permission::Wanted};
 use ipc::Stream;
@@ -196,6 +197,8 @@ impl Server {
                 Ok(self.list_panes())
             }
             "read_pane" => self.read_pane(parse(arguments)?).await,
+            "get_command_blocks" => self.get_command_blocks(parse(arguments)?).await,
+            "wait_for" => self.wait_for(parse(arguments)?).await,
             "run_command" => self.run_command(parse(arguments)?).await,
             "create_pane" => self.create_pane(parse(arguments)?).await,
             "send_input" => self.send_input(parse(arguments)?).await,
@@ -469,12 +472,75 @@ fn tools() -> Vec<Tool> {
         )
         .with_annotations(reads()),
         tool(
+            "get_command_blocks",
+            "Lists the last commands of the shell in a pane, or reads the output of one of them. \
+             Only knows commands of shells with shell integration. The user may have to allow \
+             it for other panes, which can take minutes. Secrets are masked, and the middle of \
+             long output is left out.",
+            json!({
+                "pane": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Your own pane by default.",
+                },
+                "command": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The number of a command from the list, to read its output.",
+                },
+            }),
+            &[],
+        )
+        .with_annotations(reads()),
+        tool(
+            "wait_for",
+            "Waits until something happens in a pane. Give one of \"output\", \"command_after\" \
+             and \"agent_states\", or none to wait for the end of a command that \"run_command\" \
+             started. \"reason\" tells why the call returned: \"output\", \"command\", \
+             \"agent_state\", \"process_exit\", \"needs_input\" when only the user can go on by \
+             typing a password, or \"timeout\". The user may have to allow watching the output \
+             of other panes, which can take minutes.",
+            json!({
+                "pane": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Your own pane by default.",
+                },
+                "output": {
+                    "type": "string",
+                    "description": "A regular expression to find in what the screen shows now \
+                                    or later.",
+                },
+                "command_after": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Waits for the end of the first command with a higher number \
+                                    than this, such as \"last_command\" from \"send_input\". \
+                                    Needs shell integration.",
+                },
+                "agent_states": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "enum": watch::STATES },
+                    "description": "Waits until the agent in the pane is in one of them.",
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": run::MAX_TIMEOUT_MS,
+                    "default": run::DEFAULT_TIMEOUT_MS,
+                },
+            }),
+            &[],
+        )
+        .with_annotations(reads()),
+        tool(
             "run_command",
             "Runs a command line with the user's shell in a new tab and waits for it to end. The \
              user may have to allow it, which can take minutes. \"completion\" tells why the call \
              returned: with \"process_exit\" the command ended and \"exit_code\" is known. With \
              \"timeout\" it still runs, and with \"needs_input\" it waits for a password that only \
-             the user can type; read the pane later to see how it went on. The tab stays open. \
+             the user can type; go on with \"wait_for\" and \"read_pane\". The tab stays open. \
              Secrets in the output are masked, and the middle of long output is left out.",
             json!({
                 "command": {

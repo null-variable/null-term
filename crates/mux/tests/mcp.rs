@@ -211,6 +211,8 @@ fn agents_read_their_own_pane_unasked() {
         [
             "list_panes",
             "read_pane",
+            "get_command_blocks",
+            "wait_for",
             "run_command",
             "create_pane",
             "send_input",
@@ -620,6 +622,83 @@ fn agents_control_the_panes_they_open() {
 }
 
 #[test]
+fn agents_follow_what_happens_in_panes() {
+    let (socket, client, events) = start("watch");
+    // Marks a command like a shell with integration, which ends once a line is typed.
+    let script = r"printf '\033]133;A\007$ make\n\033]133;C;cmdline_url=make\007API_TOKEN=hunter2\n'; \
+        read x; printf '\033]133;D;2\007\033]133;A\007$ '; exec cat";
+    let (own, token) = spawn(&client, &socket, script);
+    let (other, _) = spawn(&client, &socket, "echo ready; exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    agent.wait_for_text("API_TOKEN");
+
+    for wrong in [
+        json!({ "output": "(" }),
+        json!({ "output": "" }),
+        json!({ "output": "a", "command_after": 0 }),
+        json!({ "agent_states": ["asleep"] }),
+        json!({ "agent_states": [] }),
+        json!({ "timeout_ms": 0 }),
+        json!({ "pane": 999 }),
+    ] {
+        assert!(agent.call("wait_for", wrong.clone()).is_err(), "{wrong}");
+    }
+
+    let list = agent.call("get_command_blocks", json!({})).unwrap();
+    let command = &list["commands"][0];
+    assert_eq!(command["text"], "make");
+    assert_eq!(command["running"], true);
+    let number = command["command"].as_u64().unwrap();
+    let short = json!({ "command_after": number - 1, "timeout_ms": 200 });
+    assert_eq!(agent.call("wait_for", short).unwrap()["reason"], "timeout");
+
+    agent.start("wait_for", json!({ "command_after": number - 1 }));
+    let data = b"\r".to_vec();
+    client.call(Request::Input { pane: own, data }).unwrap();
+    let result = agent.result().unwrap();
+    assert_eq!(result["reason"], "command");
+    assert_eq!(result["exit_code"], 2);
+    let block = agent
+        .call("get_command_blocks", json!({ "command": number }))
+        .unwrap();
+    let output = block["output"].as_str().unwrap();
+    assert!(output.starts_with("API_TOKEN="), "{output}");
+    assert!(!output.contains("hunter2"), "{output}");
+    let unknown = json!({ "command": number + 9 });
+    assert!(agent.call("get_command_blocks", unknown).is_err());
+
+    // A pattern cannot find out a secret.
+    let secret = json!({ "output": "hunter", "timeout_ms": 200 });
+    assert_eq!(agent.call("wait_for", secret).unwrap()["reason"], "timeout");
+    agent.start("wait_for", json!({ "output": "la+ter" }));
+    let data = b"laater\r".to_vec();
+    client.call(Request::Input { pane: own, data }).unwrap();
+    assert_eq!(agent.result().unwrap()["match"], "laater");
+
+    agent
+        .call("set_status", json!({ "state": "done" }))
+        .unwrap();
+    let done = json!({ "agent_states": ["error", "done"] });
+    assert_eq!(agent.call("wait_for", done).unwrap()["state"], "done");
+    assert!(waiting(&client).is_empty());
+
+    // Other panes are up to the user.
+    for (tool, arguments) in [
+        ("get_command_blocks", json!({ "pane": other })),
+        ("wait_for", json!({ "pane": other, "output": "ready" })),
+    ] {
+        agent.start(tool, arguments);
+        let request = next_request(&events);
+        assert_eq!((request.pane, request.from), (other, own));
+        let (id, decision) = (request.id, Decision::Deny);
+        client
+            .call(Request::DecidePermission { id, decision })
+            .unwrap();
+        assert!(agent.result().unwrap_err().contains("denied"), "{tool}");
+    }
+}
+
+#[test]
 fn commands_run_in_a_tab_that_stays() {
     let (socket, client, events) = start("run");
     client
@@ -681,6 +760,15 @@ fn commands_run_in_a_tab_that_stays() {
     assert_eq!(result["running"], true);
     assert_eq!(result["exit_code"], Value::Null);
     assert_eq!(result["output"], "begin");
+
+    let brief = json!({ "command": "sleep 1; exit 4", "cwd": "/", "timeout_ms": 100 });
+    let result = agent.call("run_command", brief).unwrap();
+    assert_eq!(result["completion"], "timeout");
+    let end = agent
+        .call("wait_for", json!({ "pane": result["pane"] }))
+        .unwrap();
+    assert_eq!(end["reason"], "process_exit");
+    assert_eq!(end["exit_code"], 4);
 
     let secret = json!({ "command": "printf 'Code: '; stty -echo; read x", "cwd": "/" });
     let result = agent.call("run_command", secret).unwrap();

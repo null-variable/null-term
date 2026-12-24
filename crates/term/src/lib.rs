@@ -107,6 +107,18 @@ struct Command {
     end: Option<(Option<i64>, Duration)>,
 }
 
+/// A command that ran in a shell which marks its prompts.
+pub struct ShellCommand {
+    /// Later commands have higher ones. The first possible one is 1.
+    pub number: u64,
+    /// Empty if the shell does not tell.
+    pub text: String,
+    pub is_running: bool,
+    /// `None` while it runs, or if the shell does not tell.
+    pub exit_code: Option<i64>,
+    pub duration: Option<Duration>,
+}
+
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
@@ -376,6 +388,31 @@ impl Terminal {
         command.map_or_else(String::new, |command| command.text.clone())
     }
 
+    /// The commands that are still known, from old to new.
+    pub fn commands(&self) -> impl Iterator<Item = ShellCommand> {
+        self.commands.iter().map(|(prompt, command)| ShellCommand {
+            number: prompt + 1,
+            text: command.text.clone(),
+            is_running: self.running == Some(*prompt),
+            exit_code: command.end.and_then(|(code, _)| code),
+            duration: command.end.map(|(_, duration)| duration),
+        })
+    }
+
+    /// What a command printed, unless its prompt is gone or a full-screen program hides it.
+    pub fn output_of(&mut self, number: u64) -> Option<String> {
+        if self.is_alt_screen() {
+            return None;
+        }
+        let prompt = osc::prompt(number.checked_sub(1)?);
+        let prompts = self.prompts();
+        let is_wanted = |(first, _): &(usize, usize)| {
+            osc::find_prompt(&self.cells(*first)).as_ref() == Some(&prompt)
+        };
+        let index = prompts.iter().position(is_wanted)?;
+        Some(self.output_below(&prompts, index))
+    }
+
     /// The first and last line of each prompt, from old to new.
     fn prompts(&self) -> Vec<(usize, usize)> {
         let grid = self.term.grid();
@@ -406,41 +443,47 @@ impl Terminal {
         let offset = self.term.grid().display_offset();
         let top = self.history() - offset;
         let prompts = self.prompts();
-        for (index, (first, last)) in prompts.iter().enumerate().rev() {
+        for (index, (first, _)) in prompts.iter().enumerate().rev() {
             if offset > 0 && *first > top {
                 continue;
             }
-            let end = prompts.get(index + 1).map(|(next, _)| {
-                // Output that does not end its line has the next prompt behind it.
-                let cells = self.cells(*next);
-                let is_prompt = |cell: &Cell| cell.hyperlink().as_ref().is_some_and(osc::is_prompt);
-                match cells.iter().position(is_prompt) {
-                    Some(col @ 1..) => (*next, col as u16 - 1),
-                    _ => (next - 1, u16::MAX),
-                }
-            });
-            let (line, col) = end.unwrap_or((u32::MAX as usize, u16::MAX));
-            let range = TextRange {
-                start: TextPoint {
-                    line: *last as u32 + 1,
-                    col: 0,
-                },
-                end: TextPoint {
-                    line: line as u32,
-                    col,
-                },
-                block: false,
-            };
-            let mut text = String::new();
-            if range.start <= range.end {
-                text = self.text(range);
-                text.truncate(text.trim_end().len());
-            }
+            let text = self.output_below(&prompts, index);
             if offset > 0 || !text.is_empty() {
                 return text;
             }
         }
         String::new()
+    }
+
+    /// The text between one of the `prompts` and the next.
+    fn output_below(&mut self, prompts: &[(usize, usize)], index: usize) -> String {
+        let end = prompts.get(index + 1).map(|(next, _)| {
+            // Output that does not end its line has the next prompt behind it.
+            let cells = self.cells(*next);
+            let is_prompt = |cell: &Cell| cell.hyperlink().as_ref().is_some_and(osc::is_prompt);
+            match cells.iter().position(is_prompt) {
+                Some(col @ 1..) => (*next, col as u16 - 1),
+                _ => (next - 1, u16::MAX),
+            }
+        });
+        let (line, col) = end.unwrap_or((u32::MAX as usize, u16::MAX));
+        let range = TextRange {
+            start: TextPoint {
+                line: prompts[index].1 as u32 + 1,
+                col: 0,
+            },
+            end: TextPoint {
+                line: line as u32,
+                col,
+            },
+            block: false,
+        };
+        let mut text = String::new();
+        if range.start <= range.end {
+            text = self.text(range);
+            text.truncate(text.trim_end().len());
+        }
+        text
     }
 
     /// The cells of a line, counted like those of a `TextPoint`.
@@ -1144,6 +1187,41 @@ mod tests {
             term.advance(b"\x1b[?1049h");
             assert_eq!(term.command_output(), "");
         }
+    }
+
+    #[test]
+    fn each_command_has_its_own_output() {
+        let run = |text: &str, output: &str, code: u8| {
+            format!(
+                "\x1b]133;A\x07$ {text}\r\n\x1b]133;C;cmdline_url={text}\x07{output}\x1b]133;D;{code}\x07"
+            )
+        };
+        let mut term = terminal(20, 4);
+        assert_eq!(term.commands().count(), 0);
+        term.advance(run("one", "a\r\nb\r\n", 0).as_bytes());
+        term.advance(run("two", &"c\r\n".repeat(6), 3).as_bytes());
+        term.advance(b"\x1b]133;A\x07$ three\r\n\x1b]133;C;cmdline_url=three\x07d");
+        term.pack();
+        let commands: Vec<_> = term.commands().collect();
+        let told: Vec<_> = commands
+            .iter()
+            .map(|command| (command.text.as_str(), command.exit_code, command.is_running))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("one", Some(0), false),
+                ("two", Some(3), false),
+                ("three", None, true)
+            ]
+        );
+        let outputs: Vec<_> = commands
+            .iter()
+            .map(|command| term.output_of(command.number).unwrap())
+            .collect();
+        assert_eq!(outputs, ["a\nb", "c\nc\nc\nc\nc\nc", "d"]);
+        assert_eq!(term.output_of(0), None);
+        assert_eq!(term.output_of(99), None);
     }
 
     #[test]
