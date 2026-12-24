@@ -23,6 +23,7 @@ use crate::{
     transfers::Transfers,
     update::{self, Status, Update},
     windows::{Program, Programs},
+    worktree_form::{WorktreeForm, WorktreeFormEvent},
 };
 use config::{Appearance, Host, Titlebar};
 use futures::channel::oneshot;
@@ -63,6 +64,7 @@ actions!(
         NextTheme,
         PreviousTheme,
         AddHost,
+        AddWorktree,
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
@@ -146,6 +148,7 @@ pub struct Workspace {
     no_tabs: FocusHandle,
     palette: Option<Overlay<Palette>>,
     host_form: Option<Overlay<HostForm>>,
+    worktree_form: Option<Overlay<WorktreeForm>>,
     /// Opened from the status bar.
     menu: Option<status_menu::OpenMenu>,
     /// Whether the update's badge shows its details.
@@ -262,6 +265,7 @@ impl Workspace {
             no_tabs: cx.focus_handle(),
             palette: None,
             host_form: None,
+            worktree_form: None,
             menu: None,
             update_open: false,
             update_later: false,
@@ -861,12 +865,13 @@ impl Workspace {
         }
     }
 
+    fn has_form(&self) -> bool {
+        self.host_form.is_some() || self.worktree_form.is_some()
+    }
+
     /// Whether something in front of the panes takes the keyboard.
     fn is_covered(&self) -> bool {
-        self.palette.is_some()
-            || self.host_form.is_some()
-            || self.menu.is_some()
-            || self.settings.is_some()
+        self.palette.is_some() || self.has_form() || self.menu.is_some() || self.settings.is_some()
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
@@ -874,7 +879,7 @@ impl Workspace {
     }
 
     fn open(&mut self, target: SpawnTarget, window: &mut Window, cx: &mut Context<Self>) {
-        self.spawn(spawn_shell(target, self.focused_pane()), window, cx);
+        self.spawn(spawn_shell(target, self.focused_pane()), None, window, cx);
     }
 
     fn connect(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
@@ -899,10 +904,17 @@ impl Workspace {
             env,
             size: INITIAL_SIZE,
         };
-        self.spawn(request, window, cx);
+        self.spawn(request, None, window, cx);
     }
 
-    fn spawn(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a pane, and types `input` into it.
+    fn spawn(
+        &mut self,
+        request: Request,
+        input: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (reply, response) = oneshot::channel();
         self.client.request(request, move |result| {
             let _ = reply.send(result);
@@ -910,6 +922,15 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| match response.await {
             Ok(Ok(Response::Pane(pane))) => {
                 let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(input) = input {
+                        let data = input.into_bytes();
+                        this.client
+                            .request(Request::Input { pane, data }, |result| {
+                                if let Err(error) = result {
+                                    eprintln!("could not type the command: {error}");
+                                }
+                            });
+                    }
                     if this.tabs.focus(pane) {
                         this.show_active(window, cx);
                     } else {
@@ -1150,7 +1171,7 @@ impl Workspace {
 
     /// Changes `host`, or makes a new one.
     fn edit_host(&mut self, host: Option<Host>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host_form.is_some() {
+        if self.has_form() {
             return;
         }
         let previous = window.focused(cx);
@@ -1167,6 +1188,45 @@ impl Workspace {
         });
         window.focus(&view.focus_handle(cx), cx);
         self.host_form = Some(Overlay {
+            view,
+            previous,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Asks for a branch, and opens a tab in its worktree.
+    fn add_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_form() {
+            return;
+        }
+        let pane = self.focused_pane();
+        let is_focused = |repo: &&repos::Repo| pane.is_some_and(|pane| repo.panes.contains(&pane));
+        let repo = self.repos.iter().find(is_focused);
+        let from = repo.or(self.repos.first()).map(|repo| repo.root.clone());
+        let previous = window.focused(cx);
+        let view = cx.new(|cx| WorktreeForm::new(from, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            let previous = this.worktree_form.take().and_then(|form| form.previous);
+            if let Some(previous) = previous {
+                window.focus(&previous, cx);
+            }
+            this.show_active(window, cx);
+            if let WorktreeFormEvent::Created { path, command } = event {
+                let target = SpawnTarget::NewTab {
+                    window: Some(this.id),
+                };
+                let mut request = spawn_shell(target, None);
+                if let Request::SpawnPane { cwd, .. } = &mut request {
+                    *cwd = Some(path.clone());
+                }
+                // In a shell, which stays once the command has ended.
+                let input = (!command.is_empty()).then(|| format!("{command}\r"));
+                this.spawn(request, input, window, cx);
+            }
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        self.worktree_form = Some(Overlay {
             view,
             previous,
             _events: events,
@@ -1665,6 +1725,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AddHost, window, cx| this.edit_host(None, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
+                this.add_worktree(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.select_theme(window, cx);
             }))
@@ -1721,6 +1784,7 @@ impl Render for Workspace {
             .children(resize_grips(window))
             .children(self.status_menu(&shades, cx))
             .children(self.host_form.as_ref().map(|form| form.view.clone()))
+            .children(self.worktree_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
             .children(self.toast(&shades))
             .children(permissions::request_card(
@@ -3417,6 +3481,91 @@ mod tests {
         wait_for(&workspace, cx, &[1, 1, 1], (0, 0));
         click("workspace-repo", cx);
         wait_for(&workspace, cx, &[1, 1, 1], (2, 0));
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_new_worktree_opens_in_a_tab(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-new-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let commit = "git init -q && git -c user.name=nt -c user.email=nt@localhost \
+                      -c commit.gpgsign=false commit -q --allow-empty -m first";
+        let mut git = std::process::Command::new("sh");
+        assert!(
+            git.args(["-c", commit])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let (client, mux) = start("new-tree", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let is_open = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, _| this.worktree_form.is_some())
+        };
+        // Without a repository, there is nothing to create.
+        cx.dispatch_action(AddWorktree);
+        assert!(is_open(cx));
+        assert!(cx.debug_bounds("worktree-create").is_none());
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = format!(
+            "printf '\\033]7;file://{}\\007'; exec cat\r",
+            repo.display()
+        );
+        let data = data.into_bytes();
+        client.call(Request::Input { pane, data }).unwrap();
+        let wait_for_part = |name: &'static str, cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                if let Some(bounds) = cx.debug_bounds(name) {
+                    return bounds;
+                }
+                assert!(start.elapsed() < PATIENCE, "{name} does not show");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let add = wait_for_part("new-worktree", cx);
+        cx.simulate_click(add.center(), Modifiers::none());
+        assert!(is_open(cx));
+        cx.simulate_input("a..b");
+        cx.simulate_keystrokes("enter");
+        let start = Instant::now();
+        let has_problem = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, cx| {
+                let form = this.worktree_form.as_ref().expect("the form stays open");
+                form.view.read(cx).has_problem()
+            })
+        };
+        while !has_problem(cx) {
+            assert!(start.elapsed() < PATIENCE, "the name is not refused");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!dir.join("repo-worktrees").exists());
+
+        cx.simulate_keystrokes("backspace backspace backspace backspace");
+        cx.simulate_input("feat/x");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("git branch --show-current; exec cat");
+        cx.simulate_keystrokes("enter");
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        assert!(!is_open(cx));
+        assert!(dir.join("repo-worktrees/feat-x/.git").exists());
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        wait_for_text(&client, pane, "feat/x", cx);
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

@@ -2,8 +2,9 @@
 
 use config::Colors;
 use gpui::{
-    Action, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb,
+    Action, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    relative, rgb,
 };
 
 /// Tells that a part of the design does nothing yet. Has the name of the feature.
@@ -132,6 +133,60 @@ pub fn card(shades: &Shades) -> Div {
         .border_1()
         .border_color(shades.border)
         .bg(shades.raised)
+}
+
+/// A line of a dialog that takes text.
+pub fn field(label: &'static str, input: impl IntoElement, shades: &Shades) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(text(12.5, shades.muted, label).flex_none().w(px(90.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(shades.border)
+                .bg(shades.background)
+                .child(div().h(px(20.)).child(input)),
+        )
+}
+
+pub fn dialog(name: &'static str, shades: &Shades) -> Div {
+    div()
+        .debug_selector(move || name.into())
+        .w(px(480.))
+        .max_w(relative(0.95))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(16.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(shades.border)
+        .bg(shades.panel)
+        .shadow_2xl()
+        .text_color(shades.foreground)
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+}
+
+/// Covers the window. A click outside does not close the dialog, to keep what is typed.
+pub fn over_window(dialog: impl IntoElement) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .flex()
+        .flex_col()
+        .items_center()
+        .pt(px(80.))
+        .child(dialog)
 }
 
 pub fn section(title: &str, shades: &Shades) -> Div {

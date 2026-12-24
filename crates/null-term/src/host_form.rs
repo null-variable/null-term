@@ -1,14 +1,14 @@
 //! Asks for an SSH connection to save in the settings.
 
 use crate::{
-    chrome::{Shades, button, main_button, text},
+    chrome::{Shades, button, dialog, field, main_button, over_window, text},
     password, settings,
 };
 use config::Host;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, relative,
+    Styled, Window, div, px,
 };
 use terminal_view::TextInput;
 
@@ -257,25 +257,7 @@ impl Render for HostForm {
         let shades = Shades::new(&terminal_view::appearance(cx).colors);
         let password = self.save_password.then_some((&"Password", &self.password));
         let fields = LABELS.iter().zip(&self.inputs).chain(password);
-        let fields = fields.map(|(label, input)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(text(12.5, shades.muted, *label).flex_none().w(px(90.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(shades.border)
-                        .bg(shades.background)
-                        .child(div().h(px(20.)).child(input.clone())),
-                )
-        });
+        let fields = fields.map(|(label, input)| field(label, input.clone(), &shades));
         let is_dangerous = self.old.as_ref().is_some_and(|host| host.danger);
         let mark = if self.save_password { "✓" } else { "" };
         let save_password = (!is_dangerous).then(|| {
@@ -339,21 +321,7 @@ impl Render for HostForm {
         });
         let problem = self.problem.clone();
         let problem = problem.map(|problem| text(12., shades.red, problem));
-        let form = div()
-            .debug_selector(|| "host-form".into())
-            .w(px(480.))
-            .max_w(relative(0.95))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(16.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(shades.border)
-            .bg(shades.panel)
-            .shadow_2xl()
-            .text_color(shades.foreground)
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        let form = dialog("host-form", &shades)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(text(14., shades.foreground, title))
             .children(fields)
@@ -380,17 +348,6 @@ impl Render for HostForm {
                             .on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
                     ),
             );
-        // Covers the window. A click outside does not close it, to keep what is typed.
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(80.))
-            .child(form)
+        over_window(form)
     }
 }

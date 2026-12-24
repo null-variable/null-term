@@ -22,6 +22,7 @@ mod transfers;
 mod update;
 mod windows;
 mod workspace;
+mod worktree_form;
 
 use anyhow::{Context, Error, Result, bail};
 use ipc::{Client, Listener};

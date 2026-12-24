@@ -308,6 +308,14 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |button| button.text_color(accent))
             .on_click(cx.listener(|this, _, window, cx| this.edit_host(None, window, cx)));
+        let new_worktree = text(14., shades.muted, "+")
+            .id("new-worktree")
+            .debug_selector(|| "new-worktree".into())
+            .ml_auto()
+            .px(px(4.))
+            .cursor_pointer()
+            .hover(move |button| button.text_color(accent))
+            .on_click(cx.listener(|this, _, window, cx| this.add_worktree(window, cx)));
         let no_hosts = self.hosts.is_empty().then(|| {
             text(12., shades.muted, "No saved connections")
                 .px(px(16.))
@@ -364,7 +372,12 @@ impl Workspace {
             .border_r_1()
             .border_color(shades.border)
             .overflow_y_scroll()
-            .children((!repos.is_empty()).then(|| section("Workspaces", shades)))
+            .children((!repos.is_empty()).then(|| {
+                section("Workspaces", shades)
+                    .flex()
+                    .items_center()
+                    .child(new_worktree)
+            }))
             .children(repos)
             .child(
                 section("Sessions", shades)
