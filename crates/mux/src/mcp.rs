@@ -7,6 +7,9 @@ mod run;
 mod watch;
 mod worktree;
 
+pub use control::check_open;
+pub use output::{mask, shorten};
+
 use crate::{Mux, NewPane, agent_status, audit::Record, pane::Pane, permission::Wanted};
 use ipc::Stream;
 use mux_protocol::{

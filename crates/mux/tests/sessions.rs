@@ -570,6 +570,47 @@ fn agents_without_reports_are_judged_by_their_screen() {
 }
 
 #[test]
+fn the_last_command_is_typed_into_an_agent() {
+    let (socket, _mux) = start("send", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let script = r"printf '\033]133;A\007$ \033]133;B\007x\r\n\033]133;C;cmdline_url=make\007broken\r\n\033]133;D;2\007\033]133;A\007$ \033]133;B\007'; exec cat";
+    let from = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, from, "broken");
+    let send = |to| {
+        let range = None;
+        client.call(Request::SendToAgent { from, range, to })
+    };
+    let plain = spawn(&client, &["/bin/cat"]);
+    assert!(send(plain).is_err(), "there is no agent");
+
+    let open = |state: &str, modes: &str| {
+        let script = format!(
+            "stty -echo -icanon; printf '\\033]7501;state={state}:app=demo\\007{modes}ready'; \
+             exec cat -v"
+        );
+        let pane = spawn(&client, &["/bin/sh", "-c", &script]);
+        loop {
+            let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+            if matches!(event, Event::AgentChanged { pane: changed, .. } if changed == pane) {
+                break;
+            }
+        }
+        wait_for_text(&client, pane, "ready");
+        pane
+    };
+    let unready = open("idle", "");
+    assert!(send(unready).is_err(), "each line would run");
+    let asking = open("blocked:kind=permission", "\\033[?2004h");
+    assert!(send(asking).is_err(), "the text could answer");
+
+    let agent = open("idle", "\\033[?2004h");
+    assert_eq!(send(agent).unwrap(), Response::Ok);
+    wait_for_text(&client, agent, "(exit code 2)^[[201~");
+    wait_for_text(&client, agent, "^[[200~$ make");
+    wait_for_text(&client, agent, "broken");
+}
+
+#[test]
 fn new_shells_start_where_another_one_is() {
     let (socket, _mux) = start("cwd", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

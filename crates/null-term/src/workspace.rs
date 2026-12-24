@@ -65,6 +65,8 @@ actions!(
         PreviousTheme,
         AddHost,
         AddWorktree,
+        NewAgent,
+        SendToAgent,
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
@@ -88,6 +90,19 @@ pub struct Unpair(pub String);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct Connect(pub Host);
+
+/// Opens a tab and runs the agent there.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct LaunchAgent {
+    name: String,
+    dir: Option<PathBuf>,
+}
+
+/// Sends the selection or the last command of the focused pane to the agent in this one.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct SendTo(PaneId);
 
 /// Drags one of the tab's dividers.
 struct DividerDrag {
@@ -139,6 +154,8 @@ pub struct Workspace {
     titlebar: Titlebar,
     tabs: Tabs,
     panes: HashMap<PaneId, PaneView>,
+    /// The agent that was last sent something.
+    last_agent: Option<PaneId>,
     /// A pane this window opened, whose layout has not arrived yet.
     opening: Option<PaneId>,
     disconnected: bool,
@@ -268,6 +285,7 @@ impl Workspace {
             palette: None,
             host_form: None,
             worktree_form: None,
+            last_agent: None,
             menu: None,
             update_open: false,
             update_later: false,
@@ -1133,18 +1151,147 @@ impl Workspace {
     }
 
     fn select_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
         self.open_palette(Palette::themes, window, cx);
+    }
+
+    /// Asks which agent to run, and in which directory.
+    fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.focused_pane().and_then(|pane| self.panes.get(&pane));
+        let here = focused
+            .map(|pane| &pane.program)
+            .filter(|program| program.host.is_none() && program.ssh.is_empty())
+            .and_then(|program| program.cwd.clone());
+        let mut dirs: Vec<_> = here.into_iter().map(|dir| (dir, None)).collect();
+        for repo in &self.repos {
+            match dirs.iter_mut().find(|(dir, _)| *dir == repo.root) {
+                Some((_, branch)) => *branch = repo.branch.clone(),
+                None => dirs.push((repo.root.clone(), repo.branch.clone())),
+            }
+        }
+        let mut choices: Vec<(String, Box<dyn Action>)> = Vec::new();
+        let mut add = |title, name: &str, dir| {
+            let name = name.into();
+            choices.push((title, Box::new(LaunchAgent { name, dir })));
+        };
+        for (dir, branch) in &dirs {
+            let branch = branch.as_ref().map(|branch| format!(" ({branch})"));
+            let place = short_path(dir) + &branch.unwrap_or_default();
+            for name in agent::Rules::names() {
+                add(format!("{name} in {place}"), name, Some(dir.clone()));
+            }
+        }
+        if dirs.is_empty() {
+            for name in agent::Rules::names() {
+                add(name.into(), name, None);
+            }
+        }
+        self.open_palette(
+            |cx| Palette::choose("Run an agent", "New Agent", choices, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Opens a tab, and runs the command in its shell, which stays once that has ended.
+    fn run_in(
+        &mut self,
+        dir: Option<PathBuf>,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        let mut request = spawn_shell(target, None);
+        if let Request::SpawnPane { cwd, .. } = &mut request {
+            *cwd = dir;
+        }
+        let input = (!command.is_empty()).then(|| format!("{command}\r"));
+        self.spawn(request, input, window, cx);
+    }
+
+    /// Asks which agent to send to if there are several.
+    fn send_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.focused_pane();
+        let panes = self.tabs.list().iter().flat_map(|tab| tab.layout.panes());
+        let mut agents: Vec<_> = panes
+            .filter(|id| Some(*id) != from)
+            .filter_map(|id| {
+                let program = &self.panes.get(&id)?.program;
+                let agent = program.agent.as_ref()?;
+                // Pasting is off there.
+                if settings::is_dangerous(program, cx) {
+                    return None;
+                }
+                let name = agent.app.as_ref().unwrap_or(&program.name);
+                let place = program.cwd.as_deref().map(short_path);
+                let place = place.map(|place| format!(" in {place}"));
+                Some((id, format!("{name}{}", place.unwrap_or_default())))
+            })
+            .collect();
+        agents.sort_by_key(|(id, _)| Some(*id) != self.last_agent);
+        match &agents[..] {
+            [] => {
+                let detail = "Start one with \"Agent: New\" in the command palette.";
+                let title = "No agent runs in this window";
+                // There is nothing to decide, so nobody waits for the answer.
+                drop(window.prompt(PromptLevel::Info, title, Some(detail), &["OK"], cx));
+            }
+            [(id, _)] => self.send_to(*id, window, cx),
+            _ => {
+                let choices = agents.into_iter().map(|(id, title)| {
+                    let action: Box<dyn Action> = Box::new(SendTo(id));
+                    (title, action)
+                });
+                let choices = choices.collect();
+                self.open_palette(
+                    |cx| Palette::choose("Send to an agent", "Agents", choices, cx),
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn send_to(&mut self, to: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.focused_pane() else {
+            return;
+        };
+        let view = self.panes.get(&from).map(|pane| pane.view.read(cx));
+        let range = view.and_then(|view| view.selected());
+        let (reply, response) = oneshot::channel();
+        self.client
+            .request(Request::SendToAgent { from, range, to }, move |result| {
+                let _ = reply.send(result);
+            });
+        cx.spawn_in(window, async move |this, cx| {
+            // Without an answer the mux is gone, which arrives as an event.
+            let Ok(result) = response.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    this.last_agent = Some(to);
+                    this.reveal(to, window, cx);
+                }
+                Err(error) => {
+                    let title = "Could not send to the agent";
+                    let detail = error.to_string();
+                    drop(window.prompt(PromptLevel::Warning, title, Some(&detail), &["OK"], cx));
+                }
+            });
+        })
+        .detach();
     }
 
     fn open_palette(
         &mut self,
-        palette: fn(&mut Context<Palette>) -> Palette,
+        palette: impl FnOnce(&mut Context<Palette>) -> Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
         let previous = window.focused(cx);
         let view = cx.new(palette);
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
@@ -1215,16 +1362,7 @@ impl Workspace {
             }
             this.show_active(window, cx);
             if let WorktreeFormEvent::Created { path, command } = event {
-                let target = SpawnTarget::NewTab {
-                    window: Some(this.id),
-                };
-                let mut request = spawn_shell(target, None);
-                if let Request::SpawnPane { cwd, .. } = &mut request {
-                    *cwd = Some(path.clone());
-                }
-                // In a shell, which stays once the command has ended.
-                let input = (!command.is_empty()).then(|| format!("{command}\r"));
-                this.spawn(request, input, window, cx);
+                this.run_in(Some(path.clone()), command, window, cx);
             }
         });
         window.focus(&view.focus_handle(cx), cx);
@@ -1797,6 +1935,16 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
                 this.add_worktree(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewAgent, window, cx| this.new_agent(window, cx)))
+            .on_action(cx.listener(|this, agent: &LaunchAgent, window, cx| {
+                this.run_in(agent.dir.clone(), &agent.name, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SendToAgent, window, cx| {
+                this.send_to_agent(window, cx);
+            }))
+            .on_action(cx.listener(|this, SendTo(pane): &SendTo, window, cx| {
+                this.send_to(*pane, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.select_theme(window, cx);
@@ -3554,6 +3702,79 @@ mod tests {
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agents_start_and_get_the_last_command(cx: &mut TestAppContext) {
+        let (client, mux) = start("send-agent", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let from = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+
+        cx.dispatch_action(SendToAgent);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "there is no agent yet");
+        cx.simulate_prompt_answer("OK");
+
+        cx.dispatch_action(NewAgent);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |this, _| this.palette.is_some()));
+        cx.simulate_keystrokes("escape");
+
+        // Stands in for an agent.
+        let name = r#"sh -c "stty -echo -icanon; printf '\033[?2004h\033]7501;state=idle:app=demo\007'; cat -v""#;
+        cx.dispatch_action(LaunchAgent {
+            name: name.into(),
+            dir: None,
+        });
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        let to = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+        let wait_until =
+            |cx: &mut VisualTestContext, what: &str, is_so: &dyn Fn(&Workspace) -> bool| {
+                let start = Instant::now();
+                while !workspace.read_with(cx, |this, _| is_so(this)) {
+                    assert!(start.elapsed() < PATIENCE, "{what}");
+                    cx.run_until_parked();
+                    thread::sleep(Duration::from_millis(10));
+                }
+            };
+        wait_until(cx, "the agent did not start", &|this| {
+            this.panes[&to].program.agent.is_some()
+        });
+
+        workspace.update_in(cx, |this, window, cx| this.reveal(from, window, cx));
+        let data = r#"exec sh -c "printf '\033]133;A\007> \033]133;B\007x\r\n\033]133;C;cmdline_url=make\007broken\r\n\033]133;D;2\007\033]133;A\007> \033]133;B\007'; exec cat""#;
+        let data = format!("{data}\r").into_bytes();
+        client.call(Request::Input { pane: from, data }).unwrap();
+        wait_until(cx, "the command did not end", &|this| {
+            matches!(this.panes[&from].last_command, Some((Some(2), _)))
+        });
+        cx.dispatch_action(SendToAgent);
+        // The user goes on in the agent.
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        let start = Instant::now();
+        loop {
+            let range = mux_protocol::TextRange {
+                start: mux_protocol::TextPoint { line: 0, col: 0 },
+                end: mux_protocol::TextPoint {
+                    line: u32::MAX,
+                    col: u16::MAX,
+                },
+                block: false,
+            };
+            let text = client.call(Request::GetText { pane: to, range }).unwrap();
+            if matches!(&text, Response::Text(text) if text.contains("$ make") && text.contains("(exit code 2)"))
+            {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "the agent got {text:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
     }
 
     #[gpui::test]

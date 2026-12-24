@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 36;
-pub const MIN_PROTOCOL: u16 = 36;
+pub const PROTOCOL: u16 = 37;
+pub const MIN_PROTOCOL: u16 = 37;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -131,6 +131,14 @@ pub enum Request {
     /// unseen.
     GetCommand {
         pane: PaneId,
+    },
+    /// Types text from one pane into the agent in another, without submitting it. Secrets are
+    /// masked. Fails if no agent is ready for text there.
+    SendToAgent {
+        from: PaneId,
+        /// Without it, the last command that ended, with its output.
+        range: Option<TextRange>,
+        to: PaneId,
     },
     /// Finds up to 1000 matches in the scrollback and on the screen, nearest first: those that
     /// start at `from` or later, or going backward those that start before it. Other requests are

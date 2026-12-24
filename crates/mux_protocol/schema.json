@@ -1,5 +1,5 @@
 {
-  "protocol": 36,
+  "protocol": 37,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -564,6 +564,46 @@
             },
             "required": [
               "GetCommand"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Types text from one pane into the agent in another, without submitting it. Secrets are\nmasked. Fails if no agent is ready for text there.",
+            "type": "object",
+            "properties": {
+              "SendToAgent": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "range": {
+                    "description": "Without it, the last command that ended, with its output.",
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/TextRange"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "to": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ]
+              }
+            },
+            "required": [
+              "SendToAgent"
             ],
             "additionalProperties": false
           },

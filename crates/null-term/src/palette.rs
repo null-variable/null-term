@@ -20,6 +20,8 @@ pub enum PaletteEvent {
     Close,
 }
 
+const COMMANDS: &str = "Commands";
+
 struct Entry {
     title: SharedString,
     /// `None` for a theme, which has its name as the title.
@@ -27,6 +29,8 @@ struct Entry {
 }
 
 pub struct Palette {
+    /// Above the entries.
+    heading: &'static str,
     input: Entity<TextInput>,
     entries: Vec<Entry>,
     /// Indexes of the entries that match the input.
@@ -50,7 +54,7 @@ impl Palette {
             title: title.into(),
             action: Some(Box::new(NotReady(title.into()))),
         }));
-        Self::new("Run a command", entries, 0, cx)
+        Self::new("Run a command", COMMANDS, entries, 0, cx)
     }
 
     /// Shows the selected theme until the palette is gone.
@@ -63,11 +67,32 @@ impl Palette {
             action: None,
         });
         let entries = entries.collect();
-        Self::new("Select a theme", entries, selected.unwrap_or(0), cx)
+        Self::new(
+            "Select a theme",
+            "Themes",
+            entries,
+            selected.unwrap_or(0),
+            cx,
+        )
+    }
+
+    /// Runs the action of the title that the user chooses.
+    pub fn choose(
+        hint: &'static str,
+        heading: &'static str,
+        choices: Vec<(String, Box<dyn Action>)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let entries = choices.into_iter().map(|(title, action)| Entry {
+            title: title.into(),
+            action: Some(action),
+        });
+        Self::new(hint, heading, entries.collect(), 0, cx)
     }
 
     fn new(
         hint: &'static str,
+        heading: &'static str,
         entries: Vec<Entry>,
         selected: usize,
         cx: &mut Context<Self>,
@@ -81,6 +106,7 @@ impl Palette {
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(selected);
         Self {
+            heading,
             input,
             found: find(&entries, ""),
             entries,
@@ -242,9 +268,8 @@ impl Render for Palette {
                 .text_color(shades.muted)
                 .child("No matches")
         });
-        let is_themes = self.entries.iter().all(|entry| entry.action.is_none());
         let query = self.input.read(cx).text().trim().to_owned();
-        let suggestion = (!is_themes && !query.is_empty()).then(|| {
+        let suggestion = (self.heading == COMMANDS && !query.is_empty()).then(|| {
             let feature = "Suggesting commands";
             div()
                 .debug_selector(|| "suggestion".into())
@@ -285,7 +310,6 @@ impl Render for Palette {
                         )),
                 )
         });
-        let title = if is_themes { "Themes" } else { "Commands" };
         let palette = div()
             .w(px(640.))
             .max_w(relative(0.95))
@@ -316,7 +340,7 @@ impl Render for Palette {
                     .child(div().flex_1().h(px(20.)).child(self.input.clone())),
             )
             .children(suggestion)
-            .child(section(title, &shades))
+            .child(section(self.heading, &shades))
             .child(entries)
             .children(nothing);
         // Covers the window, so that a click outside only closes the palette.

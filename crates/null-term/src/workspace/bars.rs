@@ -1,8 +1,8 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
 use super::{
-    Connect, PaneView, Panel, ToggleAgentPanel, ToggleFilePanel, TogglePalette, Workspace,
-    status_menu::Menu,
+    Connect, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleFilePanel, TogglePalette,
+    Workspace, status_menu::Menu,
 };
 use crate::{
     agent_panel::agent_panel,
@@ -332,6 +332,14 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |button| button.text_color(accent))
             .on_click(cx.listener(|this, _, window, cx| this.add_worktree(window, cx)));
+        let new_agent = text(14., shades.muted, "+")
+            .id("new-agent")
+            .debug_selector(|| "new-agent".into())
+            .ml_auto()
+            .px(px(4.))
+            .cursor_pointer()
+            .hover(move |button| button.text_color(accent))
+            .on_click(cx.listener(|this, _, window, cx| this.new_agent(window, cx)));
         let no_hosts = self.hosts.is_empty().then(|| {
             text(12., shades.muted, "No saved connections")
                 .px(px(16.))
@@ -410,7 +418,12 @@ impl Workspace {
             )
             .children(hosts)
             .children(no_hosts)
-            .child(section("Agents", shades))
+            .child(
+                section("Agents", shades)
+                    .flex()
+                    .items_center()
+                    .child(new_agent),
+            )
             .children(agents)
             .children(no_agents)
             .child(section("Teleport", shades))
@@ -627,10 +640,13 @@ pub(super) fn pane_header(
                     .py(px(0.))
             };
             header
-                .child(not_ready(
-                    small("send-to-agent", "✦ Send to Agent").ml_auto(),
-                    "Send to Agent",
-                ))
+                .child(
+                    small("send-to-agent", "✦ Send to Agent")
+                        .ml_auto()
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(SendToAgent), cx);
+                        }),
+                )
                 .child(
                     small("copy-output", "Copy Output").on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(CopyCommandOutput), cx);

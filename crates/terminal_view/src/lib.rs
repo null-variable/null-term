@@ -814,6 +814,10 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    pub fn selected(&self) -> Option<TextRange> {
+        self.grid.selected()
+    }
+
     /// `None` until the first paint.
     pub fn size(&self) -> Option<GridSize> {
         self.size

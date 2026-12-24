@@ -59,6 +59,11 @@ impl Rules {
             .find(|rules| rules.name == program || Some(&rules.name) == script.as_ref())
     }
 
+    /// The programs that are known to be agents.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        BUILT_IN.iter().map(|rules| &*rules.name)
+    }
+
     pub fn sign(&self, screen: &str) -> Option<Sign> {
         let lines = screen.lines().rev().filter(|line| !line.trim().is_empty());
         let lines: Vec<_> = lines.take(LINES).collect();

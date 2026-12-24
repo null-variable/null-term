@@ -11,6 +11,7 @@ mod mcp;
 mod pairs;
 mod pane;
 mod permission;
+mod send;
 
 use ipc::{Listener, Stream};
 use mux_protocol::{
@@ -708,21 +709,7 @@ impl Mux {
                 Ok(Response::Ok)
             }
             Request::Input { pane, data } => {
-                let pane = self.pane(pane)?;
-                let is_busy = pane.is_busy();
-                self.update_activity(&pane, |activity| {
-                    if is_busy {
-                        activity.records.seen();
-                    } else {
-                        // Otherwise the results of the last program would hide the next one.
-                        activity.records = agent::Records::default();
-                    }
-                    if let Some(agent) = activity.guessed() {
-                        agent.guess.input(&data, Instant::now());
-                    }
-                });
-                pane.term.lock().note_input(&data);
-                pane.write(data);
+                self.input(&*self.pane(pane)?, data);
                 Ok(Response::Ok)
             }
             Request::GetFrame { pane, since } => {
@@ -746,6 +733,10 @@ impl Mux {
                 text_response(self.pane(pane)?.term.lock().command_output())
             }
             Request::GetCommand { pane } => text_response(self.pane(pane)?.term.lock().command()),
+            Request::SendToAgent { from, range, to } => {
+                self.send_to_agent(from, range, to)?;
+                Ok(Response::Ok)
+            }
             Request::GetLink { pane, at } => {
                 Ok(Response::Link(self.pane(pane)?.term.lock().link(at)))
             }
@@ -960,6 +951,24 @@ impl Mux {
 
     fn update_records(&self, pane: &Pane, change: impl FnOnce(&mut agent::Records)) {
         self.update_activity(pane, |activity| change(&mut activity.records));
+    }
+
+    /// Types what the user entered.
+    fn input(&self, pane: &Pane, data: Vec<u8>) {
+        let is_busy = pane.is_busy();
+        self.update_activity(pane, |activity| {
+            if is_busy {
+                activity.records.seen();
+            } else {
+                // Otherwise the results of the last program would hide the next one.
+                activity.records = agent::Records::default();
+            }
+            if let Some(agent) = activity.guessed() {
+                agent.guess.input(&data, Instant::now());
+            }
+        });
+        pane.term.lock().note_input(&data);
+        pane.write(data);
     }
 
     /// Publishes what the agent in a pane does, if `change` makes a difference to that.
