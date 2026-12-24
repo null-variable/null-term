@@ -1,4 +1,6 @@
-use crate::{Mux, coding::Coding};
+#[cfg(unix)]
+use crate::recording::SavedRecording;
+use crate::{Mux, coding::Coding, recording::Recording};
 use mux_protocol::{GridSize, PaneId, SpawnTarget};
 use pty::{Child, ChildKiller, MasterPty, Pty};
 #[cfg(unix)]
@@ -70,6 +72,8 @@ pub struct Pane {
     pub term: FairMutex<Terminal>,
     /// Never locked together with `term`.
     pub coding: Mutex<Coding>,
+    /// Locked before `term`. Never take the state lock while holding it. See `Mux::record`.
+    pub recording: Mutex<Option<Recording>>,
     pub title: Mutex<String>,
     /// The program that last had the terminal, as far as known.
     pub process: Mutex<String>,
@@ -222,6 +226,7 @@ pub struct SavedPane {
     host: Option<String>,
     encoding: Option<String>,
     default_encoding: String,
+    recording: Option<SavedRecording>,
     ended: Option<u32>,
     stays: bool,
     is_shell: bool,
@@ -262,6 +267,7 @@ impl Pane {
             token,
             term: FairMutex::new(term),
             coding: Mutex::new(Coding::new(None, encoding_rs::UTF_8)),
+            recording: Mutex::default(),
             title: Mutex::default(),
             process: Mutex::default(),
             ssh: Mutex::default(),
@@ -361,6 +367,7 @@ impl Pane {
             host: self.host.clone(),
             encoding: self.encoding(),
             default_encoding,
+            recording: self.recording.lock().unwrap().as_ref().map(Recording::save),
             ended: *self.ended.borrow(),
             stays: self.stays,
             is_shell: self.shell.is_some(),
@@ -390,6 +397,11 @@ impl Pane {
         let default = crate::coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
         let own = saved.encoding.as_deref().and_then(crate::coding::find);
         *pane.coding.lock().unwrap() = Coding::new(own, default);
+        let recording = saved.recording.map(Recording::restore).transpose();
+        *pane.recording.lock().unwrap() = recording.unwrap_or_else(|error| {
+            eprintln!("could not go on recording pane {}: {error}", pane.id);
+            None
+        });
         Ok((pane, run))
     }
 
@@ -674,10 +686,14 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
         pack_at.get_or_insert(now + PACK_INTERVAL);
         check_at = check_at.min(now + PROCESS_CHECK);
         let text = pane.coding.lock().unwrap().decode(&bytes);
-        let (events, deadline) = {
-            let mut term = pane.term.lock();
-            (term.advance(&text), term.sync_deadline())
-        };
+        let (events, deadline) = mux.record(&pane, |recording| {
+            let recording = recording.filter(|_| !pane.reads_secret());
+            let parsed = {
+                let mut term = pane.term.lock();
+                (term.advance(&text), term.sync_deadline())
+            };
+            (parsed, recording.map_or(Ok(()), |to| to.output(&text)))
+        });
         if pane.ssh.lock().unwrap().has_hops() {
             mux.update_ssh(&pane, |ssh| ssh.check_output(&text));
         }

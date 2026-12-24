@@ -51,6 +51,8 @@ pub struct Program {
     pub ssh: Vec<Vec<String>>,
     /// Chosen for the pane only. Otherwise the one in the settings applies.
     pub encoding: Option<String>,
+    /// See `PaneInfo::recording`.
+    pub recording: Option<PathBuf>,
     pub agent: Option<mux_protocol::AgentStatus>,
 }
 
@@ -105,6 +107,7 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
                     host: pane.host,
                     ssh: pane.ssh,
                     encoding: pane.encoding,
+                    recording: pane.recording,
                     agent: pane.agent,
                 };
                 (pane.id, program)
@@ -191,6 +194,9 @@ impl Windows {
             }
             Some(Event::EncodingChanged { pane, encoding }) => {
                 self.programs.entry(*pane).or_default().encoding = encoding.clone();
+            }
+            Some(Event::RecordingChanged { pane, file }) => {
+                self.programs.entry(*pane).or_default().recording = file.clone();
             }
             Some(Event::AgentChanged { pane, agent }) => {
                 self.programs.entry(*pane).or_default().agent = agent.clone();

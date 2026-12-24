@@ -46,10 +46,7 @@ impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
         entries.extend(settings::hosts(cx).into_iter().map(connect));
-        let planned = [
-            "Broadcast: Send Input to Selected Panes",
-            "Recording: Start Session Recording",
-        ];
+        let planned = ["Broadcast: Send Input to Selected Panes"];
         entries.extend(planned.into_iter().map(|title| Entry {
             title: title.into(),
             action: Some(Box::new(NotReady(title.into()))),

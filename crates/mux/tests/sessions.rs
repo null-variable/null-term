@@ -3,9 +3,9 @@
 use ipc::{Client, Listener};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Color, Envelope, Event, EventKind, Frame, GridSize,
-    MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir,
-    SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange, WindowMode, WindowState,
-    read_message, write_message,
+    MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, RecordingRequest, Request, Response,
+    ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange, WindowMode,
+    WindowState, read_message, write_message,
 };
 use std::{
     io,
@@ -492,6 +492,47 @@ fn programs_can_use_another_encoding() {
     wait_for_text(&client, pane, "한");
     input("한\r");
     wait_for_text(&client, pane, "c7 d1 0a");
+}
+
+#[test]
+fn recordings_keep_what_a_pane_shows_but_no_passwords() {
+    let (socket, _mux) = start("recording", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let script = "echo before; read x; echo after; read x; stty -echo; echo hidden; read x; \
+                  stty echo; echo shown; read x; echo late; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    let record = |request| client.call(Request::Recording(request)).unwrap();
+    let next = || loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if let Event::RecordingChanged { pane: from, file } = event {
+            assert_eq!(from, pane);
+            return file;
+        }
+    };
+    wait_for_text(&client, pane, "before");
+    record(RecordingRequest::Start { pane });
+    let file = next().expect("the recording started");
+    for text in ["after", "hidden", "shown"] {
+        let data = b"\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, text);
+    }
+    let size = GridSize { cols: 50, ..SIZE };
+    client.call(Request::Resize { pane, size }).unwrap();
+    record(RecordingRequest::Stop { pane });
+    assert_eq!(next(), None);
+    let data = b"\r".to_vec();
+    client.call(Request::Input { pane, data }).unwrap();
+    wait_for_text(&client, pane, "late");
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    for kept in ["before", "after", "shown", "50x5"] {
+        assert_eq!(text.matches(kept).count(), 1, "{kept} in {text}");
+    }
+    for left_out in ["hidden", "late"] {
+        assert!(!text.contains(left_out), "{left_out} in {text}");
+    }
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 #[test]

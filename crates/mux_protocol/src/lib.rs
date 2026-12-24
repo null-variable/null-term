@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 37;
-pub const MIN_PROTOCOL: u16 = 37;
+pub const PROTOCOL: u16 = 38;
+pub const MIN_PROTOCOL: u16 = 38;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -206,6 +206,17 @@ pub enum Request {
     },
     /// Only a GUI may. Other requests are answered in the meantime.
     Files(FilesRequest),
+    Recording(RecordingRequest),
+}
+
+/// About keeping what panes show in files. `Event::RecordingChanged` tells about the effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum RecordingRequest {
+    /// Does nothing if the pane is recorded already.
+    Start { pane: PaneId },
+    /// Does nothing if the pane is not recorded.
+    Stop { pane: PaneId },
 }
 
 /// About the files of other computers.
@@ -323,6 +334,11 @@ pub enum Event {
         pane: PaneId,
         encoding: Option<String>,
     },
+    /// `None` once the pane is not recorded any more.
+    RecordingChanged {
+        pane: PaneId,
+        file: Option<PathBuf>,
+    },
     /// `None` once nothing is known about an agent in the pane any more.
     AgentChanged {
         pane: PaneId,
@@ -381,6 +397,7 @@ impl Event {
             Self::HostChanged { .. } => EventKind::HostChanged,
             Self::SshChanged { .. } => EventKind::SshChanged,
             Self::EncodingChanged { .. } => EventKind::EncodingChanged,
+            Self::RecordingChanged { .. } => EventKind::RecordingChanged,
             Self::AgentChanged { .. } => EventKind::AgentChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
@@ -405,6 +422,7 @@ impl Event {
             | Self::HostChanged { pane, .. }
             | Self::SshChanged { pane, .. }
             | Self::EncodingChanged { pane, .. }
+            | Self::RecordingChanged { pane, .. }
             | Self::AgentChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
@@ -428,6 +446,7 @@ pub enum EventKind {
     HostChanged,
     SshChanged,
     EncodingChanged,
+    RecordingChanged,
     AgentChanged,
     Bell,
     ClipboardStore,
@@ -442,7 +461,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -450,6 +469,7 @@ impl EventKind {
         Self::HostChanged,
         Self::SshChanged,
         Self::EncodingChanged,
+        Self::RecordingChanged,
         Self::AgentChanged,
         Self::Bell,
         Self::ClipboardStore,
@@ -692,6 +712,8 @@ pub struct PaneInfo {
     pub ssh: Vec<Vec<String>>,
     /// What `Request::SetEncoding` chose.
     pub encoding: Option<String>,
+    /// The file that keeps what the pane shows, while it is recorded.
+    pub recording: Option<PathBuf>,
     pub agent: Option<AgentStatus>,
     pub size: GridSize,
 }

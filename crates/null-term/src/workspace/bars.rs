@@ -2,7 +2,7 @@
 
 use super::{
     Connect, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast, ToggleFilePanel,
-    TogglePalette, Workspace, status_menu::Menu,
+    TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
     agent_panel::agent_panel,
@@ -512,6 +512,17 @@ impl Workspace {
                     window.dispatch_action(Box::new(ToggleBroadcast), cx);
                 })
         });
+        let pane = tab.and_then(|tab| self.panes.get(&tab.focused));
+        let is_recorded = pane.is_some_and(|pane| pane.program.recording.is_some());
+        let recording = is_recorded.then(|| {
+            text(11.5, shades.red, "● Recording")
+                .id("status-recording")
+                .debug_selector(|| "status-recording".into())
+                .cursor_pointer()
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ToggleRecording), cx);
+                })
+        });
         div()
             .debug_selector(|| "status-bar".into())
             .flex()
@@ -545,6 +556,7 @@ impl Workspace {
                     .flex_none()
                     .gap(px(18.))
                     .ml_auto()
+                    .children(recording)
                     .children(broadcast)
                     .child(mcp)
                     .child(encoding)

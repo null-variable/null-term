@@ -60,10 +60,12 @@ fn events_for(
         let cwd = info.cwd.map(|cwd| Event::CwdChanged { pane, cwd });
         let host = info.host.map(|host| Event::HostChanged { pane, host });
         let (encoding, agent, ssh) = (info.encoding, info.agent, info.ssh);
+        let file = info.recording;
         [
             Event::TitleChanged { pane, title },
             Event::ProcessChanged { pane, name },
             Event::EncodingChanged { pane, encoding },
+            Event::RecordingChanged { pane, file },
             Event::AgentChanged { pane, agent },
             Event::SshChanged { pane, ssh },
         ]
@@ -242,6 +244,7 @@ mod tests {
                     host: None,
                     ssh: Vec::new(),
                     encoding: None,
+                    recording: None,
                     agent: None,
                     cwd: (id == 2).then(|| "/two".into()),
                     size: GridSize {
@@ -285,6 +288,7 @@ mod tests {
             pane,
             encoding: None,
         };
+        let recording = |pane| Event::RecordingChanged { pane, file: None };
         let agent = |pane| Event::AgentChanged { pane, agent: None };
         let ssh = |pane| Event::SshChanged {
             pane,
@@ -300,11 +304,13 @@ mod tests {
             title(1, "newer"),
             process(1),
             encoding(1),
+            recording(1),
             agent(1),
             ssh(1),
             title(2, "two"),
             process(2),
             encoding(2),
+            recording(2),
             agent(2),
             ssh(2),
             Event::CwdChanged {

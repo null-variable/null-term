@@ -893,6 +893,20 @@ impl Terminal {
         lines.join("\n")
     }
 
+    /// Output that draws the screen on an empty terminal of the same size.
+    /// shortcut: without colors and modes, which come back with what the program draws next.
+    pub fn redraw(&mut self) -> String {
+        let cursor = self.term.grid().cursor.point;
+        let (line, column) = (cursor.line.0 + 1, cursor.column.0 + 1);
+        let enter = if self.is_alt_screen() {
+            "\x1b[?1049h"
+        } else {
+            ""
+        };
+        let screen = self.screen().replace('\n', "\r\n");
+        format!("{enter}\x1b[H{screen}\x1b[{line};{column}H")
+    }
+
     /// The text on the screen, wherever the user has scrolled to.
     pub fn screen(&mut self) -> String {
         let start = self.history() as u32;

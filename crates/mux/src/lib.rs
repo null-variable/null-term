@@ -11,14 +11,15 @@ mod mcp;
 mod pairs;
 mod pane;
 mod permission;
+mod recording;
 mod send;
 
 use ipc::{Listener, Stream};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,
-    McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, Request, Response,
-    SpawnTarget, SplitTree, Subject, Tab, TabId, WindowId, WindowState, read_message,
-    write_message,
+    McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, RecordingRequest,
+    Request, Response, SpawnTarget, SplitTree, Subject, Tab, TabId, WindowId, WindowState,
+    read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -596,6 +597,7 @@ impl Mux {
                             host: pane.host.clone(),
                             ssh: pane.ssh.lock().unwrap().all(),
                             encoding: pane.encoding(),
+                            recording: pane.recording_file(),
                             agent: agent_status(&pane.activity.lock().unwrap()),
                             size: pane.term.lock().size(),
                         })
@@ -704,7 +706,12 @@ impl Mux {
             }
             Request::Resize { pane, size } => {
                 check_size(size)?;
-                self.pane(pane)?.resize(size).map_err(io_error)?;
+                let target = self.pane(pane)?;
+                let resized = self.record(&target, |recording| {
+                    let resized = target.resize(size).map_err(io_error);
+                    (resized, recording.map_or(Ok(()), |to| to.resize(size)))
+                });
+                resized?;
                 self.broadcast(Event::PaneDirty { pane });
                 Ok(Response::Ok)
             }
@@ -735,6 +742,16 @@ impl Mux {
             Request::GetCommand { pane } => text_response(self.pane(pane)?.term.lock().command()),
             Request::SendToAgent { from, range, to } => {
                 self.send_to_agent(from, range, to)?;
+                Ok(Response::Ok)
+            }
+            Request::Recording(RecordingRequest::Start { pane }) => {
+                let target = self.pane(pane)?;
+                self.start_recording(&target)?;
+                Ok(Response::Ok)
+            }
+            Request::Recording(RecordingRequest::Stop { pane }) => {
+                let target = self.pane(pane)?;
+                self.stop_recording(&target);
                 Ok(Response::Ok)
             }
             Request::GetLink { pane, at } => {
@@ -1021,12 +1038,18 @@ impl Mux {
                     command,
                     exit_code,
                     duration,
-                } => self.broadcast(Event::CommandFinished {
-                    pane: id,
-                    command,
-                    exit_code,
-                    duration_ms: duration.as_millis() as u64,
-                }),
+                } => {
+                    self.record(pane, |recording| {
+                        let marked = recording.map_or(Ok(()), |to| to.command_ended(&command));
+                        ((), marked)
+                    });
+                    self.broadcast(Event::CommandFinished {
+                        pane: id,
+                        command,
+                        exit_code,
+                        duration_ms: duration.as_millis() as u64,
+                    });
+                }
             }
         }
         self.broadcast(Event::PaneDirty { pane: id });

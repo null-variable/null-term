@@ -3,7 +3,8 @@
 
 use ipc::Client;
 use mux_protocol::{
-    ClientRole, GridSize, PaneId, Request, Response, SpawnTarget, TextPoint, TextRange,
+    ClientRole, GridSize, PaneId, RecordingRequest, Request, Response, SpawnTarget, TextPoint,
+    TextRange,
 };
 use rustix::process::{Pid, test_kill_process};
 use std::{
@@ -113,6 +114,8 @@ fn sessions_go_on_in_another_program() {
         other => panic!("{other:?}"),
     };
     wait_for(&client, pane, "line-100-");
+    let start = RecordingRequest::Start { pane };
+    client.call(Request::Recording(start)).unwrap();
 
     // The mux stays as it is, on the same connection, if the program is missing or refuses.
     assert_eq!(
@@ -147,6 +150,25 @@ fn sessions_go_on_in_another_program() {
     let expected: Vec<_> = (1..=LINES).map(|i| format!("line-{i}-")).collect();
     let found: Vec<_> = lines.take(LINES).collect();
     assert!(found == expected, "output was lost or repeated");
+
+    let file = panes[0].recording.as_ref().expect("the recording ended");
+    let recording = fs::read_to_string(file).unwrap();
+    let recorded: String = recording
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|entry| entry[1] == "o")
+        .map(|entry| entry[2].as_str().unwrap().to_owned())
+        .collect();
+    // The first ones may be cut where the recording started.
+    let numbers: Vec<usize> = recorded
+        .split("line-")
+        .skip(10)
+        .map(|rest| rest.split('-').next().unwrap().parse().unwrap())
+        .collect();
+    let expected: Vec<_> = (numbers[0]..=LINES).collect();
+    assert!(numbers == expected, "the recording lost or repeated output");
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
 
     let data = b"hello\r".to_vec();
     client.call(Request::Input { pane, data }).unwrap();

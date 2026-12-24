@@ -37,8 +37,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, Request, Response,
-    SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
+    AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, RecordingRequest,
+    Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use terminal_view::TerminalView;
@@ -59,6 +59,7 @@ actions!(
         FocusDown,
         MoveToNewWindow,
         ToggleBroadcast,
+        ToggleRecording,
         ToggleQuickTerminal,
         TogglePalette,
         SelectTheme,
@@ -367,6 +368,12 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            Some(Event::RecordingChanged { pane, file }) => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.program.recording = file.clone();
+                    cx.notify();
+                }
+            }
             Some(Event::AgentChanged { pane: id, agent }) => {
                 if let Some(pane) = self.panes.get_mut(id) {
                     pane.program.agent = agent.clone();
@@ -560,6 +567,35 @@ impl Workspace {
             pane.is_some_and(|pane| !settings::is_dangerous(&pane.program, cx))
         };
         tab.layout.panes().into_iter().filter(is_safe).collect()
+    }
+
+    fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
+        let program = self.panes.get(&pane).map(|pane| &pane.program);
+        let is_recorded = program.is_some_and(|program| program.recording.is_some());
+        let request = if is_recorded {
+            RecordingRequest::Stop { pane }
+        } else {
+            RecordingRequest::Start { pane }
+        };
+        let (reply, response) = oneshot::channel();
+        self.client
+            .request(Request::Recording(request), move |result| {
+                let _ = reply.send(result);
+            });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Err(error)) = response.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |_, window, cx| {
+                let title = "Could not record the pane";
+                let detail = error.to_string();
+                drop(window.prompt(PromptLevel::Warning, title, Some(&detail), &["OK"], cx));
+            });
+        })
+        .detach();
     }
 
     fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
@@ -1982,6 +2018,9 @@ impl Render for Workspace {
                 this.add_worktree(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| this.toggle_broadcast(cx)))
+            .on_action(cx.listener(|this, _: &ToggleRecording, window, cx| {
+                this.toggle_recording(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewAgent, window, cx| this.new_agent(window, cx)))
             .on_action(cx.listener(|this, agent: &LaunchAgent, window, cx| {
                 this.run_in(agent.dir.clone(), &agent.name, window, cx);
@@ -2974,6 +3013,48 @@ mod tests {
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_status_bar_shows_and_stops_a_recording(cx: &mut TestAppContext) {
+        let (client, mux) = start("record", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let wait_for_file = |is_recorded: bool, cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let file = workspace.read_with(cx, |this, _| {
+                    this.panes
+                        .values()
+                        .next()
+                        .unwrap()
+                        .program
+                        .recording
+                        .clone()
+                });
+                if file.is_some() == is_recorded {
+                    return file;
+                }
+                assert!(start.elapsed() < PATIENCE, "the recording is {file:?}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        assert!(cx.debug_bounds("status-recording").is_none());
+        cx.dispatch_action(ToggleRecording);
+        let file = wait_for_file(true, cx).unwrap();
+        assert!(file.exists());
+        let bounds = cx.debug_bounds("status-recording").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        wait_for_file(false, cx);
+        assert!(cx.debug_bounds("status-recording").is_none());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[gpui::test]

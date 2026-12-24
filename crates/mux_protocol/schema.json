@@ -1,5 +1,5 @@
 {
-  "protocol": 37,
+  "protocol": 38,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -881,6 +881,18 @@
               "Files"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Recording": {
+                "$ref": "#/$defs/RecordingRequest"
+              }
+            },
+            "required": [
+              "Recording"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -930,6 +942,7 @@
           "HostChanged",
           "SshChanged",
           "EncodingChanged",
+          "RecordingChanged",
           "AgentChanged",
           "Bell",
           "ClipboardStore",
@@ -1536,6 +1549,57 @@
           "Upload"
         ]
       },
+      "RecordingRequest": {
+        "description": "About keeping what panes show in files. `Event::RecordingChanged` tells about the effect.",
+        "oneOf": [
+          {
+            "description": "Does nothing if the pane is recorded already.",
+            "type": "object",
+            "properties": {
+              "Start": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "Start"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Does nothing if the pane is not recorded.",
+            "type": "object",
+            "properties": {
+              "Stop": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "Stop"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "Result_of_Response_or_MuxError": {
         "oneOf": [
           {
@@ -1851,6 +1915,13 @@
           },
           "encoding": {
             "description": "What `Request::SetEncoding` chose.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recording": {
+            "description": "The file that keeps what the pane shows, while it is recorded.",
             "type": [
               "string",
               "null"
@@ -2924,6 +2995,35 @@
             },
             "required": [
               "EncodingChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "`None` once the pane is not recorded any more.",
+            "type": "object",
+            "properties": {
+              "RecordingChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "file": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "RecordingChanged"
             ],
             "additionalProperties": false
           },
