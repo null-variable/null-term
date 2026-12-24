@@ -967,10 +967,23 @@ impl Workspace {
             .border_color(shades.border)
             .text_size(px(12.5))
             .text_color(shades.muted)
-            .children(mac_buttons)
-            .child(window_grip().flex_1().min_w(px(WINDOW_GRIP)))
-            .child(self.title_end(&shades, cx))
-            .children(buttons.into_iter().flatten())
+            // Both sides are as wide, which keeps the box in the middle.
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .children(mac_buttons)
+                    .child(window_grip().flex_1().min_w(px(WINDOW_GRIP))),
+            )
+            .child(bars::command_box(&shades, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .child(window_grip().flex_1().min_w(px(WINDOW_GRIP)))
+                    .child(self.title_end(&shades, cx))
+                    .children(buttons.into_iter().flatten()),
+            )
     }
 }
 
@@ -2564,6 +2577,12 @@ mod tests {
             assert_eq!(bar.is_some(), is_shown);
             if let Some(bar) = bar {
                 assert_eq!(bar.origin, point(px(0.), px(0.)));
+                let command_box = cx.debug_bounds("command-box").unwrap();
+                cx.simulate_click(command_box.center(), Modifiers::none());
+                cx.run_until_parked();
+                assert!(workspace.read_with(cx, |this, _| this.palette.is_some()));
+                cx.simulate_keystrokes("escape");
+                assert!(workspace.read_with(cx, |this, _| this.palette.is_none()));
             }
 
             client.call(Request::Shutdown).unwrap();

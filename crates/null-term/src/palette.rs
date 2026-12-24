@@ -329,7 +329,8 @@ impl Render for Palette {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(48.))
+            // Over the box in the title bar that opens it.
+            .pt(px(6.))
             .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)))
             .child(palette)
     }

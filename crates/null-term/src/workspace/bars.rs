@@ -428,6 +428,38 @@ pub(super) fn pane_header(
         })
 }
 
+/// Opens the palette, for those who do not know its shortcut.
+pub(super) fn command_box(shades: &Shades, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    let accent = shades.accent;
+    let keys = shortcut(&TogglePalette, window, cx).unwrap_or_default();
+    div()
+        .id("command-box")
+        .debug_selector(|| "command-box".into())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .w(px(440.))
+        .min_w_0()
+        .my(px(6.))
+        .px(px(12.))
+        .overflow_hidden()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(shades.border)
+        .bg(shades.background)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(move |bar| bar.border_color(accent))
+        .child(text(12.5, shades.muted, "›"))
+        .child(
+            text(12.5, shades.muted, "Run a command or connect to a host")
+                .min_w_0()
+                .truncate(),
+        )
+        .child(aside(keys, shades.muted))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePalette), cx))
+}
+
 /// The name of its program, or else its title.
 pub(super) fn pane_name(pane: &PaneView) -> String {
     let program = &pane.program;
