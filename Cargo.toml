@@ -26,6 +26,7 @@ base64 = "0.22"
 encoding_rs = "0.8"
 futures = "0.3"
 gethostname = "1"
+getrandom = "0.4"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
@@ -37,10 +38,12 @@ percent-encoding = "2"
 portable-pty = "=0.9.0"
 postcard = { version = "1", features = ["use-std"] }
 regex = "1"
+rmcp = { version = "3.17", default-features = false, features = ["server"] }
 rustix = { version = "1", features = ["event", "fs", "net", "process", "termios"] }
 schemars = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["io-util", "rt", "time"] }
 toml = "1"
 toml_edit = "0.25"
 unicode-width = "0.2"

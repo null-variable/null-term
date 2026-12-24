@@ -147,16 +147,21 @@ fn decode(text: &str, (max_encoded, max_decoded): (usize, usize)) -> Option<Stri
         return None;
     }
     let decoded = BASE64.decode(text).ok()?;
-    let mut text = String::from_utf8(decoded).ok()?;
+    let text = String::from_utf8(decoded).ok()?;
     if text.len() > max_decoded || text.contains(char::is_control) {
         return None;
     }
-    // Shown outside of the terminal, where these could disguise the text around it.
-    text.retain(|c| {
-        !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    });
-    Some(text)
+    Some(visible(&text))
+}
+
+/// Leaves out what could disguise the text around it when shown outside of the terminal.
+pub fn visible(text: &str) -> String {
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    text.chars().filter(|c| !hides(*c)).collect()
 }
 
 /// What is known from the reports in a pane, one status for each id.

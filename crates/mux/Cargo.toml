@@ -8,16 +8,21 @@ publish.workspace = true
 [dependencies]
 agent.workspace = true
 encoding_rs.workspace = true
+getrandom.workspace = true
 ipc.workspace = true
 mux_protocol.workspace = true
 pty.workspace = true
+regex.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 term.workspace = true
+tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 anyhow.workspace = true
 postcard.workspace = true
 rustix.workspace = true
-serde.workspace = true
 
 [lints]
 workspace = true

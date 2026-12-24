@@ -154,6 +154,28 @@ pub fn resize(master: &dyn MasterPty, size: GridSize) -> Result<()> {
     master.resize(pty_size(size))
 }
 
+/// Whether a program reads a line without showing it, as for a password. Shells and editors turn
+/// the echo off too, but read single keys.
+#[cfg(unix)]
+pub fn reads_secret(master: &dyn MasterPty) -> bool {
+    use rustix::termios::{LocalModes, tcgetattr};
+    let Some(fd) = master.as_raw_fd() else {
+        return false;
+    };
+    // SAFETY: the descriptor stays open as long as `master`.
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    tcgetattr(fd).is_ok_and(|modes| {
+        let modes = modes.local_modes;
+        modes.contains(LocalModes::ICANON) && !modes.contains(LocalModes::ECHO)
+    })
+}
+
+/// Windows does not tell.
+#[cfg(not(unix))]
+pub fn reads_secret(_: &dyn MasterPty) -> bool {
+    false
+}
+
 /// The process group that has the terminal. A shell takes it back when a command ends.
 #[cfg(unix)]
 pub fn foreground(master: &dyn MasterPty) -> Option<u32> {

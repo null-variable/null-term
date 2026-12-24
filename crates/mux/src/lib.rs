@@ -5,6 +5,7 @@
 mod coding;
 #[cfg(unix)]
 pub mod handoff;
+mod mcp;
 mod pane;
 
 use ipc::{Listener, Stream};
@@ -375,7 +376,7 @@ impl Mux {
         let stream = Arc::new(stream);
         let writer = stream.clone();
         let (outgoing, messages) = mpsc::channel::<Envelope>();
-        thread::spawn(move || {
+        let sending = thread::spawn(move || {
             for message in messages {
                 if write_message(&mut &*writer, &message).is_err() {
                     break;
@@ -401,6 +402,30 @@ impl Mux {
             });
             return;
         }
+        let hello = Response::Hello {
+            protocol: PROTOCOL,
+            min_protocol: MIN_PROTOCOL,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+        };
+        if role == ClientRole::McpBridge {
+            // It never becomes a client, so it can make none of their requests.
+            let _ = outgoing.send(Envelope::Response {
+                id,
+                body: Ok(hello),
+            });
+            let Ok(Envelope::Request { id, body }) = read_message(&mut reader) else {
+                return;
+            };
+            let pane = self.mcp_pane(body);
+            let body = pane.as_ref().map(|_| Response::Ok).map_err(Clone::clone);
+            let _ = outgoing.send(Envelope::Response { id, body });
+            drop(outgoing);
+            let _ = sending.join();
+            if let Ok(pane) = pane {
+                mcp::serve(self, pane, stream.clone());
+            }
+            return;
+        }
         let client = {
             let mut state = self.state.lock().unwrap();
             if role == ClientRole::Gui {
@@ -423,11 +448,7 @@ impl Mux {
         self.changed.notify_all();
         let _ = outgoing.send(Envelope::Response {
             id,
-            body: Ok(Response::Hello {
-                protocol: PROTOCOL,
-                min_protocol: MIN_PROTOCOL,
-                app_version: env!("CARGO_PKG_VERSION").into(),
-            }),
+            body: Ok(hello),
         });
 
         while let Ok(Envelope::Request { id, body }) = read_message(&mut reader) {
@@ -457,6 +478,9 @@ impl Mux {
             Request::Hello { .. } | Request::Detach => Err(MuxError::InvalidArgument {
                 field: "request".into(),
                 reason: "only valid at the start or end of a connection".into(),
+            }),
+            Request::OpenMcp { .. } => Err(MuxError::Denied {
+                reason: "only for MCP bridges".into(),
             }),
             Request::GetState => {
                 let (tabs, windows, panes) = {
@@ -547,7 +571,9 @@ impl Mux {
                     }
                 }
                 let id = self.state.lock().unwrap().next_id();
-                env.push(("NULL_TERM_PANE_ID".into(), id.to_string()));
+                let token = new_token()?;
+                env.push((ipc::PANE_ENV.into(), id.to_string()));
+                env.push((ipc::TOKEN_ENV.into(), token.clone()));
                 env.push((
                     ipc::SOCKET_ENV.into(),
                     self.socket.to_string_lossy().into_owned(),
@@ -568,7 +594,13 @@ impl Mux {
                 let from = cwd_from.and_then(|pane| self.pane(pane).ok());
                 let cwd = cwd.or_else(|| from?.cwd.lock().unwrap().clone());
                 let pty = pty::spawn(program, cwd, &env, size).map_err(io_error)?;
-                Pane::start(self, id, pty, size, target, is_shell, host);
+                let origin = pane::Origin {
+                    id,
+                    token,
+                    is_shell,
+                    host,
+                };
+                Pane::start(self, origin, pty, size, target);
                 Ok(Response::Pane(id))
             }
             Request::ClosePanes { panes, force } => {
@@ -687,6 +719,20 @@ impl Mux {
                 Ok(Response::Ok)
             }
         }
+    }
+
+    /// The pane that an MCP bridge proves to run in.
+    fn mcp_pane(&self, request: Request) -> Result<PaneId, MuxError> {
+        let Request::OpenMcp { token } = request else {
+            return Err(MuxError::Denied {
+                reason: "MCP bridges can only open MCP".into(),
+            });
+        };
+        let state = self.state.lock().unwrap();
+        let pane = state.panes.values().find(|pane| pane.token == token);
+        pane.map(|pane| pane.id).ok_or_else(|| MuxError::Denied {
+            reason: "the token belongs to no open pane".into(),
+        })
     }
 
     fn pane(&self, id: PaneId) -> Result<Arc<Pane>, MuxError> {
@@ -832,6 +878,13 @@ fn check_size(size: GridSize) -> Result<(), MuxError> {
         });
     }
     Ok(())
+}
+
+/// Nobody can guess it.
+fn new_token() -> Result<String, MuxError> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(io_error)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn io_error(error: impl std::fmt::Display) -> MuxError {

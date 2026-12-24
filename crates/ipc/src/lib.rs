@@ -1,6 +1,7 @@
 //! Local sockets between the mux and its clients: Unix domain sockets, or named pipes on Windows.
 
 mod client;
+mod mcp;
 
 pub use client::Client;
 /// `&Stream` reads and writes, so a reader and a writer thread can share one in an `Arc`.
@@ -8,6 +9,7 @@ pub use interprocess::local_socket::Stream;
 use interprocess::local_socket::{
     GenericFilePath, Listener as SocketListener, ListenerOptions, Name, prelude::*,
 };
+pub use mcp::open_mcp;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::{
@@ -17,6 +19,9 @@ use std::{
 };
 
 pub const SOCKET_ENV: &str = "NULL_TERM_SOCKET";
+/// The pane that a program runs in, and what proves it to the mux.
+pub const PANE_ENV: &str = "NULL_TERM_PANE_ID";
+pub const TOKEN_ENV: &str = "NULL_TERM_PANE_TOKEN";
 
 /// `NULL_TERM_SOCKET`, or `mux.sock` in the per-user state directory.
 pub fn socket_path() -> io::Result<PathBuf> {

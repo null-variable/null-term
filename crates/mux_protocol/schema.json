@@ -1,5 +1,5 @@
 {
-  "protocol": 30,
+  "protocol": 31,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -721,6 +721,28 @@
             },
             "required": [
               "Handoff"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The only request that `ClientRole::McpBridge` may make. Once answered with `Response::Ok`,\nthe connection carries lines of MCP messages in both directions instead of envelopes.",
+            "type": "object",
+            "properties": {
+              "OpenMcp": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "description": "What the pane that the bridge runs in was given.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "token"
+                ]
+              }
+            },
+            "required": [
+              "OpenMcp"
             ],
             "additionalProperties": false
           }
@@ -1929,6 +1951,26 @@
             },
             "required": [
               "Io"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Denied": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "required": [
+              "Denied"
             ],
             "additionalProperties": false
           }

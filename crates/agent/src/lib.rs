@@ -2,4 +2,4 @@
 
 mod report;
 
-pub use report::{Blocked, QUERY_REPLY, Records, Report, State, Status, is_query, parse};
+pub use report::{Blocked, QUERY_REPLY, Records, Report, State, Status, is_query, parse, visible};

@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 30;
-pub const MIN_PROTOCOL: u16 = 30;
+pub const PROTOCOL: u16 = 31;
+pub const MIN_PROTOCOL: u16 = 31;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -166,6 +166,12 @@ pub enum Request {
     /// on Windows.
     Handoff {
         program: PathBuf,
+    },
+    /// The only request that `ClientRole::McpBridge` may make. Once answered with `Response::Ok`,
+    /// the connection carries lines of MCP messages in both directions instead of envelopes.
+    OpenMcp {
+        /// What the pane that the bridge runs in was given.
+        token: String,
     },
 }
 
@@ -369,6 +375,7 @@ pub enum MuxError {
     Busy { reason: String },
     InvalidArgument { field: String, reason: String },
     Io { message: String },
+    Denied { reason: String },
 }
 
 impl std::fmt::Display for MuxError {
@@ -381,6 +388,7 @@ impl std::fmt::Display for MuxError {
             Self::Busy { reason } => write!(f, "busy: {reason}"),
             Self::InvalidArgument { field, reason } => write!(f, "invalid {field}: {reason}"),
             Self::Io { message } => f.write_str(message),
+            Self::Denied { reason } => write!(f, "denied: {reason}"),
         }
     }
 }

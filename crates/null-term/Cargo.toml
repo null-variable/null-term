@@ -22,6 +22,7 @@ mux_protocol.workspace = true
 notify.workspace = true
 pty.workspace = true
 rpassword = "7.5"
+serde_json.workspace = true
 terminal_view.workspace = true
 updater.workspace = true
 

@@ -260,6 +260,11 @@ impl Terminal {
         self.size
     }
 
+    /// Those on the screen and above it, counted like those of a `TextPoint`.
+    pub fn line_count(&self) -> usize {
+        self.history() + self.size.rows as usize
+    }
+
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
         let (mut cwd, mut marks, mut notifications) = (None, Vec::new(), Vec::new());
         self.osc.scan(bytes, |osc, end| {

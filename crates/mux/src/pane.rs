@@ -41,8 +41,21 @@ const CONNECTION_FAILED: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\
 /// Starts the threads of a pane.
 type Start = Box<dyn FnOnce(&Arc<Mux>)>;
 
+/// What a pane is from its start to its end.
+pub struct Origin {
+    pub id: PaneId,
+    /// Proves that a client runs in this pane. Only the programs in it get to know this.
+    pub token: String,
+    /// Whether it runs the user's shell rather than another program.
+    pub is_shell: bool,
+    /// The host the pane was opened for.
+    pub host: Option<String>,
+}
+
 pub struct Pane {
     pub id: PaneId,
+    /// See `Origin::token`.
+    pub token: String,
     pub term: FairMutex<Terminal>,
     /// Never locked together with `term`.
     pub coding: Mutex<Coding>,
@@ -79,6 +92,7 @@ pub struct Pane {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SavedPane {
     pub id: PaneId,
+    token: String,
     term: Vec<u8>,
     title: String,
     process: String,
@@ -102,35 +116,27 @@ impl SavedPane {
 }
 
 impl Pane {
-    pub fn start(
-        mux: &Arc<Mux>,
-        id: PaneId,
-        pty: Pty,
-        size: GridSize,
-        target: SpawnTarget,
-        is_shell: bool,
-        host: Option<String>,
-    ) {
-        let (pane, run) = Self::new(id, Terminal::new(size), pty, is_shell, host, false);
+    pub fn start(mux: &Arc<Mux>, origin: Origin, pty: Pty, size: GridSize, target: SpawnTarget) {
+        let (pane, run) = Self::new(origin, Terminal::new(size), pty, false);
         mux.state.lock().unwrap().add_pane(pane, target);
         run(mux);
     }
 
     /// The pane does nothing until the returned function is called, once the mux state has it.
-    fn new(
-        id: PaneId,
-        term: Terminal,
-        pty: Pty,
-        is_shell: bool,
-        host: Option<String>,
-        ended: bool,
-    ) -> (Arc<Self>, Start) {
+    fn new(origin: Origin, term: Terminal, pty: Pty, ended: bool) -> (Arc<Self>, Start) {
+        let Origin {
+            id,
+            token,
+            is_shell,
+            host,
+        } = origin;
         let (input, queued) = mpsc::channel();
         let (dismiss, dismissed) = mpsc::sync_channel(1);
         let output = Arc::new(Output::default());
         let unwritten = Arc::new(AtomicUsize::new(0));
         let pane = Arc::new(Self {
             id,
+            token,
             term: FairMutex::new(term),
             coding: Mutex::new(Coding::new(None, encoding_rs::UTF_8)),
             title: Mutex::default(),
@@ -220,6 +226,7 @@ impl Pane {
         let default_encoding = self.coding.lock().unwrap().default().name().to_owned();
         let saved = SavedPane {
             id: self.id,
+            token: self.token.clone(),
             term: self.term.lock().save(),
             title: self.title.lock().unwrap().clone(),
             process: self.process.lock().unwrap().clone(),
@@ -240,7 +247,13 @@ impl Pane {
     pub fn restore(saved: SavedPane, terminal: OwnedFd) -> anyhow::Result<(Arc<Self>, Start)> {
         let term = Terminal::restore(&saved.term)?;
         let pty = pty::adopt::adopt(terminal, saved.pid)?;
-        let (pane, run) = Self::new(saved.id, term, pty, saved.is_shell, saved.host, saved.ended);
+        let origin = Origin {
+            id: saved.id,
+            token: saved.token,
+            is_shell: saved.is_shell,
+            host: saved.host,
+        };
+        let (pane, run) = Self::new(origin, term, pty, saved.ended);
         *pane.title.lock().unwrap() = saved.title;
         *pane.process.lock().unwrap() = saved.process;
         *pane.cwd.lock().unwrap() = saved.cwd;
@@ -280,6 +293,11 @@ impl Pane {
         }
         let Some(shell) = self.shell else { return true };
         pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
+    }
+
+    /// Whether a password is being typed, as far as known.
+    pub fn reads_secret(&self) -> bool {
+        pty::reads_secret(&**self.master.lock().unwrap())
     }
 
     pub fn foreground_name(&self) -> Option<String> {
