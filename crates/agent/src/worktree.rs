@@ -38,13 +38,19 @@ pub fn place(dir: &Path, branch: &str) -> io::Result<PathBuf> {
         let reason = format!("\"{branch}\" cannot be the name of a branch");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
     }
-    let list = git(dir, ["worktree", "list", "--porcelain"])?;
-    // The first is the repository itself.
-    let main = list.lines().find_map(|line| line.strip_prefix("worktree "));
-    let main = Path::new(main.ok_or_else(|| io::Error::other("git lists no worktrees"))?);
+    let main = repository(dir)?;
     let mut name = main.file_name().unwrap_or_default().to_owned();
     name.push("-worktrees");
     Ok(main.with_file_name(name).join(branch.replace('/', "-")))
+}
+
+/// The repository itself, also when `dir` is in another worktree of it.
+fn repository(dir: &Path) -> io::Result<PathBuf> {
+    let list = git(dir, ["worktree", "list", "--porcelain"])?;
+    // It is the first.
+    let main = list.lines().find_map(|line| line.strip_prefix("worktree "));
+    main.map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("git lists no worktrees"))
 }
 
 /// Checks out a new branch at `path`, starting from the commit that `dir` is at.
@@ -62,7 +68,9 @@ pub fn has_changes(path: &Path) -> io::Result<bool> {
 pub fn remove(path: &Path, force: bool) -> io::Result<()> {
     let options = ["worktree", "remove"].into_iter();
     let options = options.chain(force.then_some("--force")).chain(["--"]);
-    git(path, options.map(OsStr::new).chain([path.as_os_str()])).map(drop)
+    // Windows cannot delete the folder that git itself runs in.
+    let main = repository(path)?;
+    git(&main, options.map(OsStr::new).chain([path.as_os_str()])).map(drop)
 }
 
 /// Returns what git prints. The user's own git runs, for its settings and hooks to apply.
