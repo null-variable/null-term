@@ -567,9 +567,11 @@ fn tools() -> Vec<Tool> {
         .with_annotations(reads()),
         tool(
             "run_command",
-            "Runs a command line with the user's shell in a new tab and waits for it to end. The \
+            "Runs a command line with the user's shell and waits for it to end, in a new tab or, \
+             with \"pane\", in a shell that waits at its prompt. The \
              user may have to allow it, which can take minutes. \"completion\" tells why the call \
-             returned: with \"process_exit\" the command ended and \"exit_code\" is known. With \
+             returned: with \"process_exit\" and \"osc133\" the command ended, and \"exit_code\" is \
+             null if the shell did not tell it. With \
              \"timeout\" it still runs, and with \"needs_input\" it waits for a password that only \
              the user can type; go on with \"wait_for\" and \"read_pane\". The tab stays open. \
              Secrets in the output are masked, and the middle of long output is left out.",
@@ -577,6 +579,11 @@ fn tools() -> Vec<Tool> {
                 "command": {
                     "type": "string",
                     "maxLength": run::MAX_COMMAND_CHARS,
+                },
+                "pane": {
+                    "type": "integer",
+                    "description": "An open pane to run a single line in, instead of a new \
+                                    tab. Its shell needs the shell integration.",
                 },
                 "cwd": {
                     "type": "string",

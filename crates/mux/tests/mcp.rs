@@ -708,6 +708,76 @@ fn agents_follow_what_happens_in_panes() {
 }
 
 #[test]
+fn commands_run_in_an_open_shell() {
+    let (socket, client, events) = start("open");
+    let shell = r#"code=0; while :; do printf '\033]133;D;%s\007\033]133;A\007$ ' $code; \
+        IFS= read -r line || exit; printf '\033]133;C\007'; (eval "$line"); code=$?; done"#
+        .replace("\\\n", "");
+    let (shell, _) = spawn(&client, &socket, &shell);
+    let (own, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let press = |keys: &str| {
+        let (pane, data) = (shell, keys.into());
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let run = |command: &str| json!({ "command": command, "pane": shell });
+    // The first call may come before the prompt.
+    let begin = |agent: &mut Agent| {
+        let start = Instant::now();
+        loop {
+            agent.start("run_command", run("echo hi; exit 3"));
+            thread::sleep(Duration::from_millis(50));
+            if let Some(request) = waiting(&client).pop() {
+                return request;
+            }
+            assert!(agent.result().unwrap_err().contains("busy"));
+            assert!(start.elapsed() < PATIENCE, "the prompt did not come");
+        }
+    };
+
+    let request = begin(&mut agent);
+    assert_eq!(request.pane, shell);
+    assert!(request.detail.ends_with("\necho hi; exit 3"));
+    decide(request.id, Decision::AllowSession).unwrap();
+    let result = agent.result().unwrap();
+    assert_eq!(result["completion"], "osc133");
+    assert_eq!(result["exit_code"], 3);
+    assert_eq!(result["running"], false);
+    assert_eq!(result["output"], "hi");
+
+    // Would change the command, or go to another program.
+    press("echo ");
+    let error = agent.call("run_command", run("true")).unwrap_err();
+    assert!(error.contains("busy"), "{error}");
+    press("\r");
+    let wrong = json!({ "command": "true", "pane": own });
+    let error = agent.call("run_command", wrong).unwrap_err();
+    assert!(error.contains("busy"), "{error}");
+    for wrong in ["true\ntrue", "echo !!", "^a^b"] {
+        let error = agent.call("run_command", run(wrong)).unwrap_err();
+        assert!(error.contains("invalid command"), "{error}");
+    }
+
+    let start = Instant::now();
+    let slow = json!({ "command": "echo a; sleep 1; exit 4", "pane": shell, "timeout_ms": 300 });
+    let result = loop {
+        match agent.call("run_command", slow.clone()) {
+            Ok(result) => break result,
+            Err(error) => assert!(start.elapsed() < PATIENCE, "{error}"),
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(result["completion"], "timeout");
+    assert_eq!(result["running"], true);
+    assert_eq!(result["output"], "a");
+    let after = result["command"].as_u64().unwrap() - 1;
+    let end = json!({ "pane": shell, "command_after": after });
+    assert_eq!(agent.call("wait_for", end).unwrap()["exit_code"], 4);
+    drop(events);
+}
+
+#[test]
 fn calls_leave_a_record() {
     use std::os::unix::fs::PermissionsExt;
 

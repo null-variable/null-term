@@ -123,7 +123,9 @@ impl Server {
             let term = pane.term.lock();
             (term.modes(), term.commands().last())
         };
-        pane.write(encode(&text, &keys, modes)?);
+        let data = encode(&text, &keys, modes)?;
+        pane.term.lock().note_input(&data);
+        pane.write(data);
         // From before the input, to wait for the command that it starts.
         Ok(json!({ "last_command": last.map_or(0, |command| command.number) }))
     }
@@ -143,7 +145,7 @@ impl Server {
 }
 
 /// Input for a pane that has ended would close it, and passwords are up to the user.
-fn check_open(pane: &Pane) -> Result<(), MuxError> {
+pub fn check_open(pane: &Pane) -> Result<(), MuxError> {
     if pane.ended.borrow().is_some() {
         return Err(invalid("pane", "its program has ended"));
     }
@@ -175,7 +177,7 @@ fn check_input(text: &str, keys: &[String]) -> Result<(), MuxError> {
     encode("", keys, Modes::default()).map(|_| ())
 }
 
-fn encode(text: &str, keys: &[String], modes: Modes) -> Result<Vec<u8>, MuxError> {
+pub fn encode(text: &str, keys: &[String], modes: Modes) -> Result<Vec<u8>, MuxError> {
     let mut data = match text {
         "" => String::new(),
         _ if modes.bracketed_paste => format!("\x1b[200~{text}\x1b[201~"),

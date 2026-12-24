@@ -659,6 +659,7 @@ impl Mux {
             Request::Input { pane, data } => {
                 let pane = self.pane(pane)?;
                 self.update_records(&pane, agent::Records::seen);
+                pane.term.lock().note_input(&data);
                 pane.write(data);
                 Ok(Response::Ok)
             }

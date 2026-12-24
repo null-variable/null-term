@@ -1,6 +1,10 @@
 //! Runs commands for agents, each in a tab of its own where the user can watch.
 
-use super::{Server, output};
+use super::{
+    Server,
+    control::{check_open, encode},
+    output,
+};
 use crate::{NewPane, Run, pane};
 use mux_protocol::{Event, MuxError, PaneId, SpawnTarget, TextPoint, TextRange};
 use regex::Regex;
@@ -11,7 +15,7 @@ use std::{
     sync::LazyLock,
     time::Duration,
 };
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// Few enough for the user to read before allowing it.
 pub const MAX_COMMAND_CHARS: usize = 4000;
@@ -38,10 +42,15 @@ pub static RISKY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&rules.join("|")).expect("the rules are valid")
 });
 
+/// What an interactive shell may replace with an earlier command.
+static HISTORY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"![^\s=(]|^\^").expect("the rule is valid"));
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunCommand {
     command: String,
+    pane: Option<PaneId>,
     cwd: Option<PathBuf>,
     timeout_ms: Option<u64>,
 }
@@ -50,6 +59,7 @@ impl Server {
     pub async fn run_command(&self, arguments: RunCommand) -> Result<Value, MuxError> {
         let RunCommand {
             command,
+            pane,
             cwd,
             timeout_ms,
         } = arguments;
@@ -59,6 +69,14 @@ impl Server {
             return Err(invalid("timeout_ms", reason));
         }
         check_command(&command)?;
+        if let Some(id) = pane {
+            if cwd.is_some() {
+                return Err(invalid("cwd", "is up to the shell in the pane"));
+            }
+            return self
+                .run_in_pane(id, &command, Duration::from_millis(limit))
+                .await;
+        }
         let own = self.mux.pane(self.pane)?;
         let cwd = cwd.or_else(|| own.cwd.lock().unwrap().clone());
         let cwd = cwd.ok_or_else(|| {
@@ -111,13 +129,100 @@ impl Server {
             "output": output::shorten(&text),
         });
         if matches!(end, End::NeedsInput) {
-            let prompt = text.lines().last().unwrap_or_default().trim();
-            result["prompt"] = prompt.into();
-            self.mux.broadcast(Event::Notify {
-                pane: id,
-                title: "A command needs your input".into(),
-                body: super::line(prompt),
-            });
+            result["prompt"] = self.ask_for_input(id, &text).into();
+        }
+        Ok(result)
+    }
+
+    /// Tells the user, and returns what the program asks.
+    fn ask_for_input(&self, id: PaneId, text: &str) -> String {
+        let prompt = text.lines().last().unwrap_or_default().trim();
+        self.mux.broadcast(Event::Notify {
+            pane: id,
+            title: "A command needs your input".into(),
+            body: super::line(prompt),
+        });
+        prompt.into()
+    }
+
+    /// Types the command into a shell that marks its prompts, which tell when it ended.
+    async fn run_in_pane(
+        &self,
+        id: PaneId,
+        command: &str,
+        limit: Duration,
+    ) -> Result<Value, MuxError> {
+        if command.contains(['\n', '\t']) {
+            let reason = "must be a single line without tabs to run in an open pane";
+            return Err(invalid("command", reason));
+        }
+        // The user allows what is shown, and not what the shell would make of it.
+        if HISTORY.is_match(command) {
+            let reason = "has a \"!\" or \"^\" that the shell may replace; run it without \"pane\"";
+            return Err(invalid("command", reason));
+        }
+        let is_remote = {
+            let pane = self.mux.pane(id)?;
+            check_open(&pane)?;
+            pane.term.lock().free_prompt().ok_or_else(not_free)?;
+            pane.host.is_some()
+        };
+        let detail = format!("In the shell of this pane\n{command}");
+        let is_risky = is_remote || RISKY.is_match(command);
+        self.permit("run_command", id, detail, is_risky).await?;
+
+        // Much can change while the user thinks.
+        let pane = self.mux.pane(id)?;
+        check_open(&pane)?;
+        let (number, data) = {
+            let mut term = pane.term.lock();
+            let number = term.free_prompt().ok_or_else(not_free)?;
+            let data = encode(command, &["enter".into()], term.modes())?;
+            // Keeps other calls from typing here too.
+            term.note_input(&data);
+            (number, data)
+        };
+        pane.write(data);
+        drop(pane);
+
+        let deadline = Instant::now() + limit;
+        let (completion, exit_code) = loop {
+            // Not held while sleeping, so that this ends when the user closes the pane.
+            let pane = self.mux.pane(id)?;
+            if let Some(code) = *pane.ended.borrow() {
+                break ("process_exit", Some(i64::from(code)));
+            }
+            {
+                let term = pane.term.lock();
+                if term.is_past(number) {
+                    let ran = term.commands().find(|command| command.number == number);
+                    break ("osc133", ran.and_then(|command| command.exit_code));
+                }
+            }
+            if pane.reads_secret() {
+                break ("needs_input", None);
+            }
+            drop(pane);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break ("timeout", None);
+            }
+            sleep(left.min(INPUT_CHECK)).await;
+        };
+        let text = self.mux.pane(id)?.term.lock().output_of(number);
+        let text = text.map(|text| output::mask(text.trim_end()));
+        let mut result = json!({
+            "pane": id,
+            "command": number,
+            "completion": completion,
+            "running": matches!(completion, "timeout" | "needs_input"),
+            "exit_code": exit_code,
+            // Null once it is gone from the scrollback.
+            "output": text.as_deref().map(output::shorten),
+        });
+        if completion == "needs_input" {
+            let text = text.unwrap_or_default();
+            result["prompt"] = self.ask_for_input(id, &text).into();
         }
         Ok(result)
     }
@@ -156,6 +261,14 @@ impl Server {
             block: false,
         });
         Ok(text.trim_end().into())
+    }
+}
+
+fn not_free() -> MuxError {
+    MuxError::Busy {
+        reason: "the pane has no shell that marks its prompts and waits at an empty one; run \
+                 the command without \"pane\""
+            .into(),
     }
 }
 

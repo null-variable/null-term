@@ -241,6 +241,8 @@ impl Terminal {
         terminal.version = saved.version;
         terminal.prompt = saved.prompt;
         terminal.running = saved.running;
+        // Not known anymore.
+        terminal.is_typed_into = true;
         terminal.osc = saved.osc;
         let now = Instant::now();
         let commands = saved.commands.into_iter().map(|(prompt, command)| {

@@ -127,6 +127,8 @@ pub struct Terminal {
     prompt: u64,
     /// The prompt whose command runs now.
     running: Option<u64>,
+    /// Whether the line at the prompt may have text that someone typed.
+    is_typed_into: bool,
     /// What is known about the commands, by prompt.
     commands: BTreeMap<u64, Command>,
     listener: Listener,
@@ -156,6 +158,7 @@ impl Terminal {
             osc: osc::Scanner::default(),
             prompt: 0,
             running: None,
+            is_typed_into: false,
             commands: BTreeMap::new(),
             listener,
             size,
@@ -315,6 +318,10 @@ impl Terminal {
     fn mark(&mut self, mark: osc::Mark) -> Option<TermEvent> {
         let mut link = None;
         let mut event = None;
+        let ends_line = matches!(mark, osc::Mark::Output(_) | osc::Mark::End(_));
+        if ends_line && self.is_at_prompt() {
+            self.is_typed_into = false;
+        }
         match mark {
             // Shells repeat this when they draw the same prompt again.
             osc::Mark::Prompt => {
@@ -358,6 +365,28 @@ impl Terminal {
         let cursor = &mut self.term.grid_mut().cursor;
         cursor.template.set_hyperlink(link);
         event
+    }
+
+    fn is_at_prompt(&self) -> bool {
+        let link = self.term.grid().cursor.template.hyperlink();
+        !self.is_alt_screen() && self.running.is_none() && link.as_ref().is_some_and(osc::is_prompt)
+    }
+
+    /// Has to be called with all input for the program.
+    pub fn note_input(&mut self, data: &[u8]) {
+        // What a program does not read ends up at the next prompt, but not after these keys.
+        let is_done = matches!(data.last(), Some(b'\r' | 0x03 | 0x04));
+        self.is_typed_into = self.is_at_prompt() || !is_done;
+    }
+
+    /// The number that the next command gets, if the shell waits for one at an empty line.
+    pub fn free_prompt(&self) -> Option<u64> {
+        (self.is_at_prompt() && !self.is_typed_into).then_some(self.prompt + 1)
+    }
+
+    /// Whether the shell shows a later prompt than the one with this number.
+    pub fn is_past(&self, number: u64) -> bool {
+        self.is_at_prompt() && self.prompt + 1 > number
     }
 
     fn command_mut(&mut self, prompt: u64) -> &mut Command {
