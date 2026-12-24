@@ -13,6 +13,7 @@ mod palette;
 mod password;
 mod permissions;
 mod picture;
+mod play;
 mod quick;
 mod remote_files;
 mod settings;
@@ -59,6 +60,7 @@ fn main() -> Result<()> {
         }
         // The mux runs this in the replaced version when the new one does not come up.
         [update::ROLL_BACK, app, failed] => update::roll_back(Path::new(app), failed),
+        ["play", file] => play::play(Path::new(file)),
         ["quick", "toggle"] => toggle_quick(),
         ["mcp"] => mcp::relay(None),
         ["mcp", "--client", name] => mcp::relay(Some(name)),
@@ -72,7 +74,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: null-term [mux | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
+            "usage: null-term [mux | play <file> | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
         ),
     }
 }

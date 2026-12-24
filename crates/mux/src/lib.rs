@@ -14,6 +14,8 @@ mod permission;
 mod recording;
 mod send;
 
+pub use recording::recordings;
+
 use ipc::{Listener, Stream};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,

@@ -16,6 +16,16 @@ const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// For all recordings together. A single one ends when it gets this large.
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
+fn dir(socket: &Path) -> PathBuf {
+    socket.with_extension("recordings")
+}
+
+/// The recordings of the mux at `socket` and when they ended, the latest first.
+pub fn recordings(socket: &Path) -> io::Result<Vec<(Timestamp, PathBuf)>> {
+    let files = list(&dir(socket))?.into_iter().rev();
+    Ok(files.map(|(time, _, path)| (time, path)).collect())
+}
+
 impl Mux {
     /// Runs `change` with the recording of a pane, if there is one, and ends that if it fails. What
     /// changes the terminal has to happen in here, for the recording to have it exactly once.
@@ -36,7 +46,7 @@ impl Mux {
     }
 
     pub fn start_recording(&self, pane: &Pane) -> Result<(), MuxError> {
-        let dir = self.socket.with_extension("recordings");
+        let dir = dir(&self.socket);
         let panes: Vec<_> = self.state.lock().unwrap().panes.values().cloned().collect();
         let active: Vec<_> = panes
             .iter()
@@ -216,17 +226,10 @@ fn create_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// Removes recordings that are older than `kept`, then the oldest ones until the rest fits into
-/// `max_bytes`. Those in `active` stay.
-pub fn prune(
-    dir: &Path,
-    now: Timestamp,
-    kept: SignedDuration,
-    max_bytes: u64,
-    active: &[PathBuf],
-) -> io::Result<()> {
+/// The time of the last entry, the size and the path of each recording, the oldest first.
+fn list(dir: &Path) -> io::Result<Vec<(Timestamp, u64, PathBuf)>> {
     let entries = match fs::read_dir(dir) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
     let mut files = Vec::new();
@@ -238,14 +241,25 @@ pub fn prune(
             .is_some_and(|extension| extension == EXTENSION)
         {
             let data = entry.metadata()?;
-            files.push((Timestamp::try_from(data.modified()?), data.len(), path));
+            if let Ok(time) = Timestamp::try_from(data.modified()?) {
+                files.push((time, data.len(), path));
+            }
         }
     }
-    let mut files: Vec<_> = files
-        .into_iter()
-        .filter_map(|(time, size, path)| Some((time.ok()?, size, path)))
-        .collect();
     files.sort();
+    Ok(files)
+}
+
+/// Removes recordings that are older than `kept`, then the oldest ones until the rest fits into
+/// `max_bytes`. Those in `active` stay.
+pub fn prune(
+    dir: &Path,
+    now: Timestamp,
+    kept: SignedDuration,
+    max_bytes: u64,
+    active: &[PathBuf],
+) -> io::Result<()> {
+    let files = list(dir)?;
     let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
     for (time, size, path) in files {
         let is_old = now.duration_since(time) >= kept;
@@ -331,6 +345,8 @@ mod tests {
 
         prune(&dir, now, day, u64::MAX, &[]).unwrap();
         assert_eq!(left(), [true; 3]);
+        let listed: Vec<_> = list(&dir).unwrap().into_iter().map(|file| file.2).collect();
+        assert_eq!(listed, paths);
         let size = fs::metadata(&paths[0]).unwrap().len();
         prune(&dir, now, day, 2 * size, &paths[..1]).unwrap();
         assert_eq!(left(), [true, false, true], "the first one is active");

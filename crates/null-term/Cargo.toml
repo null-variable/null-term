@@ -11,6 +11,7 @@ publish.workspace = true
 agent.workspace = true
 anyhow.workspace = true
 config.workspace = true
+crossterm = "0.29"
 futures.workspace = true
 global-hotkey = "0.11"
 gpui.workspace = true

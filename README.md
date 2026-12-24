@@ -23,6 +23,20 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. Those panes get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.
 
+## Recordings
+
+`Pane: Start or Stop Recording` in the command palette keeps what the focused pane shows in an asciicast v2 file. `Recording: Play` lists the recordings and plays one in a new tab; `null-term play <file>` does so in any terminal. Pauses are cut to 2 seconds. A recording of a larger pane wraps differently when it plays in a smaller one.
+
+| Key | Action |
+|---|---|
+| Space | Pause or go on |
+| ← / → | 5 seconds back or forward |
+| Home / End | Start or end |
+| `+` / `-` | Faster or slower |
+| `[` / `]` | Previous or next end of a command |
+| `/`, then `n` | Find, find next |
+| `q` | Quit |
+
 ## Agents
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.

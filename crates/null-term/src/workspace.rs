@@ -40,7 +40,12 @@ use mux_protocol::{
     AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, RecordingRequest,
     Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
 };
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use terminal_view::TerminalView;
 
 actions!(
@@ -60,6 +65,7 @@ actions!(
         MoveToNewWindow,
         ToggleBroadcast,
         ToggleRecording,
+        ChooseRecording,
         ToggleQuickTerminal,
         TogglePalette,
         SelectTheme,
@@ -100,6 +106,11 @@ struct LaunchAgent {
     name: String,
     dir: Option<PathBuf>,
 }
+
+/// Opens a tab that plays the recording.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct PlayRecording(PathBuf);
 
 /// Sends the selection or the last command of the focused pane to the agent in this one.
 #[derive(Clone, PartialEq, Action)]
@@ -596,6 +607,54 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn choose_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files = ipc::socket_path().and_then(|socket| mux::recordings(&socket));
+        let files = files.unwrap_or_else(|error| {
+            eprintln!("could not list the recordings: {error}");
+            Vec::new()
+        });
+        let choices = files.into_iter().map(|(ended, file)| {
+            let ended = ended.to_zoned_datetime(jiff::tz::TimeZone::system());
+            let title = ended.strftime("%b %-d, %Y %H:%M:%S").to_string();
+            (title, Box::new(PlayRecording(file)) as Box<dyn Action>)
+        });
+        let choices = choices.collect();
+        self.open_palette(
+            |cx| Palette::choose("Play a recording", "Recordings", choices, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn play_recording(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let program = match std::env::current_exe() {
+            Ok(program) => program.to_string_lossy().into_owned(),
+            Err(error) => {
+                eprintln!("could not find the path of null-term: {error}");
+                return;
+            }
+        };
+        let mut cmd = vec![program, "play".into(), file.to_string_lossy().into_owned()];
+        if cfg!(windows) {
+            // A program without a console of its own only gets that of the one that starts it.
+            let start = ["cmd.exe", "/c", "start", "", "/b", "/wait"];
+            cmd.splice(0..0, start.map(String::from));
+        }
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        let request = Request::SpawnPane {
+            target,
+            cmd: Some(cmd),
+            cwd: None,
+            cwd_from: None,
+            host: None,
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        self.spawn(request, None, window, cx);
     }
 
     fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
@@ -2020,6 +2079,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| this.toggle_broadcast(cx)))
             .on_action(cx.listener(|this, _: &ToggleRecording, window, cx| {
                 this.toggle_recording(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChooseRecording, window, cx| {
+                this.choose_recording(window, cx);
+            }))
+            .on_action(cx.listener(|this, recording: &PlayRecording, window, cx| {
+                this.play_recording(&recording.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewAgent, window, cx| this.new_agent(window, cx)))
             .on_action(cx.listener(|this, agent: &LaunchAgent, window, cx| {
