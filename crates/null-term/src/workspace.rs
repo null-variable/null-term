@@ -58,6 +58,7 @@ actions!(
         FocusUp,
         FocusDown,
         MoveToNewWindow,
+        ToggleBroadcast,
         ToggleQuickTerminal,
         TogglePalette,
         SelectTheme,
@@ -154,6 +155,8 @@ pub struct Workspace {
     titlebar: Titlebar,
     tabs: Tabs,
     panes: HashMap<PaneId, PaneView>,
+    /// The tab whose panes all get what is typed into one of them.
+    broadcast: Option<TabId>,
     /// The agent that was last sent something.
     last_agent: Option<PaneId>,
     /// A pane this window opened, whose layout has not arrived yet.
@@ -285,6 +288,7 @@ impl Workspace {
             palette: None,
             host_form: None,
             worktree_form: None,
+            broadcast: None,
             last_agent: None,
             menu: None,
             update_open: false,
@@ -487,6 +491,8 @@ impl Workspace {
             }
         }
         self.tabs.update(tabs);
+        let is_open = |id: &TabId| self.tabs.list().iter().any(|tab| tab.id == *id);
+        self.broadcast = self.broadcast.filter(is_open);
         if let Some(pane) = self.opening
             && self.tabs.focus(pane)
         {
@@ -525,6 +531,7 @@ impl Workspace {
     /// Call when something that the rules for the appearance look at may have changed.
     fn apply_looks(&self, cx: &mut Context<Self>) {
         for tab in self.tabs.list() {
+            let targets = self.broadcast_targets(tab, cx);
             for id in tab.layout.panes() {
                 if let Some(pane) = self.panes.get(&id) {
                     let look = settings::look(id == tab.focused, &pane.program, cx);
@@ -532,10 +539,34 @@ impl Workspace {
                     pane.view.update(cx, |view, cx| {
                         view.set_look(look, cx);
                         view.set_danger(danger);
+                        // Nothing goes from a dangerous pane to the others either.
+                        let peers = targets.iter().filter(|_| targets.contains(&id));
+                        let peers = peers.filter(|peer| **peer != id);
+                        let peers = peers.filter_map(|peer| self.panes.get(peer));
+                        view.set_peers(peers.map(|peer| peer.view.downgrade()).collect());
                     });
                 }
             }
         }
+    }
+
+    /// The panes that share their input. Dangerous ones never do.
+    fn broadcast_targets(&self, tab: &OpenTab, cx: &App) -> Vec<PaneId> {
+        if self.broadcast != Some(tab.id) {
+            return Vec::new();
+        }
+        let is_safe = |id: &PaneId| {
+            let pane = self.panes.get(id);
+            pane.is_some_and(|pane| !settings::is_dangerous(&pane.program, cx))
+        };
+        tab.layout.panes().into_iter().filter(is_safe).collect()
+    }
+
+    fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
+        let active = self.tabs.active().map(|tab| tab.id);
+        self.broadcast = active.filter(|_| self.broadcast != active);
+        self.apply_looks(cx);
+        cx.notify();
     }
 
     /// Call after the active tab or its focused pane may have changed.
@@ -1736,6 +1767,11 @@ impl Render for Workspace {
         let is_quick = self.id == QUICK_WINDOW;
         let focused = self.focused_pane();
         let is_split = places.len() > 1;
+        let targets = self
+            .tabs
+            .active()
+            .map(|tab| self.broadcast_targets(tab, cx));
+        let targets = targets.unwrap_or_default();
         // Over everything else, so that moving the focus does not resize the terminals.
         let window_border = places.iter().find(|(id, ..)| Some(*id) == focused);
         let window_border = window_border.and_then(|(_, _, look)| {
@@ -1815,6 +1851,15 @@ impl Render for Workspace {
                         .child(div().flex_1().min_h_0().child(view.clone())),
                 )
                 .children(border)
+                .when(targets.contains(&id), |pane| {
+                    pane.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border(px(2.))
+                            .border_color(shades.yellow),
+                    )
+                })
                 .children(permissions::request_card(
                     Some(id),
                     &self.client,
@@ -1936,6 +1981,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
                 this.add_worktree(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| this.toggle_broadcast(cx)))
             .on_action(cx.listener(|this, _: &NewAgent, window, cx| this.new_agent(window, cx)))
             .on_action(cx.listener(|this, agent: &LaunchAgent, window, cx| {
                 this.run_in(agent.dir.clone(), &agent.name, window, cx);
@@ -2821,6 +2867,109 @@ mod tests {
             !screen.contains("refused") && !screen.contains("pasted"),
             "{screen}"
         );
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn broadcast_input_skips_dangerous_hosts(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-broadcast-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = "[[hosts]]\nname = \"nt-web\"\ndanger = true\n";
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let (client, mux) = start("broadcast", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let spawn = |target, host: Option<&str>| {
+            let request = Request::SpawnPane {
+                target,
+                cmd: Some(vec!["/bin/cat".into()]),
+                cwd: None,
+                cwd_from: None,
+                host: host.map(Into::into),
+                env: Vec::new(),
+                size: INITIAL_SIZE,
+            };
+            let Ok(Response::Pane(pane)) = client.call(request) else {
+                panic!("no pane");
+            };
+            pane
+        };
+        let from = spawn(SpawnTarget::NewTab { window: Some(id) }, None);
+        let beside = |dir| SpawnTarget::Split {
+            pane: from,
+            dir,
+            ratio: 0.5,
+        };
+        let peer = spawn(beside(SplitDir::Right), None);
+        let danger = spawn(beside(SplitDir::Down), Some("nt-web"));
+        let start = Instant::now();
+        while !workspace.read_with(cx, |this, _| {
+            [from, peer, danger]
+                .iter()
+                .all(|pane| this.panes.contains_key(pane))
+        }) {
+            assert!(start.elapsed() < PATIENCE, "the panes did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let focus = |pane, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |this, window, cx| {
+                this.tabs.focus(pane);
+                this.show_active(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        // What was sent to the pane before this has arrived once the mark has.
+        let screen_after = |pane, mark: &str, cx: &mut VisualTestContext| {
+            let data = mark.as_bytes().to_vec();
+            client.call(Request::Input { pane, data }).unwrap();
+            wait_for_text(&client, pane, mark, cx);
+            screen(&client, pane)
+        };
+
+        focus(from, cx);
+        assert!(cx.debug_bounds("status-broadcast").is_none());
+        cx.dispatch_action(ToggleBroadcast);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-broadcast").is_some());
+        cx.simulate_input("typed");
+        let item = ClipboardItem::new_string("pasted".into());
+        cx.update(|_, cx| cx.write_to_clipboard(item));
+        cx.simulate_keystrokes(key("cmd-v", "ctrl-shift-v"));
+        for pane in [from, peer] {
+            wait_for_text(&client, pane, "typedpasted", cx);
+        }
+        let text = screen_after(danger, "m1", cx);
+        assert!(
+            !text.contains("typed") && !text.contains("pasted"),
+            "{text}"
+        );
+
+        focus(danger, cx);
+        cx.simulate_input("x");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Allow");
+        cx.run_until_parked();
+        cx.simulate_input("only");
+        wait_for_text(&client, danger, "only", cx);
+        let text = screen_after(peer, "m2", cx);
+        assert!(!text.contains("only"), "{text}");
+
+        focus(from, cx);
+        cx.dispatch_action(ToggleBroadcast);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-broadcast").is_none());
+        cx.simulate_input("alone");
+        wait_for_text(&client, from, "alone", cx);
+        let text = screen_after(peer, "m3", cx);
+        assert!(!text.contains("alone"), "{text}");
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

@@ -1,8 +1,8 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
 use super::{
-    Connect, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleFilePanel, TogglePalette,
-    Workspace, status_menu::Menu,
+    Connect, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast, ToggleFilePanel,
+    TogglePalette, Workspace, status_menu::Menu,
 };
 use crate::{
     agent_panel::agent_panel,
@@ -501,6 +501,17 @@ impl Workspace {
                     });
                 })
             });
+        let tab = self.tabs.active();
+        let targets = tab.map_or(0, |tab| self.broadcast_targets(tab, cx).len());
+        let broadcast = tab.filter(|tab| self.broadcast == Some(tab.id)).map(|_| {
+            text(11.5, shades.yellow, format!("Broadcast: {targets}"))
+                .id("status-broadcast")
+                .debug_selector(|| "status-broadcast".into())
+                .cursor_pointer()
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ToggleBroadcast), cx);
+                })
+        });
         div()
             .debug_selector(|| "status-bar".into())
             .flex()
@@ -534,6 +545,7 @@ impl Workspace {
                     .flex_none()
                     .gap(px(18.))
                     .ml_auto()
+                    .children(broadcast)
                     .child(mcp)
                     .child(encoding)
                     .children(text_size)

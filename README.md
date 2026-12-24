@@ -19,6 +19,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 - **macOS**: open null-term once and dismiss the warning, then choose **Open Anyway** in System Settings → Privacy & Security.
 - **Windows**: if SmartScreen appears, choose **More info** → **Run anyway**.
 
+## Broadcast input
+
+`Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. Those panes get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.
+
 ## Agents
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.

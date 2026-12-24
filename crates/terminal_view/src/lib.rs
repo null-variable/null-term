@@ -18,14 +18,16 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, PromptLevel, Render, ScrollDelta,
-    ScrollEvent, Styled, Subscription, Task, UTF16Selection, Window, actions, canvas, div, px, rgb,
+    ScrollEvent, Styled, Subscription, Task, UTF16Selection, WeakEntity, Window, actions, canvas,
+    div, px, rgb,
 };
 pub use grid::duration;
 use grid::{Cell, Grid};
 use input::Mouse;
 use ipc::Client;
 use mux_protocol::{
-    GridSize, Link, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextPoint, TextRange,
+    GridSize, Link, Modes, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextPoint,
+    TextRange,
 };
 use selection::{Selection, Unit};
 use std::{ops::Range, sync::Arc, time::Duration};
@@ -108,6 +110,8 @@ pub struct TerminalView {
     /// A `look`, and what `zoom` makes of it.
     zoomed: Option<(Arc<Appearance>, Arc<Appearance>)>,
     guard: Guard,
+    /// Get what the user types and pastes here too.
+    peers: Vec<WeakEntity<TerminalView>>,
 }
 
 /// Keeps input from a dangerous host until the user agrees.
@@ -189,6 +193,7 @@ impl TerminalView {
             zoom: 0.,
             zoomed: None,
             guard: Guard::Off,
+            peers: Vec::new(),
         };
         view.fetch_frame(window, cx);
         view
@@ -476,15 +481,18 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
-        let data = input::key(keystroke, self.grid.modes).or_else(|| {
-            // macOS would open its accent menu instead of repeating the key.
-            let repeats = event.is_held && !mods.control && !mods.platform;
-            let text = keystroke.key_char.as_ref().filter(|_| repeats)?;
-            Some(text.clone().into_bytes())
-        });
-        if let Some(data) = data {
+        let encode = |modes| {
+            input::key(keystroke, modes).or_else(|| {
+                // macOS would open its accent menu instead of repeating the key.
+                let repeats = event.is_held && !mods.control && !mods.platform;
+                let text = keystroke.key_char.as_ref().filter(|_| repeats)?;
+                Some(text.clone().into_bytes())
+            })
+        };
+        if let Some(data) = encode(self.grid.modes) {
             if self.may_type(window, cx) {
                 self.send_input(data, cx);
+                self.send_to_peers(encode, cx);
             }
             cx.stop_propagation();
         }
@@ -844,6 +852,25 @@ impl TerminalView {
         }
     }
 
+    /// Has these panes get what the user types and pastes here too, except dangerous ones.
+    pub fn set_peers(&mut self, peers: Vec<WeakEntity<TerminalView>>) {
+        self.peers = peers;
+    }
+
+    /// Encodes the input for each peer, whose program may have set other modes.
+    fn send_to_peers(&self, encode: impl Fn(Modes) -> Option<Vec<u8>>, cx: &mut Context<Self>) {
+        for peer in &self.peers {
+            // Fails for a pane that has closed.
+            let _ = peer.update(cx, |peer, cx| {
+                if peer.guard == Guard::Off
+                    && let Some(data) = encode(peer.grid.modes)
+                {
+                    peer.send_input(data, cx);
+                }
+            });
+        }
+    }
+
     fn is_locked(&self) -> bool {
         matches!(self.guard, Guard::Locked | Guard::Asking)
     }
@@ -918,6 +945,7 @@ impl TerminalView {
         if self.focus.is_focused(window) {
             if self.may_type(window, cx) {
                 self.send_input(text.0.clone().into_bytes(), cx);
+                self.send_to_peers(|_| Some(text.0.clone().into_bytes()), cx);
             }
         } else {
             cx.propagate();
@@ -945,8 +973,17 @@ impl TerminalView {
             return;
         }
         let confirm = cx.global::<Confirm>().0;
-        let Some(warning) = input::paste_warning(&text, self.grid.modes, confirm) else {
+        let peers = self.peers.iter().filter_map(|peer| peer.upgrade());
+        let mut modes = peers
+            .map(|peer| peer.read(cx).grid.modes)
+            .collect::<Vec<_>>();
+        modes.push(self.grid.modes);
+        let warning = modes
+            .into_iter()
+            .find_map(|modes| input::paste_warning(&text, modes, confirm));
+        let Some(warning) = warning else {
             self.send_input(input::paste(&text, self.grid.modes), cx);
+            self.send_to_peers(|modes| Some(input::paste(&text, modes)), cx);
             return;
         };
         let answer = window.prompt(
@@ -960,6 +997,7 @@ impl TerminalView {
             if answer.await == Ok(0) {
                 let _ = view.update(cx, |view, cx| {
                     view.send_input(input::paste(&text, view.grid.modes), cx);
+                    view.send_to_peers(|modes| Some(input::paste(&text, modes)), cx);
                 });
             }
         })
@@ -1119,7 +1157,9 @@ impl EntityInputHandler for TerminalView {
             cx.notify();
         }
         if !text.is_empty() && self.may_type(window, cx) {
-            self.send_input(text.replace('\n', "\r").into_bytes(), cx);
+            let data = text.replace('\n', "\r").into_bytes();
+            self.send_input(data.clone(), cx);
+            self.send_to_peers(|_| Some(data.clone()), cx);
         }
     }
 
