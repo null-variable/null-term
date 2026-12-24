@@ -3,6 +3,7 @@
 mod guess;
 mod report;
 mod rules;
+pub mod worktree;
 
 pub use guess::{Guess, Sign};
 pub use report::{Blocked, QUERY_REPLY, Records, Report, State, Status, is_query, parse, visible};

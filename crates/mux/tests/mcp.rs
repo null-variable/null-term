@@ -215,6 +215,7 @@ fn agents_read_their_own_pane_unasked() {
             "wait_for",
             "run_command",
             "create_pane",
+            "create_worktree",
             "send_input",
             "close_pane",
             "set_status",
@@ -308,6 +309,64 @@ fn resources_are_read_like_with_the_tools() {
     let changed: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(changed["method"], "notifications/resources/updated");
     assert_eq!(changed["params"]["uri"], screen(other));
+}
+
+#[test]
+fn agents_get_worktrees_once_the_user_allows_it() {
+    let dir = std::env::temp_dir().join(format!("nt-mcp-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("repo")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let repo = dir.join("repo");
+    let commit = "-c user.name=a -c user.email=a@b -c commit.gpgsign=false \
+                  commit -q --allow-empty -m first";
+    for arguments in ["init -q", commit] {
+        let mut git = std::process::Command::new("git");
+        git.current_dir(&repo).args(arguments.split_whitespace());
+        assert!(git.status().unwrap().success());
+    }
+    let (socket, client, events) = start("tree");
+    let (own, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+
+    for wrong in [
+        json!({ "branch": "a b", "cwd": repo }),
+        json!({ "branch": "a", "cwd": "/" }),
+        json!({ "branch": "a", "cwd": repo, "command": "" }),
+    ] {
+        let result = agent.call("create_worktree", wrong.clone());
+        assert!(result.is_err(), "{wrong}");
+    }
+    assert!(waiting(&client).is_empty());
+
+    let path = dir.join("repo-worktrees/feat-x");
+    let wanted = json!({ "branch": "feat/x", "cwd": repo, "command": "git branch; exec cat" });
+    agent.start("create_worktree", wanted.clone());
+    let request = next_request(&events);
+    assert_eq!(request.pane, Some(own));
+    let detail = format!(
+        "Create the branch feat/x from {}\nIn {}\nThen run:\ngit branch; exec cat",
+        repo.display(),
+        path.display()
+    );
+    assert_eq!(request.detail, detail);
+    decide(request.id, Decision::Deny).unwrap();
+    assert!(agent.result().is_err());
+    assert!(!path.exists());
+
+    agent.start("create_worktree", wanted);
+    decide(next_request(&events).id, Decision::AllowOnce).unwrap();
+    let result = agent.result().unwrap();
+    assert_eq!(result["path"], json!(path));
+    assert_eq!(result["branch"], "feat/x");
+    assert!(path.join(".git").exists());
+    let pane = result["pane"].as_u64().unwrap();
+    let wait = json!({ "pane": pane, "output": r"\* feat/x" });
+    agent.start("wait_for", wait);
+    decide(next_request(&events).id, Decision::AllowOnce).unwrap();
+    agent.result().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

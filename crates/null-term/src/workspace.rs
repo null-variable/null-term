@@ -552,7 +552,7 @@ impl Workspace {
             let browsed = browsed.filter(|_| has_files);
             let folder = browsed.and_then(|browsed| read_folder(&browsed));
             let folder = folder.or_else(|| has_files.then(|| read_folder(&dir))?);
-            Some((bars::git_branch(&dir), folder))
+            Some((agent::worktree::branch(&dir), folder))
         };
         let search = cx.background_executor().spawn(search);
         self._folder_search = cx.spawn(async move |this, cx| {

@@ -5,6 +5,7 @@ mod output;
 mod resources;
 mod run;
 mod watch;
+mod worktree;
 
 use crate::{Mux, NewPane, agent_status, audit::Record, pane::Pane, permission::Wanted};
 use ipc::Stream;
@@ -309,6 +310,7 @@ impl Server {
             "wait_for" => self.wait_for(parse(arguments)?).await,
             "run_command" => self.run_command(parse(arguments)?).await,
             "create_pane" => self.create_pane(parse(arguments)?).await,
+            "create_worktree" => self.create_worktree(parse(arguments)?).await,
             "send_input" => self.send_input(parse(arguments)?).await,
             "close_pane" => self.close_pane(parse(arguments)?).await,
             "set_status" => {
@@ -781,6 +783,37 @@ fn tools() -> Vec<Tool> {
             &[],
         )
         .with_annotations(reports()),
+        tool(
+            "create_worktree",
+            "Creates a git branch with a worktree of its own, next to the repository, and opens a \
+             tab there. Use it to let another agent work in parallel. The user may have to allow \
+             it, which can take minutes. Does not wait for the command: use \"wait_for\".",
+            json!({
+                "branch": {
+                    "type": "string",
+                    "description": "The name of the new branch. It starts from the commit that is \
+                                    checked out in \"cwd\".",
+                },
+                "command": {
+                    "type": "string",
+                    "maxLength": run::MAX_COMMAND_CHARS,
+                    "description": "What to run there, such as an agent with its task. By default \
+                                    the user's shell.",
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "An absolute path in the repository. By default the directory \
+                                    of the shell in your pane, if it is known.",
+                },
+            }),
+            &["branch"],
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(true),
+        ),
         tool(
             "send_input",
             "Types text into a pane and then presses keys. The user may have to allow it, which \

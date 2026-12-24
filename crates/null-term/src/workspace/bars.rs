@@ -16,10 +16,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use mux_protocol::{AgentState, PaneId};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 use terminal_view::{CopyCommandOutput, InsertCommand};
 
 pub const STATUS_BAR_HEIGHT: f32 = 26.;
@@ -653,49 +650,5 @@ pub fn short_path(path: &Path) -> String {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => Path::new("~").join(rest).display().to_string(),
         None => path.display().to_string(),
-    }
-}
-
-/// The branch that is checked out in the repository around `dir`, or the start of the commit.
-pub(super) fn git_branch(dir: &Path) -> Option<String> {
-    let git = dir
-        .ancestors()
-        .map(|dir| dir.join(".git"))
-        .find(|git| git.exists())?;
-    // A worktree has a file that tells where its directory is.
-    let git = match fs::read_to_string(&git) {
-        Ok(text) => git
-            .parent()?
-            .join(PathBuf::from(text.strip_prefix("gitdir:")?.trim())),
-        Err(_) => git,
-    };
-    let head = fs::read_to_string(git.join("HEAD")).ok()?;
-    let head = head.trim();
-    match head.strip_prefix("ref: refs/heads/") {
-        Some(branch) => Some(branch.to_owned()),
-        None => head.get(..7).map(str::to_owned),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_branch_is_found_from_folders_and_worktrees() {
-        let dir = std::env::temp_dir().join(format!("nt-branch-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let (inner, tree) = (dir.join("repo/src"), dir.join("tree"));
-        fs::create_dir_all(&inner).unwrap();
-        fs::create_dir_all(dir.join("repo/.git/worktrees/tree")).unwrap();
-        fs::create_dir_all(&tree).unwrap();
-        fs::write(dir.join("repo/.git/HEAD"), "ref: refs/heads/feat/ui\n").unwrap();
-        assert_eq!(git_branch(&inner).as_deref(), Some("feat/ui"));
-
-        fs::write(tree.join(".git"), "gitdir: ../repo/.git/worktrees/tree\n").unwrap();
-        let head = dir.join("repo/.git/worktrees/tree/HEAD");
-        fs::write(head, "0123456789abcdef\n").unwrap();
-        assert_eq!(git_branch(&tree).as_deref(), Some("0123456"));
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

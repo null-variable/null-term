@@ -454,7 +454,7 @@ enum End {
 }
 
 /// The user has to see all of what is going to run.
-fn check_command(command: &str) -> Result<(), MuxError> {
+pub fn check_command(command: &str) -> Result<(), MuxError> {
     let shown = command.replace(['\n', '\t'], "");
     if command.trim().is_empty() {
         return Err(invalid("command", "is empty"));
