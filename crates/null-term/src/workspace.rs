@@ -123,6 +123,10 @@ pub struct Workspace {
     disconnected: bool,
     /// Whether a question about closing is open, which takes the keyboard from the window.
     asking: bool,
+    /// Whether the user closed the window, which then goes away with its last tab.
+    closing: bool,
+    /// Has the keyboard while there are no tabs, so that shortcuts still work.
+    no_tabs: FocusHandle,
     palette: Option<OpenPalette>,
     /// Whether the update's badge shows its details.
     update_open: bool,
@@ -222,6 +226,8 @@ impl Workspace {
             opening: None,
             disconnected: false,
             asking: false,
+            closing: false,
+            no_tabs: cx.focus_handle(),
             palette: None,
             update_open: false,
             update_later: false,
@@ -459,6 +465,8 @@ impl Workspace {
                     window.focus(&focus, cx);
                 }
             }
+        } else if self.palette.is_none() && self.settings.is_none() {
+            window.focus(&self.no_tabs, cx);
         }
         self.find_branch(cx);
         self.show_title(window, cx);
@@ -737,13 +745,39 @@ impl Workspace {
     }
 
     /// Closes the panes instead, after which the mux's layout closes the window.
-    fn should_close(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.disconnected {
-            let tabs = self.tabs.list().iter();
-            let panes = tabs.flat_map(|tab| tab.layout.panes()).collect();
-            self.close(panes, window, cx);
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let tabs = self.tabs.list().iter();
+        let panes: Vec<_> = tabs.flat_map(|tab| tab.layout.panes()).collect();
+        if self.disconnected || panes.is_empty() {
+            return true;
         }
-        self.disconnected
+        self.closing = true;
+        self.close(panes, window, cx);
+        false
+    }
+
+    /// In place of the terminals while there are none.
+    fn no_tabs(&self, shades: &Shades) -> impl IntoElement + use<> {
+        div()
+            .debug_selector(|| "no-tabs".into())
+            .track_focus(&self.no_tabs)
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(text(13., shades.muted, "No open sessions"))
+            .child(
+                main_button("open-first-tab", "New Session", shades).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(NewTab), cx);
+                }),
+            )
+    }
+
+    /// Whether the window goes away with its last tab.
+    pub fn is_closing(&self) -> bool {
+        self.closing
     }
 
     fn split(&mut self, dir: SplitDir, window: &mut Window, cx: &mut Context<Self>) {
@@ -768,9 +802,13 @@ impl Workspace {
             let _ = reply.send(result);
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Err(MuxError::Busy { .. })) = response.await else {
+            let Ok(Err(error)) = response.await else {
                 return;
             };
+            if !matches!(error, MuxError::Busy { .. }) {
+                let _ = this.update(cx, |this, _| this.closing = false);
+                return;
+            }
             let answer = this.update_in(cx, |this, window, cx| {
                 this.asking = true;
                 window.prompt(
@@ -785,6 +823,7 @@ impl Workspace {
             let answer = answer.await;
             let _ = this.update(cx, |this, _| {
                 this.asking = false;
+                this.closing &= answer == Ok(0);
                 if answer == Ok(0) {
                     let force = true;
                     this.client
@@ -1389,7 +1428,8 @@ impl Render for Workspace {
             .min_w_0()
             .overflow_hidden()
             .children(panes)
-            .children(grips);
+            .children(grips)
+            .children(self.tabs.active().is_none().then(|| self.no_tabs(&shades)));
         let disconnected = "Lost the connection to the mux. Restart null-term to continue.";
         let notices = [
             settings::problem(cx),
@@ -1595,10 +1635,14 @@ mod tests {
             if windows.len() == count {
                 return windows;
             }
+            let open = windows.len();
             for window in windows {
                 confirm_closing(&mut VisualTestContext::from_window(window, cx));
             }
-            assert!(start.elapsed() < PATIENCE, "wanted {count} windows");
+            assert!(
+                start.elapsed() < PATIENCE,
+                "wanted {count} windows, got {open}"
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1611,6 +1655,18 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, _| window.activate_window());
         (workspace, cx)
+    }
+
+    /// Call once the mux has ended. A layout that still has tabs would open the window again.
+    fn remove_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let start = Instant::now();
+        while !workspace.read_with(cx, |this, _| this.tabs.list().is_empty()) {
+            assert!(start.elapsed() < PATIENCE, "the tabs are still there");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 
     /// Opens the GUI on a mux of its own.
@@ -2640,8 +2696,7 @@ mod tests {
 
             client.call(Request::Shutdown).unwrap();
             mux.join().unwrap();
-            cx.update(|window, _| window.remove_window());
-            cx.run_until_parked();
+            remove_window(&workspace, cx);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2700,8 +2755,7 @@ mod tests {
 
             client.call(Request::Shutdown).unwrap();
             mux.join().unwrap();
-            cx.update(|window, _| window.remove_window());
-            cx.run_until_parked();
+            remove_window(&workspace, cx);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2827,9 +2881,37 @@ mod tests {
             cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
             wait_for(&workspace, cx, &[left], (0, 0));
         }
-        // Closing the last pane closes the window.
+        // Closing the last pane leaves an empty window.
         cx.simulate_keystrokes(key("cmd-w", "ctrl-shift-w"));
-        wait_for_windows(cx, 0);
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            confirm_closing(cx);
+            if workspace.read_with(cx, |this, _| this.tabs.list().is_empty()) {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "the last tab did not close");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // The window stays, and its shortcuts still work.
+        wait_for_windows(cx, 1);
+        assert!(cx.debug_bounds("no-tabs").is_some());
+        cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&workspace, cx, &[1], (0, 0));
+        assert!(cx.debug_bounds("no-tabs").is_none());
+
+        // Closing the window itself still ends it with its tabs.
+        assert!(!cx.simulate_close());
+        let start = Instant::now();
+        while !cx.windows().is_empty() {
+            cx.run_until_parked();
+            if !cx.windows().is_empty() {
+                confirm_closing(cx);
+            }
+            assert!(start.elapsed() < PATIENCE, "the window did not close");
+            thread::sleep(Duration::from_millis(10));
+        }
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

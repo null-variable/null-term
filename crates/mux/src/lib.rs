@@ -118,8 +118,9 @@ impl State {
     }
 
     fn check_window(&self, window: Option<WindowId>) -> Result<(), MuxError> {
-        let exists = |window| self.tabs.iter().any(|tab| tab.window == window);
-        if window.is_none_or(|window| window == QUICK_WINDOW || exists(window)) {
+        // Only the GUI knows about a window whose last tab has closed.
+        let was_given = |window| window <= self.next_id;
+        if window.is_none_or(|window| window == QUICK_WINDOW || was_given(window)) {
             return Ok(());
         }
         Err(MuxError::InvalidArgument {

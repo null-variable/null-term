@@ -321,6 +321,15 @@ impl Windows {
                 None => layout.push((tab.window, vec![tab])),
             }
         }
+        // The user can have closed a window that had no tabs left.
+        self.open
+            .retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
+        // Closing the last tab leaves its window, so that it does not quit.
+        if layout.iter().all(|(id, _)| *id == QUICK_WINDOW)
+            && let Some(id) = self.window_to_keep(cx)
+        {
+            layout.push((id, Vec::new()));
+        }
         // New windows open before old ones close, because closing the last window quits.
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
             .into_iter()
@@ -338,12 +347,21 @@ impl Windows {
             }
         }
         // The last program was in the hidden quick terminal, so no closing window quits.
-        if is_empty && gone.is_empty() {
+        if is_empty && gone.is_empty() && self.open.is_empty() {
             cx.update(|cx| cx.quit());
         }
         for (_, handle) in gone {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
+    }
+
+    fn window_to_keep(&self, cx: &mut AsyncApp) -> Option<WindowId> {
+        let mut windows = self.open.iter().filter(|(id, _)| *id != QUICK_WINDOW);
+        let kept = windows.find(|(_, handle)| {
+            let closing = handle.update(cx, |workspace, _, _| workspace.is_closing());
+            closing.is_ok_and(|closing| !closing)
+        });
+        kept.map(|(id, _)| *id)
     }
 
     /// After a failure, the next layout change tries again.
