@@ -261,7 +261,7 @@ impl Default for Window {
             size: [960., 640.],
             position: None,
             border: WindowBorder::default(),
-            titlebar: Titlebar::Native,
+            titlebar: Titlebar::Integrated,
             padding_color: None,
         }
     }

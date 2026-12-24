@@ -1,11 +1,17 @@
-//! The window's content: a tab bar and the active tab's panes.
+//! The window's content: the active tab's panes, with the bars and panels around them.
+
+mod bars;
 
 use crate::{
+    agent_panel::agent_panel,
+    chrome::{NotReady, Shades, badge, button, dot, main_button, text},
+    file_panel::file_panel,
     notifications,
     palette::{Palette, PaletteEvent},
     picture,
     quick::{self, Order},
     settings::{self, Settings},
+    settings_screen::settings_screen,
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     update::{self, Status, Update},
     windows::{Program, Programs},
@@ -14,17 +20,18 @@ use config::{Appearance, Host, TabBarPosition, TabWidth, Titlebar};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge, StatefulInteractiveElement,
-    Styled, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    actions, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
+    Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, actions, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
 use ipc::Client;
 use mux_protocol::{
     Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget, SplitDir, Tab,
     TabId, WindowId, WindowMode, WindowState,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use terminal_view::TerminalView;
 
 actions!(
@@ -47,7 +54,11 @@ actions!(
         SelectTheme,
         NextTheme,
         PreviousTheme,
-        OpenSettings
+        ToggleSidebar,
+        ToggleFilePanel,
+        ToggleAgentPanel,
+        OpenSettings,
+        OpenSettingsFile
     ]
 );
 
@@ -70,7 +81,10 @@ struct DividerDrag {
 /// How wide the area around a divider that takes the mouse is.
 const DIVIDER_GRIP: f32 = 7.;
 pub const DEFAULT_TITLE: &str = "null-term";
-pub const TAB_BAR_HEIGHT: f32 = 32.;
+pub const TAB_BAR_HEIGHT: f32 = 40.;
+const QUICK_HEADER_HEIGHT: f32 = 28.;
+/// How long the window tells that a feature is not there yet.
+const TOAST_TIME: Duration = Duration::from_secs(3);
 /// What the window buttons of macOS take of a tab bar in place of the title bar.
 const MAC_BUTTONS_WIDTH: f32 = 80.;
 /// What always stays free in such a tab bar to drag the window with.
@@ -116,6 +130,32 @@ pub struct Workspace {
     update_later: bool,
     /// What the window was last told to show behind it.
     backdrop: WindowBackgroundAppearance,
+    sidebar: bool,
+    panel: Option<Panel>,
+    settings: Option<OpenSettingsScreen>,
+    /// For the sidebar, read when it opens and when the settings change.
+    hosts: Vec<Host>,
+    /// Of the repository that the focused pane is in.
+    branch: Option<String>,
+    _branch_search: Task<()>,
+    /// The feature that the user tried although it is not there yet.
+    not_ready: Option<SharedString>,
+    _toast: Task<()>,
+}
+
+/// What is right of the terminals.
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Files,
+    Agent,
+}
+
+struct OpenSettingsScreen {
+    focus: FocusHandle,
+    /// What had the keyboard before.
+    previous: Option<FocusHandle>,
+    /// The names of all themes, and of the one in use.
+    themes: (Vec<String>, String),
 }
 
 struct OpenPalette {
@@ -130,6 +170,8 @@ struct PaneView {
     program: Program,
     /// Asked for attention in a hidden tab, which shows a mark until it is opened.
     attention: bool,
+    /// The exit code and the milliseconds of the last command, if the shell tells.
+    last_command: Option<(Option<i64>, u64)>,
     _focus: Subscription,
 }
 
@@ -148,6 +190,12 @@ impl Workspace {
         cx.observe_global_in::<Settings>(window, |this, window, cx| {
             this.apply_looks(cx);
             this.show_title(window, cx);
+            if this.sidebar {
+                this.hosts = settings::hosts(cx);
+            }
+            if let Some(screen) = &mut this.settings {
+                screen.themes = settings::themes(cx);
+            }
         })
         .detach();
         cx.observe_global::<Update>(|_, cx| cx.notify()).detach();
@@ -178,6 +226,14 @@ impl Workspace {
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
+            sidebar: false,
+            panel: None,
+            settings: None,
+            hosts: Vec::new(),
+            branch: None,
+            _branch_search: Task::ready(()),
+            not_ready: None,
+            _toast: Task::ready(()),
         };
         this.set_tabs(tabs, programs, window, cx);
         this
@@ -219,6 +275,7 @@ impl Workspace {
             Some(Event::CwdChanged { pane, cwd }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.cwd = Some(cwd.clone());
+                    self.find_branch(cx);
                     self.apply_looks(cx);
                     self.show_title(window, cx);
                     cx.notify();
@@ -233,8 +290,20 @@ impl Workspace {
                 }
             }
             Some(Event::Notify { pane, .. }) => self.ask_attention(*pane, cx),
-            // Only a notification, as every command would mark its tab.
-            Some(Event::CommandFinished { .. }) => {}
+            // Does not ask for attention, as every command would mark its tab.
+            Some(Event::CommandFinished {
+                pane,
+                exit_code,
+                duration_ms,
+                ..
+            }) => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.last_command = Some((*exit_code, *duration_ms));
+                    // The command may have switched to another one.
+                    self.find_branch(cx);
+                    cx.notify();
+                }
+            }
             Some(Event::ClipboardStore { pane, text }) => {
                 if self.panes.contains_key(pane) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -341,6 +410,7 @@ impl Workspace {
         // Clicking a pane focuses it without going through `show_active`.
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, window, cx| {
             this.tabs.focus(pane);
+            this.find_branch(cx);
             this.apply_looks(cx);
             this.show_title(window, cx);
             cx.notify();
@@ -349,6 +419,7 @@ impl Workspace {
             view,
             program,
             attention: false,
+            last_command: None,
             _focus: focus,
         };
         self.panes.insert(pane, view);
@@ -382,14 +453,171 @@ impl Workspace {
             }
             if let Some(pane) = self.panes.get(&tab.focused) {
                 let focus = pane.view.focus_handle(cx);
-                // The palette or the pane's find bar may have the keyboard.
-                if self.palette.is_none() && !focus.contains_focused(window, cx) {
+                // The palette, the settings or the pane's find bar may have the keyboard.
+                let is_covered = self.palette.is_some() || self.settings.is_some();
+                if !is_covered && !focus.contains_focused(window, cx) {
                     window.focus(&focus, cx);
                 }
             }
         }
+        self.find_branch(cx);
         self.show_title(window, cx);
         cx.notify();
+    }
+
+    /// Call when the focused pane or its directory may have changed.
+    fn find_branch(&mut self, cx: &mut Context<Self>) {
+        let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
+        // The directory of a host is not one of this computer.
+        let program = pane.map(|pane| &pane.program);
+        let program = program.filter(|program| program.host.is_none());
+        let dir = program.and_then(|program| program.cwd.clone());
+        let search = async move { bars::git_branch(&dir?) };
+        let search = cx.background_executor().spawn(search);
+        self._branch_search = cx.spawn(async move |this, cx| {
+            let branch = search.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.branch != branch {
+                    this.branch = branch;
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = !self.sidebar;
+        if self.sidebar {
+            self.hosts = settings::hosts(cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.panel = (self.panel != Some(panel)).then_some(panel);
+        cx.notify();
+    }
+
+    fn show_not_ready(&mut self, feature: &SharedString, cx: &mut Context<Self>) {
+        self.not_ready = Some(feature.clone());
+        self._toast = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                this.not_ready = None;
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let focus = cx.focus_handle();
+        let previous = window.focused(cx);
+        window.focus(&focus, cx);
+        self.settings = Some(OpenSettingsScreen {
+            focus,
+            previous,
+            themes: settings::themes(cx),
+        });
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.settings.take().and_then(|screen| screen.previous);
+        if let Some(previous) = previous {
+            window.focus(&previous, cx);
+        }
+        // The pane that had the keyboard may be gone or hidden by now.
+        self.show_active(window, cx);
+    }
+
+    fn settings_screen(
+        &self,
+        shades: &Shades,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let screen = self.settings.as_ref()?;
+        let look = terminal_view::appearance(cx);
+        let has_buttons = self.titlebar == Titlebar::Integrated
+            && cfg!(target_os = "macos")
+            && !window.is_fullscreen();
+        let buttons = has_buttons.then(|| div().flex_none().w(px(MAC_BUTTONS_WIDTH - 14.)));
+        let top = window_grip()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(TAB_BAR_HEIGHT))
+            .px(px(14.))
+            .bg(shades.bar)
+            .border_b_1()
+            .border_color(shades.border)
+            .children(buttons)
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Settings · Appearance"),
+            )
+            .child(
+                button("settings-file", "Open config.toml", shades)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| settings::open(cx)),
+            )
+            .child(
+                main_button("settings-done", "Done", shades)
+                    .debug_selector(|| "settings-done".into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
+            );
+        let keys = cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                this.close_settings(window, cx);
+            }
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .track_focus(&screen.focus)
+                .on_key_down(keys)
+                .child(settings_screen(&look, shades, top, &screen.themes)),
+        )
+    }
+
+    /// In place of a title bar and a status bar.
+    fn quick_header(&self, shades: &Shades, cx: &App) -> gpui::Div {
+        let hotkey = settings::quick_terminal(cx).hotkey;
+        let key = text(10.5, shades.muted, hotkey)
+            .px(px(5.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(shades.border);
+        let title = self.tabs.active().map(|tab| self.title(tab, cx));
+        let title = title.unwrap_or_default();
+        div()
+            .debug_selector(|| "quick-header".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(QUICK_HEADER_HEIGHT))
+            .px(px(14.))
+            .bg(shades.bar)
+            .border_b_1()
+            .border_color(shades.border)
+            .child(text(11.5, shades.muted, "Quick Terminal"))
+            .child(key)
+            .child(
+                text(11.5, shades.muted, title)
+                    .min_w_0()
+                    .truncate()
+                    .ml_auto(),
+            )
     }
 
     fn show_title(&self, window: &mut Window, cx: &App) {
@@ -671,6 +899,7 @@ impl Workspace {
     fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let appearance = terminal_view::appearance(cx);
         let colors = &appearance.colors;
+        let shades = Shades::new(colors);
         let at_bottom = self.tab_bar_position(cx) == TabBarPosition::Bottom;
         let is_titlebar = self.titlebar == Titlebar::Integrated;
         let is_fullscreen = window.is_fullscreen();
@@ -724,6 +953,16 @@ impl Workspace {
                 let color = look.tab_bar.color?;
                 color.resolve(pane.program.cwd.as_deref(), &look.colors)
             });
+            let color = color.or(is_active.then_some(colors.accent));
+            let danger = focused.is_some_and(|pane| settings::is_dangerous(&pane.program, cx));
+            let is_remote = focused.is_some_and(|pane| pane.program.host.is_some());
+            let state = match () {
+                _ if attention => shades.yellow,
+                _ if danger => shades.red,
+                _ if is_remote => shades.green,
+                _ if is_active => shades.accent,
+                _ => shades.dim,
+            };
             let line = color.map(|color| {
                 let line = div().absolute().left_0().right_0().h(px(2.)).bg(rgb(color));
                 if at_bottom {
@@ -754,17 +993,10 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(index, window, cx);
                 }))
-                .when(attention, |tab| {
-                    tab.child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(colors.accent)),
-                    )
-                })
+                .child(dot(state))
                 .children(line)
                 .child(div().flex_auto().truncate().child(self.title(tab, cx)))
+                .children(danger.then(|| badge("PROD", shades.red)))
                 .child(
                     div()
                         .id(("close-tab", tab.id))
@@ -791,7 +1023,7 @@ impl Workspace {
                 }
             })
             .border_color(rgb(colors.border))
-            .text_size(px(12.))
+            .text_size(px(12.5))
             .text_color(rgb(colors.muted))
             .children(mac_buttons)
             .children(tabs)
@@ -807,6 +1039,7 @@ impl Workspace {
                     .child("+"),
             )
             .children(grip)
+            .child(self.title_end(&shades, cx).ml_auto())
             .children(buttons.into_iter().flatten())
     }
 }
@@ -888,7 +1121,9 @@ fn background(look: &Appearance) -> Background {
     background.opacity(look.window.opacity)
 }
 
-const PANE_TITLE_HEIGHT: f32 = 22.;
+const PANE_TITLE_HEIGHT: f32 = 26.;
+/// Narrower panes have no room for buttons next to their title.
+const PANE_ACTIONS_COLS: u16 = 60;
 
 impl Workspace {
     /// Over the bottom right corner, so that an update does not resize the terminals.
@@ -1000,7 +1235,7 @@ impl Workspace {
             div()
                 .absolute()
                 .right(px(8.))
-                .bottom(px(8.))
+                .bottom(px(bars::STATUS_BAR_HEIGHT + 8.))
                 .occlude()
                 .flex()
                 .flex_col()
@@ -1030,6 +1265,8 @@ impl Render for Workspace {
         }
         let divider = appearance.pane.divider;
         let divider_color = appearance.pane.divider_color.unwrap_or(colors.border);
+        let shades = Shades::new(colors);
+        let is_quick = self.id == QUICK_WINDOW;
         let focused = self.focused_pane();
         let is_split = places.len() > 1;
         // Over everything else, so that moving the focus does not resize the terminals.
@@ -1057,8 +1294,10 @@ impl Render for Workspace {
         }
         let places = places.into_iter().zip(pictures);
         let panes = places.filter_map(|((id, at, look), picture)| {
-            let PaneView { view, program, .. } = self.panes.get(&id)?;
-            let title = (is_split && !look.pane.title.is_empty()).then(|| {
+            let pane = self.panes.get(&id)?;
+            let PaneView { view, program, .. } = pane;
+            let has_header = is_split || !is_quick;
+            let title = has_header.then(|| {
                 let Program {
                     title,
                     name,
@@ -1068,22 +1307,12 @@ impl Render for Workspace {
                 let title = look
                     .pane
                     .title(title, name, cwd.as_deref(), host.as_deref());
-                let is_blank = title.trim().is_empty();
-                div()
-                    .debug_selector(|| "pane-title".into())
-                    .flex_none()
-                    .h(px(PANE_TITLE_HEIGHT))
-                    .line_height(px(PANE_TITLE_HEIGHT))
-                    .px_2()
-                    .truncate()
-                    .text_size(px(12.))
-                    .bg(rgb(look.colors.tab_bar))
-                    .text_color(rgb(look.colors.foreground))
-                    .child(if is_blank {
-                        DEFAULT_TITLE.into()
-                    } else {
-                        title
-                    })
+                let title = Some(title).filter(|title| !title.trim().is_empty());
+                let shades = Shades::new(&look.colors);
+                let size = view.read(cx).size();
+                let has_room = size.is_some_and(|size| size.cols >= PANE_ACTIONS_COLS);
+                let has_actions = has_room && Some(id) == focused;
+                bars::pane_header(pane, title, has_actions, &shades)
             });
             // Over the pane, so that moving the focus does not resize the terminal.
             let border = (is_split && Some(id) == focused).then(|| {
@@ -1157,7 +1386,7 @@ impl Render for Workspace {
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag_divider(event, cx)))
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
             .overflow_hidden()
             .children(panes)
             .children(grips);
@@ -1170,6 +1399,15 @@ impl Render for Workspace {
         let shown = self.tabs.list().len() > 1 && position != TabBarPosition::Hidden;
         let shown = shown || self.titlebar == Titlebar::Integrated;
         let tab_bar = shown.then(|| self.tab_bar(window, cx));
+        let quick_header = is_quick.then(|| self.quick_header(&shades, cx));
+        let sidebar = self.sidebar.then(|| self.sidebar(&shades, cx));
+        let font = SharedString::from(appearance.font.family.clone());
+        let panel = self.panel.map(|panel| match panel {
+            Panel::Files => file_panel(&shades).into_any_element(),
+            Panel::Agent => agent_panel(&font, &shades).into_any_element(),
+        });
+        let status_bar = (!is_quick).then(|| self.status_bar(&shades, window, cx));
+        let settings_screen = self.settings_screen(&shades, window, cx);
         let (above, below) = match position {
             TabBarPosition::Bottom => (None, tab_bar),
             _ => (tab_bar, None),
@@ -1229,9 +1467,31 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|_, _: &NextTheme, _, cx| settings::cycle_theme(1, cx)))
             .on_action(cx.listener(|_, _: &PreviousTheme, _, cx| settings::cycle_theme(-1, cx)))
-            .on_action(cx.listener(|_, _: &OpenSettings, _, cx| settings::open(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &OpenSettingsFile, _, cx| settings::open(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleFilePanel, _, cx| {
+                this.toggle_panel(Panel::Files, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| {
+                this.toggle_panel(Panel::Agent, cx);
+            }))
+            .on_action(cx.listener(|this, NotReady(feature): &NotReady, _, cx| {
+                this.show_not_ready(feature, cx);
+            }))
+            .children(quick_header)
             .children(above)
-            .child(panes)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(sidebar)
+                    .child(panes)
+                    .children(panel),
+            )
             .children(below)
             .children(notices.into_iter().flatten().chain(problems).map(|notice| {
                 div()
@@ -1243,10 +1503,13 @@ impl Render for Workspace {
                     .text_size(px(12.))
                     .child(notice)
             }))
+            .children(status_bar)
             .children(self.update_badge(cx))
+            .children(settings_screen)
             .children(window_border)
             .children(resize_grips(window))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
+            .children(self.toast(&shades))
     }
 }
 
@@ -1270,6 +1533,8 @@ mod tests {
     /// Only a failing test waits this long. On a busy machine a shell can take over 20 seconds to
     /// start.
     const PATIENCE: Duration = Duration::from_secs(60);
+    /// Where the first terminal starts.
+    const TOP: f32 = TAB_BAR_HEIGHT + PANE_TITLE_HEIGHT;
 
     fn key(on_mac: &'static str, elsewhere: &'static str) -> &'static str {
         if cfg!(target_os = "macos") {
@@ -2011,13 +2276,13 @@ mod tests {
         cx.dispatch_action(NextTheme);
         assert_eq!(background(cx), dark);
 
-        // Opening the settings leaves a file as it is, and creates a missing one.
+        // Opening the settings file leaves a file as it is, and creates a missing one.
         let saved = std::fs::read_to_string(&file).unwrap();
-        cx.simulate_keystrokes(key("cmd-,", "ctrl-,"));
+        cx.dispatch_action(OpenSettingsFile);
         assert_eq!(cx.opened_path(), Some(file.clone()));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
         std::fs::remove_file(&file).unwrap();
-        cx.simulate_keystrokes(key("cmd-,", "ctrl-,"));
+        cx.dispatch_action(OpenSettingsFile);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
 
         client.call(Request::Shutdown).unwrap();
@@ -2038,7 +2303,7 @@ mod tests {
         client.call(Request::Input { pane, data }).unwrap();
         wait_for_text(&client, pane, "https://example.com/a", cx);
 
-        let at = point(px(60.), px(20.));
+        let at = point(px(60.), px(TOP + 20.));
         cx.simulate_click(at, Modifiers::none());
         assert_eq!(cx.opened_url(), None);
         let held = cx.update(|_, cx| Modifiers::secondary_key(cx));
@@ -2174,7 +2439,7 @@ mod tests {
         let select_and_press = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             // On the first line. Dragging in the padding above it would scroll.
-            let at = |x: f32| point(gpui::px(x), gpui::px(20.));
+            let at = |x: f32| point(gpui::px(x), gpui::px(TOP + 20.));
             cx.simulate_mouse_down(at(1.), MouseButton::Left, Modifiers::none());
             cx.simulate_mouse_move(at(200.), MouseButton::Left, Modifiers::none());
             cx.simulate_mouse_up(at(200.), MouseButton::Left, Modifiers::none());
@@ -2202,10 +2467,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn panels_open_and_tell_what_is_not_ready(cx: &mut TestAppContext) {
+        let (client, mux) = start("panels", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        assert!(cx.debug_bounds("status-bar").is_some());
+        for (button, part) in [
+            ("toggle-sidebar", "sidebar"),
+            ("toggle-files", "file-panel"),
+            ("toggle-agent", "agent-panel"),
+        ] {
+            assert!(cx.debug_bounds(part).is_none(), "{part}");
+            click(button, cx);
+            assert!(cx.debug_bounds(part).is_some(), "{part}");
+        }
+        // Only one of them fits next to the terminals.
+        assert!(cx.debug_bounds("file-panel").is_none());
+        assert!(cx.debug_bounds("preview-notice").is_some());
+
+        assert!(cx.debug_bounds("not-ready").is_none());
+        click("status-mcp", cx);
+        assert!(cx.debug_bounds("not-ready").is_some());
+        cx.executor().advance_clock(TOAST_TIME);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("not-ready").is_none());
+
+        cx.simulate_keystrokes(key("cmd-,", "ctrl-,"));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-screen").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-screen").is_none());
+        // The terminal has the keyboard again.
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn the_tab_bar_goes_where_the_settings_say(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("nt-tab-bar-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let config = "appearance.profiles.default.tab_bar = \
+        let config = "appearance.profiles.default.window.titlebar = \"native\"\n\
+                      appearance.profiles.default.tab_bar = \
                       { position = \"bottom\", width = \"full\", title = \"here: {cwd_short}\" }";
         std::fs::write(dir.join("config.toml"), config).unwrap();
         let (client, mux) = start("tab-bar", cx);
@@ -2232,11 +2545,17 @@ mod tests {
         // Where the first tab would be at the top is a pane now.
         cx.simulate_click(point(px(20.), px(16.)), Modifiers::none());
         wait_for(&workspace, cx, &[1, 1], (1, 0));
-        cx.simulate_click(point(px(20.), height - px(16.)), Modifiers::none());
+        cx.simulate_click(
+            point(px(20.), height - px(bars::STATUS_BAR_HEIGHT + 16.)),
+            Modifiers::none(),
+        );
         wait_for(&workspace, cx, &[1, 1], (0, 0));
         // Two tabs share the bar, so the second one starts in the middle.
         let width = cx.update(|window, _| window.viewport_size().width);
-        let second = point(width * 0.5 + px(20.), height - px(16.));
+        let second = point(
+            width * 0.5 + px(20.),
+            height - px(bars::STATUS_BAR_HEIGHT + 16.),
+        );
         cx.simulate_click(second, Modifiers::none());
         wait_for(&workspace, cx, &[1, 1], (1, 0));
 
@@ -2257,7 +2576,7 @@ mod tests {
         let (workspace, mut cx) = enter(window, cx);
         let cx = &mut cx;
         wait_for(&workspace, cx, &[1], (0, 0));
-        assert!(cx.debug_bounds("pane-title").is_none());
+        assert!(cx.debug_bounds("pane-title").is_some());
 
         cx.simulate_keystrokes(key("cmd-d", "ctrl-shift-d"));
         wait_for(&workspace, cx, &[2], (0, 1));
@@ -2266,7 +2585,7 @@ mod tests {
         // The terminals get the rest of the height.
         let (height, scale) =
             cx.update(|window, _| (window.viewport_size().height, window.scale_factor()));
-        let room = f32::from(height) - PANE_TITLE_HEIGHT;
+        let room = f32::from(height) - TOP - bars::STATUS_BAR_HEIGHT;
         let start = Instant::now();
         loop {
             let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
@@ -2343,11 +2662,12 @@ mod tests {
         assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
         let viewport = cx.update(|window, _| window.viewport_size());
         let top = cx.debug_bounds("padding-top").unwrap();
-        assert_eq!(top.origin, point(px(0.), px(0.)));
+        assert_eq!(top.origin, point(px(0.), px(TOP)));
         assert_eq!(top.size, gpui::size(viewport.width, px(10.)));
         let left = cx.debug_bounds("padding-left").unwrap();
-        assert_eq!(left.origin, point(px(0.), px(10.)));
-        assert_eq!(left.size, gpui::size(px(20.), viewport.height - px(20.)));
+        assert_eq!(left.origin, point(px(0.), px(TOP + 10.)));
+        let height = viewport.height - px(TOP + bars::STATUS_BAR_HEIGHT + 20.);
+        assert_eq!(left.size, gpui::size(px(20.), height));
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

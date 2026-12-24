@@ -1,13 +1,17 @@
 //! The command palette: finds an action by its title. The workspace runs it. Also finds hosts and
 //! themes.
 
-use crate::{keymap, settings, workspace::Connect};
+use crate::{
+    chrome::{NotReady, Shades, badge, button, main_button, not_ready, section, text},
+    keymap, settings,
+    workspace::Connect,
+};
 use config::Host;
 use gpui::{
     Action, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    relative, rgb,
+    relative,
 };
 use terminal_view::{TextChanged, TextInput};
 
@@ -38,6 +42,14 @@ impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
         entries.extend(settings::hosts(cx).into_iter().map(connect));
+        let planned = [
+            "Broadcast: Send Input to Selected Panes",
+            "Recording: Start Session Recording",
+        ];
+        entries.extend(planned.into_iter().map(|title| Entry {
+            title: title.into(),
+            action: Some(Box::new(NotReady(title.into()))),
+        }));
         Self::new("Run a command", entries, 0, cx)
     }
 
@@ -178,29 +190,42 @@ impl Focusable for Palette {
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = terminal_view::appearance(cx);
-        let colors = &appearance.colors;
+        let shades = Shades::new(&appearance.colors);
         let entries = self.found.iter().enumerate().map(|(index, entry)| {
             let Entry { title, action } = &self.entries[*entry];
             let keys = action.as_ref();
             let keys = keys.and_then(|action| shortcut(action.as_ref(), window, cx));
+            let is_planned = action
+                .as_ref()
+                .is_some_and(|action| action.as_any().is::<NotReady>());
+            let is_selected = index == self.selected;
+            let line = div().absolute().left_0().top_0().bottom_0().w(px(2.));
             div()
                 .id(("entry", index))
+                .relative()
                 .flex()
                 .flex_none()
-                .justify_between()
-                .gap_3()
-                .px_3()
-                .py_1()
-                .when(index == self.selected, |row| {
-                    row.bg(rgb(colors.active_tab))
-                        .text_color(rgb(colors.accent))
+                .items_center()
+                .gap(px(10.))
+                .h(px(34.))
+                .px(px(16.))
+                .when(is_selected, |row| {
+                    row.bg(shades.accent.opacity(0.12))
+                        .child(line.bg(shades.accent))
                 })
-                .hover(|row| row.text_color(rgb(colors.accent)))
+                .hover(|row| row.text_color(shades.accent))
                 .on_click(cx.listener(move |this, _, _, cx| this.run(index, cx)))
-                .child(title.clone())
-                .children(
-                    keys.map(|keys| div().flex_none().text_color(rgb(colors.muted)).child(keys)),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                .children(is_planned.then(|| badge("Soon", shades.yellow)))
+                .children(keys.map(|keys| {
+                    text(10.5, shades.muted, keys)
+                        .flex_none()
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(shades.border)
+                        .bg(shades.bar)
+                }))
         });
         let entries = div()
             .id("entries")
@@ -212,34 +237,86 @@ impl Render for Palette {
             .children(entries);
         let nothing = self.found.is_empty().then(|| {
             div()
-                .px_3()
-                .py_1()
-                .text_color(rgb(colors.muted))
+                .px(px(16.))
+                .py(px(6.))
+                .text_color(shades.muted)
                 .child("No matches")
         });
+        let is_themes = self.entries.iter().all(|entry| entry.action.is_none());
+        let query = self.input.read(cx).text().trim().to_owned();
+        let suggestion = (!is_themes && !query.is_empty()).then(|| {
+            let feature = "Suggesting commands";
+            div()
+                .debug_selector(|| "suggestion".into())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .mx(px(12.))
+                .mt(px(10.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(shades.border)
+                .bg(shades.background)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(text(11.5, shades.muted, "Suggested command from an agent"))
+                        .child(badge("Soon", shades.yellow)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(not_ready(
+                            main_button("suggest-insert", "Insert at Prompt", &shades),
+                            feature,
+                        ))
+                        .child(not_ready(
+                            button("suggest-run", "Run Now", &shades),
+                            feature,
+                        ))
+                        .child(not_ready(
+                            button("suggest-other", "Another Suggestion", &shades),
+                            feature,
+                        )),
+                )
+        });
+        let title = if is_themes { "Themes" } else { "Commands" };
         let palette = div()
-            .w(px(520.))
+            .w(px(640.))
             .max_w(relative(0.95))
             .flex()
             .flex_col()
-            .pb_1()
-            .rounded(px(6.))
+            .pb(px(6.))
+            .overflow_hidden()
+            .rounded(px(10.))
             .border_1()
-            .border_color(rgb(colors.border))
-            .bg(rgb(colors.tab_bar))
+            .border_color(shades.border)
+            .bg(shades.panel)
+            .shadow_2xl()
             .text_size(px(13.))
-            .text_color(rgb(colors.foreground))
+            .text_color(shades.foreground)
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 div()
-                    .px_3()
-                    .py_2()
-                    .mb_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(12.))
                     .border_b_1()
-                    .border_color(rgb(colors.border))
-                    .child(div().h(px(18.)).child(self.input.clone())),
+                    .border_color(shades.border)
+                    .text_size(px(14.))
+                    .child(text(14., shades.muted, "›"))
+                    .child(div().flex_1().h(px(20.)).child(self.input.clone())),
             )
+            .children(suggestion)
+            .child(section(title, &shades))
             .child(entries)
             .children(nothing);
         // Covers the window, so that a click outside only closes the palette.

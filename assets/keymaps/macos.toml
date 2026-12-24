@@ -122,5 +122,9 @@ key = "cmd-shift-p"
 action = "palette::toggle"
 
 [[keybindings]]
+key = "cmd-shift-o"
+action = "files::toggle"
+
+[[keybindings]]
 key = "cmd-,"
 action = "settings::open"

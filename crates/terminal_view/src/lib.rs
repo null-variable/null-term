@@ -814,6 +814,11 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    /// `None` until the first paint.
+    pub fn size(&self) -> Option<GridSize> {
+        self.size
+    }
+
     pub fn look(&self) -> &Arc<Appearance> {
         &self.look
     }

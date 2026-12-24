@@ -1,6 +1,9 @@
 // Without this, Windows opens a console window next to the app's.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_panel;
+mod chrome;
+mod file_panel;
 mod gui;
 mod keymap;
 mod notifications;
@@ -8,6 +11,7 @@ mod palette;
 mod picture;
 mod quick;
 mod settings;
+mod settings_screen;
 mod tabs;
 mod update;
 mod windows;
