@@ -12,13 +12,20 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 
 > Status: early development. No release yet.
 
+## Install
+
+Packages will be on the [releases page](https://github.com/null-variable/null-term/releases). They are not signed with an Apple or Microsoft certificate yet, so the first start needs one more step:
+
+- **macOS**: open null-term once and dismiss the warning, then choose **Open Anyway** in System Settings → Privacy & Security.
+- **Windows**: if SmartScreen appears, choose **More info** → **Run anyway**.
+
 ## Build
 
 `cargo run --release -p null-term` starts null-term. On macOS, `packaging/macos/bundle.sh` builds `null-term.app` and a `.dmg` in `target/macos`; system notifications work only from the app. On Linux, `packaging/linux/package.sh` builds a `.deb`, an `.rpm` and an AppImage in `target/linux`. On Windows, `packaging/windows/package.ps1` builds an `.msi`, and the `.exe` that updates download, in `target/windows`.
 
 ## Release
 
-Pushing an annotated tag `v<version>` that matches the version in `Cargo.toml` builds the packages into a draft release. Its message becomes the release notes. Publishing the draft offers the update to users and updates the Homebrew cask. `release.yml` and `homebrew.yml` in `.github/workflows` list the keys and certificates they need.
+Pushing an annotated tag `v<version>` that matches the version in `Cargo.toml` builds the packages into a draft release. Its message becomes the release notes. Publishing the draft offers the update to users and updates the Homebrew cask. `release.yml` and `homebrew.yml` in `.github/workflows` list the keys they need.
 
 ## License
 
