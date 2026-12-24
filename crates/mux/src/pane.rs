@@ -71,8 +71,7 @@ pub struct Pane {
     pub title: Mutex<String>,
     /// The program that last had the terminal, as far as known.
     pub process: Mutex<String>,
-    /// The arguments of that program if it is `ssh`.
-    pub ssh: Mutex<Option<Vec<String>>>,
+    pub ssh: Mutex<Ssh>,
     /// As last reported by the shell.
     pub cwd: Mutex<Option<PathBuf>>,
     /// What the programs report about themselves.
@@ -100,6 +99,79 @@ pub struct Pane {
     pid: Option<u32>,
 }
 
+/// Where `ssh` leads from a pane.
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(unix, derive(serde::Serialize, serde::Deserialize))]
+pub struct Ssh {
+    /// The arguments of the `ssh` that has the terminal.
+    args: Option<Vec<String>>,
+    /// Those that run on hosts, each on the one that the last leads to.
+    hops: Vec<Hop>,
+}
+
+#[derive(Clone, PartialEq)]
+#[cfg_attr(unix, derive(serde::Serialize, serde::Deserialize))]
+struct Hop {
+    /// Shows again once this `ssh` has ended.
+    prompt: String,
+    args: Vec<String>,
+}
+
+impl Ssh {
+    pub fn all(&self) -> Vec<Vec<String>> {
+        let hops = self.hops.iter().map(|hop| &hop.args);
+        self.args.iter().chain(hops).cloned().collect()
+    }
+
+    pub fn has_hops(&self) -> bool {
+        !self.hops.is_empty()
+    }
+
+    pub fn set_args(&mut self, args: Option<Vec<String>>) {
+        if self.args != args {
+            *self = Self {
+                args,
+                hops: Vec::new(),
+            };
+        }
+    }
+
+    /// `line` is the one with the cursor.
+    pub fn check_prompt(&mut self, line: &str) {
+        let ended = self
+            .hops
+            .iter()
+            .position(|hop| line.starts_with(&hop.prompt));
+        self.hops.truncate(ended.unwrap_or(self.hops.len()));
+    }
+
+    /// Takes a line that someone entered. The host does not tell what it runs, so this only knows
+    /// an `ssh` that is all of the line.
+    pub fn enter(&mut self, prompt: String, line: &str) {
+        self.check_prompt(&prompt);
+        // Without a prompt, nothing would tell when it ends.
+        if self.args.is_none() || prompt.trim().is_empty() {
+            return;
+        }
+        let is_plain = !line.contains([';', '|', '&', '<', '>', '$', '`', '(', '#']);
+        let args = is_plain.then(|| shlex::split(line)).flatten();
+        if let Some(args) = args.filter(|args| args.first().is_some_and(|name| name == "ssh")) {
+            self.hops.push(Hop { prompt, args });
+        }
+    }
+
+    /// `ssh` says so when a session ends, which helps with prompts that change.
+    pub fn check_output(&mut self, output: &[u8]) {
+        let output = String::from_utf8_lossy(output);
+        let is_end = |line: &str| {
+            line.starts_with("Connection to ") && line.trim_end().ends_with(" closed.")
+        };
+        if output.lines().any(is_end) {
+            self.hops.pop();
+        }
+    }
+}
+
 /// What the mux that replaces this one by `exec` needs to go on with a pane.
 #[cfg(unix)]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -109,6 +181,7 @@ pub struct SavedPane {
     term: Vec<u8>,
     title: String,
     process: String,
+    ssh: Ssh,
     cwd: Option<PathBuf>,
     records: agent::Records,
     host: Option<String>,
@@ -247,6 +320,7 @@ impl Pane {
             term: self.term.lock().save(),
             title: self.title.lock().unwrap().clone(),
             process: self.process.lock().unwrap().clone(),
+            ssh: self.ssh.lock().unwrap().clone(),
             cwd: self.cwd.lock().unwrap().clone(),
             records: self.records.lock().unwrap().clone(),
             host: self.host.clone(),
@@ -275,6 +349,7 @@ impl Pane {
         let (pane, run) = Self::new(origin, term, pty, saved.ended);
         *pane.title.lock().unwrap() = saved.title;
         *pane.process.lock().unwrap() = saved.process;
+        *pane.ssh.lock().unwrap() = saved.ssh;
         *pane.cwd.lock().unwrap() = saved.cwd;
         *pane.records.lock().unwrap() = saved.records;
         let default = crate::coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
@@ -520,6 +595,9 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
             let mut term = pane.term.lock();
             (term.advance(&text), term.sync_deadline())
         };
+        if pane.ssh.lock().unwrap().has_hops() {
+            mux.update_ssh(&pane, |ssh| ssh.check_output(&text));
+        }
         mux.pane_changed(&pane, events);
         if let Some(deadline) = deadline
             && sync_timer.as_ref().is_none_or(|timer| timer.is_finished())

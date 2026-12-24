@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 34;
-pub const MIN_PROTOCOL: u16 = 34;
+pub const PROTOCOL: u16 = 35;
+pub const MIN_PROTOCOL: u16 = 35;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -290,10 +290,11 @@ pub enum Event {
         pane: PaneId,
         host: String,
     },
-    /// The arguments of the `ssh` that has the terminal now, or `None` once it has it no more.
+    /// The arguments of the `ssh` that has the terminal now, then those of each `ssh` that seems
+    /// to run on the host before it. Empty once `ssh` has the terminal no more.
     SshChanged {
         pane: PaneId,
-        ssh: Option<Vec<String>>,
+        ssh: Vec<Vec<String>>,
     },
     /// `None` is the one from the user's settings.
     EncodingChanged {
@@ -647,8 +648,8 @@ pub struct PaneInfo {
     pub cwd: Option<PathBuf>,
     /// What `Request::SpawnPane` named.
     pub host: Option<String>,
-    /// See `Event::SshChanged`. Always `None` on Windows.
-    pub ssh: Option<Vec<String>>,
+    /// See `Event::SshChanged`. Always empty on Windows.
+    pub ssh: Vec<Vec<String>>,
     /// What `Request::SetEncoding` chose.
     pub encoding: Option<String>,
     pub agent: Option<AgentStatus>,

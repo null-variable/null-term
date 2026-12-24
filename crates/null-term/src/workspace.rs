@@ -557,12 +557,23 @@ impl Workspace {
     /// The host that the focused pane is on, also if the user typed `ssh` there.
     fn remote_host(&self) -> Option<Host> {
         let program = &self.panes.get(&self.focused_pane()?)?.program;
-        if let Some(name) = &program.host {
-            return self.hosts.iter().find(|host| host.name == *name).cloned();
+        let args = program.ssh.first();
+        let typed = args.and_then(|args| Host::of_ssh(args, program.cwd.as_deref()));
+        let first = if let Some(name) = &program.host {
+            self.hosts.iter().find(|host| host.name == *name).cloned()?
+        } else {
+            let typed = typed.clone()?;
+            let known = self.hosts.iter().find(|host| host.is_same_place(&typed));
+            known.cloned().unwrap_or(typed)
+        };
+        // One that only runs a command leads nowhere.
+        let hops = program.ssh.iter().skip(1);
+        let hops: Vec<_> = hops.map_while(|args| Host::of_ssh(args, None)).collect();
+        if hops.is_empty() {
+            return Some(first);
         }
-        let typed = Host::of_ssh(program.ssh.as_ref()?, program.cwd.as_deref())?;
-        let known = self.hosts.iter().find(|host| host.is_same_place(&typed));
-        Some(known.cloned().unwrap_or(typed))
+        let typed = typed.unwrap_or_else(|| first.clone());
+        Some(first.through(&typed, &hops))
     }
 
     /// Has a File Panel ready for the host of the focused pane, which connects along with `ssh`.
@@ -577,9 +588,10 @@ impl Workspace {
         let Some(program) = pane.map(|pane| &pane.program) else {
             return;
         };
-        let runs_ssh = program.ssh.is_some();
+        let runs_ssh = !program.ssh.is_empty();
         // Where a typed `ssh` runs is a directory of this computer.
-        let cwd = program.cwd.clone().filter(|_| program.host.is_some());
+        let cwd = program.cwd.clone();
+        let cwd = cwd.filter(|_| program.host.is_some() && host.sftp_command.is_none());
         let old = self.remote_files.get(&host.name);
         let old = old.filter(|old| *old.read(cx).host() == host).cloned();
         let files = old.unwrap_or_else(|| {
@@ -2331,10 +2343,26 @@ mod tests {
             client.call(Request::Input { pane, data }).unwrap();
         };
         // Never gets an answer, so it stays.
-        input("ssh -F /dev/null -o 'ProxyCommand=sleep 20' nt-typed\r");
+        let shell = r#"a=nt; printf \$a-a: >&2; sleep 20"#;
+        input(&format!(
+            "ssh -F /dev/null -o 'ProxyCommand=sh -c \"{shell}\"' nt-typed\r"
+        ));
         wait(true, cx);
         // It connects by itself.
         assert!(cx.debug_bounds("files-connect").is_none());
+        // An `ssh` on the host leads on to another one.
+        wait_for_text(&client, pane, "nt-a:", cx);
+        input("ssh nt-next\r");
+        let begin = Instant::now();
+        let is_there = |this: &Workspace, _: &App| {
+            let mut names = this.remote_files.keys();
+            names.any(|name| name.ends_with("nt-typed → ssh nt-next"))
+        };
+        while !workspace.read_with(cx, is_there) {
+            assert!(begin.elapsed() < PATIENCE, "no panel for the next host");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
         input("\x03");
         wait(false, cx);
 

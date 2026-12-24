@@ -368,6 +368,7 @@ mod tests {
             save_password: false,
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
             ssh_options: Vec::new(),
+            sftp_command: None,
         };
         let entries = [host("web", &["prod", "eu"]), host("db", &[])].map(connect);
         assert_eq!(entries[0].title, "ssh: web (prod, eu)");

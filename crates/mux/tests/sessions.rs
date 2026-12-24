@@ -773,14 +773,71 @@ fn a_typed_ssh_is_reported_until_it_ends() {
         "ProxyCommand=sleep 60",
         "nt-host",
     ];
-    let args = Some(args.map(str::to_owned).to_vec());
+    let args = vec![args.map(str::to_owned).to_vec()];
     assert_eq!(next(), args);
     let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
         panic!("expected the state");
     };
     assert_eq!(panes[0].ssh, args);
     input("\x03");
-    assert_eq!(next(), None);
+    assert!(next().is_empty());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_ssh_typed_on_a_host_is_reported_until_its_prompt_is_back() {
+    let (socket, _mux) = start("hops", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let back = std::env::temp_dir().join(format!("nt-hops-{}", std::process::id()));
+    let _ = std::fs::remove_file(&back);
+    let mut request = spawn_request(SpawnTarget::NewTab { window: None }, &[]);
+    if let Request::SpawnPane { cmd, env, .. } = &mut request {
+        *cmd = None;
+        *env = vec![
+            ("SHELL".into(), "/bin/sh".into()),
+            ("BACK".into(), back.display().to_string()),
+        ];
+    }
+    let Response::Pane(pane) = client.call(request).unwrap() else {
+        panic!("expected a pane");
+    };
+    let next = || loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if let Event::SshChanged { ssh, .. } = event {
+            return ssh;
+        }
+    };
+    let input = |data: &str| {
+        let data = data.into();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    // Stands in for the shell of a host: it shows a prompt, and once more when the file is there.
+    let shell = r#"a=nt; printf \$a-a: >&2; until test -e \$BACK; do sleep 0.1; done"#;
+    let shell = format!(r#"{shell}; printf \$a-a: >&2; sleep 60"#);
+    input(&format!(
+        "ssh -F /dev/null -o 'ProxyCommand=sh -c \"{shell}\"' nt-a\r"
+    ));
+    let first = next();
+    assert_eq!(first.len(), 1);
+    let begin = std::time::Instant::now();
+    loop {
+        let request = Request::GetFrame { pane, since: 0 };
+        let Response::Frame(frame) = client.call(request).unwrap() else {
+            panic!("expected a frame");
+        };
+        let mut runs = frame.changed.iter().flat_map(|(_, row)| &row.runs);
+        if runs.any(|run| run.text.contains("nt-a:")) {
+            break;
+        }
+        assert!(begin.elapsed() < PATIENCE, "no prompt");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    input("ssh -p 2222 'nt-b'\r");
+    let hop = ["ssh", "-p", "2222", "nt-b"].map(str::to_owned).to_vec();
+    assert_eq!(next(), [first[0].clone(), hop]);
+    std::fs::write(&back, "").unwrap();
+    assert_eq!(next(), first);
+    std::fs::remove_file(&back).unwrap();
 }
 
 #[test]

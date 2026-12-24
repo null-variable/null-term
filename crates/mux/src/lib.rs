@@ -563,7 +563,7 @@ impl Mux {
                             process: pane.process.lock().unwrap().clone(),
                             cwd: pane.cwd.lock().unwrap().clone(),
                             host: pane.host.clone(),
-                            ssh: pane.ssh.lock().unwrap().clone(),
+                            ssh: pane.ssh.lock().unwrap().all(),
                             encoding: pane.encoding(),
                             agent: agent_status(&pane.records.lock().unwrap()),
                             size: pane.term.lock().size(),
@@ -852,10 +852,14 @@ impl Mux {
         };
         // One `ssh` may directly follow another.
         let ssh = (name == "ssh").then(|| pane.foreground_args()).flatten();
-        let old = std::mem::replace(&mut *pane.ssh.lock().unwrap(), ssh.clone());
-        if old != ssh {
-            self.broadcast(Event::SshChanged { pane: pane.id, ssh });
-        }
+        let has_hops = pane.ssh.lock().unwrap().has_hops();
+        let line = has_hops.then(|| pane.term.lock().line_to_cursor());
+        self.update_ssh(pane, |old| {
+            old.set_args(ssh);
+            if let Some(line) = line {
+                old.check_prompt(&line);
+            }
+        });
         let old = std::mem::replace(&mut *pane.process.lock().unwrap(), name.clone());
         if old != name {
             self.broadcast(Event::ProcessChanged {
@@ -866,6 +870,18 @@ impl Mux {
             if !pane.is_busy() {
                 self.update_records(pane, agent::Records::program_ended);
             }
+        }
+    }
+
+    /// Publishes where `ssh` leads from a pane, if `change` makes a difference to that.
+    fn update_ssh(&self, pane: &Pane, change: impl FnOnce(&mut pane::Ssh)) {
+        // Held until the event is out, so that events come in the order of the changes.
+        let mut ssh = pane.ssh.lock().unwrap();
+        let old = ssh.all();
+        change(&mut ssh);
+        let ssh = ssh.all();
+        if old != ssh {
+            self.broadcast(Event::SshChanged { pane: pane.id, ssh });
         }
     }
 
@@ -901,6 +917,9 @@ impl Mux {
                     }
                 }
                 TermEvent::Prompt => self.update_records(pane, agent::Records::program_ended),
+                TermEvent::Entered { prompt, text } => {
+                    self.update_ssh(pane, |ssh| ssh.enter(prompt, &text));
+                }
                 TermEvent::Status(report) => {
                     self.update_records(pane, |records| records.apply(report));
                 }

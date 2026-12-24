@@ -240,7 +240,7 @@ mod tests {
                     title: title.into(),
                     process: "sh".into(),
                     host: None,
-                    ssh: None,
+                    ssh: Vec::new(),
                     encoding: None,
                     agent: None,
                     cwd: (id == 2).then(|| "/two".into()),
@@ -286,7 +286,10 @@ mod tests {
             encoding: None,
         };
         let agent = |pane| Event::AgentChanged { pane, agent: None };
-        let ssh = |pane| Event::SshChanged { pane, ssh: None };
+        let ssh = |pane| Event::SshChanged {
+            pane,
+            ssh: Vec::new(),
+        };
         let process = |pane| Event::ProcessChanged {
             pane,
             name: "sh".into(),

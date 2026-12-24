@@ -1,5 +1,5 @@
 {
-  "protocol": 34,
+  "protocol": 35,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1733,13 +1733,13 @@
             ]
           },
           "ssh": {
-            "description": "See `Event::SshChanged`. Always `None` on Windows.",
-            "type": [
-              "array",
-              "null"
-            ],
+            "description": "See `Event::SshChanged`. Always empty on Windows.",
+            "type": "array",
             "items": {
-              "type": "string"
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "encoding": {
@@ -1767,6 +1767,7 @@
           "id",
           "title",
           "process",
+          "ssh",
           "size"
         ]
       },
@@ -2706,7 +2707,7 @@
             "additionalProperties": false
           },
           {
-            "description": "The arguments of the `ssh` that has the terminal now, or `None` once it has it no more.",
+            "description": "The arguments of the `ssh` that has the terminal now, then those of each `ssh` that seems\nto run on the host before it. Empty once `ssh` has the terminal no more.",
             "type": "object",
             "properties": {
               "SshChanged": {
@@ -2718,17 +2719,18 @@
                     "minimum": 0
                   },
                   "ssh": {
-                    "type": [
-                      "array",
-                      "null"
-                    ],
+                    "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 },
                 "required": [
-                  "pane"
+                  "pane",
+                  "ssh"
                 ]
               }
             },

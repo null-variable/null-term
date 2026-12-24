@@ -1229,6 +1229,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         save_password,
         tags,
         ssh_options: _,
+        sftp_command: _,
     } = host;
     let text = |text: &Option<String>| text.as_ref().map(toml_edit::Value::from);
     let values = [

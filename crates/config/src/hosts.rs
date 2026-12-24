@@ -37,6 +37,9 @@ pub struct Host {
     /// More arguments for `ssh`, from one that the user typed.
     #[serde(skip)]
     pub ssh_options: Vec<String>,
+    /// What to run on the host to speak SFTP with another one, which `ssh` there leads to.
+    #[serde(skip)]
+    pub sftp_command: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
@@ -45,6 +48,9 @@ pub enum HostKind {
     #[default]
     Ssh,
 }
+
+/// Lets `ssh` on the host use the keys of this computer.
+const FORWARD_AGENT: &str = "-A";
 
 impl Host {
     /// One that `ssh` finds by its name.
@@ -61,6 +67,7 @@ impl Host {
             save_password: false,
             tags: Vec::new(),
             ssh_options: Vec::new(),
+            sftp_command: None,
         }
     }
 
@@ -88,7 +95,7 @@ impl Host {
                 match flag {
                     'G' | 'N' | 'O' | 'Q' | 'V' | 'W' | 's' => return None,
                     't' => has_terminal = true,
-                    '4' | '6' | 'C' | 'K' | 'k' => options.push(format!("-{flag}")),
+                    '4' | '6' | 'A' | 'C' | 'K' | 'k' => options.push(format!("-{flag}")),
                     _ => {}
                 }
                 if !"BDEFIJLPRSbceilmopw".contains(flag) {
@@ -133,7 +140,39 @@ impl Host {
 
     /// Whether `ssh` gets there in the same way.
     pub fn is_same_place(&self, other: &Self) -> bool {
-        self.target() == other.target() && self.options() == other.options()
+        let options = |host: &Self| {
+            let mut options = host.options();
+            options.retain(|option| option != FORWARD_AGENT);
+            options
+        };
+        self.target() == other.target() && options(self) == options(other)
+    }
+
+    /// The last of `hops`, each of which `ssh` reaches from the one before and the first from this
+    /// host. That way the keys and settings on the hosts count, as they do in the terminal.
+    pub fn through(mut self, typed: &Self, hops: &[Self]) -> Self {
+        let forwards = |host: &Self| {
+            host.ssh_options
+                .iter()
+                .any(|option| option == FORWARD_AGENT)
+        };
+        if forwards(typed) && !forwards(&self) {
+            self.ssh_options.push(FORWARD_AGENT.into());
+        }
+        for hop in hops {
+            self.name = format!("{} → {}", self.name, hop.name);
+        }
+        self.directory = None;
+        self.sftp_command = hops.iter().rev().fold(None, |sftp_command, hop| {
+            let hop = Self {
+                sftp_command,
+                ..hop.clone()
+            };
+            let argv = hop.sftp_argv();
+            // Only fails for zeros, which no terminal shows.
+            shlex::try_join(argv.iter().map(String::as_str)).ok()
+        });
+        self
     }
 
     fn target(&self) -> &str {
@@ -166,7 +205,10 @@ impl Host {
         if !self.uses_saved_password() {
             argv.extend(["-o".into(), "BatchMode=yes".into()]);
         }
-        argv.extend(["-s".into(), self.target().into(), "sftp".into()]);
+        argv.extend(match &self.sftp_command {
+            Some(command) => ["-T".into(), self.target().into(), command.clone()],
+            None => ["-s".into(), self.target().into(), "sftp".into()],
+        });
         argv
     }
 
@@ -358,7 +400,7 @@ mod tests {
                 "-i /work/key.pem -F ~/conf ",
                 "web",
             ),
-            ("ssh -4AL 80:localhost:80 -D 1080 web", "-4 ", "web"),
+            ("ssh -4AL 80:localhost:80 -D 1080 web", "-4 -A ", "web"),
             (
                 "ssh -J hop -o LocalForward=1 -oUser=me web",
                 "-J hop -o User=me ",
@@ -384,6 +426,41 @@ mod tests {
         ] {
             assert_eq!(typed(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn files_come_through_the_hosts_in_between() {
+        let web = host("name = 'web'\ntarget = 'me@web'\ndirectory = '/srv'");
+        let first = typed("ssh -A me@web").unwrap();
+        assert!(web.is_same_place(&first));
+        let hop = |line: &str| {
+            let argv: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            Host::of_ssh(&argv, None).unwrap()
+        };
+        let hops = [hop("ssh -i my'key db"), hop("ssh -p 22 deep")];
+        let last = web.through(&first, &hops);
+        assert_eq!(last.name, "web → ssh -i my'key db → ssh -p 22 deep");
+        assert_eq!(last.directory, None);
+
+        let batch = ["-o", "BatchMode=yes"];
+        let argv = last.sftp_argv();
+        let (command, start) = argv.split_last().unwrap();
+        assert_eq!(
+            start,
+            [&["ssh", "-A"], &batch[..], &["-T", "me@web"]].concat()
+        );
+        // Each host's shell takes off one layer of quotes.
+        let argv = shlex::split(command).unwrap();
+        let (command, start) = argv.split_last().unwrap();
+        assert_eq!(
+            start,
+            [&["ssh", "-i", "my'key"], &batch[..], &["-T", "db"]].concat()
+        );
+        let argv = shlex::split(command).unwrap();
+        assert_eq!(
+            argv,
+            [&["ssh", "-p", "22"], &batch[..], &["-s", "deep", "sftp"]].concat()
+        );
     }
 
     #[test]

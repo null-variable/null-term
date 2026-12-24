@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+shlex.workspace = true
 agent.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true

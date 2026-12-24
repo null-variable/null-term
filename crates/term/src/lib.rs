@@ -59,6 +59,12 @@ pub enum TermEvent {
     },
     /// The shell shows its prompt, maybe not for the first time.
     Prompt,
+    /// Someone finished a line with the enter key, and the program showed it.
+    Entered {
+        /// What the line had before the first key.
+        prompt: String,
+        text: String,
+    },
     /// A program tells what it is doing.
     Status(agent::Report),
 }
@@ -129,6 +135,10 @@ pub struct Terminal {
     running: Option<u64>,
     /// Whether the line at the prompt may have text that someone typed.
     is_typed_into: bool,
+    /// What the line had before someone began to type in it.
+    typed_after: Option<String>,
+    /// The same for a line that was finished, until the program shows the line break.
+    entered_after: Option<String>,
     /// What is known about the commands, by prompt.
     commands: BTreeMap<u64, Command>,
     listener: Listener,
@@ -159,6 +169,8 @@ impl Terminal {
             prompt: 0,
             running: None,
             is_typed_into: false,
+            typed_after: None,
+            entered_after: None,
             commands: BTreeMap::new(),
             listener,
             size,
@@ -292,10 +304,27 @@ impl Terminal {
             notifications.extend(osc::notification(osc));
         });
         let (mut start, mut marked) = (0, Vec::new());
+        let line_break = self.entered_after.as_ref();
+        let mut line_break = line_break.and_then(|_| memchr::memmem::find(bytes, b"\r\n"));
+        // At the end of the line, as this is about what the line has before that.
+        while let Some(at) = line_break.filter(|at| *at > 0 && bytes[at - 1] == b'\r') {
+            line_break = Some(at - 1);
+        }
+        let mut entered = None;
         for (mark, end) in marks {
+            if let Some(at) = line_break.take_if(|at| *at <= end) {
+                self.parser.advance(&mut self.term, &bytes[start..at]);
+                entered = self.entered();
+                start = at;
+            }
             self.parser.advance(&mut self.term, &bytes[start..end]);
             marked.extend(self.mark(mark));
             start = end;
+        }
+        if let Some(at) = line_break {
+            self.parser.advance(&mut self.term, &bytes[start..at]);
+            entered = self.entered();
+            start = at;
         }
         self.parser.advance(&mut self.term, &bytes[start..]);
         self.keep_tail(bytes);
@@ -311,7 +340,50 @@ impl Terminal {
         let notify = |(title, body)| TermEvent::Notify { title, body };
         events.extend(notifications.into_iter().map(notify));
         events.extend(marked);
+        events.extend(entered);
         events
+    }
+
+    fn entered(&mut self) -> Option<TermEvent> {
+        let prompt = self.entered_after.take()?;
+        let text = self.line_to_cursor().strip_prefix(&prompt)?.to_owned();
+        Some(TermEvent::Entered { prompt, text })
+    }
+
+    /// What the line has before the cursor. Empty while a full-screen program runs.
+    pub fn line_to_cursor(&self) -> String {
+        let mut text = String::new();
+        if self.is_alt_screen() {
+            return text;
+        }
+        let grid = self.term.grid();
+        let end = grid.cursor.point;
+        let wraps = |line: Line| {
+            grid[line][grid.last_column()]
+                .flags
+                .contains(Flags::WRAPLINE)
+        };
+        let mut line = end.line;
+        while line > grid.topmost_line() && wraps(line - 1) {
+            line -= 1;
+        }
+        while line <= end.line {
+            let is_last = line == end.line;
+            let len = if is_last {
+                end.column.0
+            } else {
+                grid.columns()
+            };
+            for cell in &grid[line][..Column(len)] {
+                let spacers = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                if !cell.flags.intersects(spacers) {
+                    text.push(cell.c);
+                    text.extend(cell.zerowidth().into_iter().flatten());
+                }
+            }
+            line += 1;
+        }
+        text
     }
 
     /// Applies to what the program writes from here on.
@@ -377,6 +449,13 @@ impl Terminal {
         // What a program does not read ends up at the next prompt, but not after these keys.
         let is_done = matches!(data.last(), Some(b'\r' | 0x03 | 0x04));
         self.is_typed_into = self.is_at_prompt() || !is_done;
+        if self.typed_after.is_none() {
+            self.typed_after = Some(self.line_to_cursor());
+        }
+        if is_done {
+            let before = self.typed_after.take();
+            self.entered_after = before.filter(|_| data.ends_with(b"\r"));
+        }
     }
 
     /// The number that the next command gets, if the shell waits for one at an empty line.
@@ -919,6 +998,35 @@ mod tests {
         assert_eq!(text(&next.changed[0].1), "two!");
         assert!(term.frame(next.version).changed.is_empty());
         assert_eq!(term.frame(u64::MAX).changed.len(), 4);
+    }
+
+    #[test]
+    fn entered_lines_are_told_apart_from_the_prompt() {
+        let entered = |term: &mut Terminal, output: &str| {
+            let events = term.advance(output.as_bytes());
+            events.into_iter().find_map(|event| match event {
+                TermEvent::Entered { prompt, text } => Some((prompt, text)),
+                _ => None,
+            })
+        };
+        let line = |text: &str| Some(("me@한 $ ".to_owned(), text.to_owned()));
+        let mut term = terminal(12, 4);
+        term.advance("me@한 $ ".as_bytes());
+        assert_eq!(term.line_to_cursor(), "me@한 $ ");
+        term.note_input(b"s");
+        assert_eq!(entered(&mut term, "s"), None);
+        term.note_input(b"sh web\r");
+        // The echo may come late, and the line wraps.
+        assert_eq!(entered(&mut term, "sh w"), None);
+        let output = "eb\x1b[?2004l\r\r\nout\r\nme@한 $ ";
+        assert_eq!(entered(&mut term, output), line("ssh web"));
+        assert_eq!(entered(&mut term, "x\r\n"), None);
+
+        term.advance("me@한 $ ".as_bytes());
+        term.note_input(b"no\x03");
+        assert_eq!(entered(&mut term, "no^C\r\nme@한 $ "), None);
+        term.note_input(b"ls\r");
+        assert_eq!(entered(&mut term, "ls\r\n\x1b]133;C\x07"), line("ls"));
     }
 
     #[test]
