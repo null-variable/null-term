@@ -212,6 +212,9 @@ fn agents_read_their_own_pane_unasked() {
             "list_panes",
             "read_pane",
             "run_command",
+            "create_pane",
+            "send_input",
+            "close_pane",
             "set_status",
             "notify"
         ]
@@ -514,6 +517,106 @@ fn settings_decide_without_the_user() {
     assert!(agent.answer().unwrap_err().contains("turned off"));
     assert!(agent.call("list_panes", json!({})).is_err());
     assert!(open_mcp(&socket, token).is_err());
+}
+
+#[test]
+fn agents_control_the_panes_they_open() {
+    let (socket, client, events) = start("control");
+    let configure = |default_policy| {
+        let mcp = McpSettings {
+            default_policy,
+            ..McpSettings::default()
+        };
+        client
+            .call(Request::Configure {
+                shell: Some("/bin/sh".into()),
+                scrollback: 100,
+                shell_integration: false,
+                encoding: "UTF-8".into(),
+                mcp,
+            })
+            .unwrap();
+    };
+    configure(Policy::Ask);
+    let (other, _) = spawn(&client, &socket, "exec cat");
+    let (own, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+
+    agent.start("create_pane", json!({ "place": "right", "cwd": "/" }));
+    let request = next_request(&events);
+    assert_eq!((request.pane, request.from), (own, own));
+    assert_eq!(request.detail, "Open a shell to the right\nIn /");
+    decide(request.id, Decision::AllowOnce).unwrap();
+    let pane = agent.result().unwrap()["pane"].as_u64().unwrap();
+    let panes = agent.call("list_panes", json!({})).unwrap();
+    let tab = |id: PaneId| {
+        let mut panes = panes["panes"].as_array().unwrap().iter();
+        panes.find(|pane| pane["pane"] == id).unwrap()["tab"].clone()
+    };
+    assert_eq!(tab(pane), tab(own));
+    assert_ne!(tab(pane), tab(other));
+
+    for wrong in [
+        json!({ "pane": pane }),
+        json!({ "pane": pane, "text": "a\u{1b}b" }),
+        json!({ "pane": pane, "keys": ["f99"] }),
+        json!({ "pane": 999, "text": "a" }),
+    ] {
+        assert!(agent.call("send_input", wrong.clone()).is_err(), "{wrong}");
+    }
+    assert!(agent.call("close_pane", json!({ "pane": other })).is_err());
+    assert!(waiting(&client).is_empty());
+
+    let input = json!({ "pane": pane, "text": "echo a$((1+1))b; pwd", "keys": ["enter"] });
+    agent.start("send_input", input);
+    let request = next_request(&events);
+    assert_eq!(request.pane, pane);
+    assert_eq!(
+        request.detail,
+        "Press enter after typing:\necho a$((1+1))b; pwd"
+    );
+    decide(request.id, Decision::AllowSession).unwrap();
+    agent.result().unwrap();
+    // The session does not cover what can do much harm.
+    let risky = json!({ "pane": pane, "text": "rm -rf /nonexistent/x" });
+    agent.start("send_input", risky);
+    let request = next_request(&events);
+    assert!(!request.can_remember);
+    decide(request.id, Decision::Deny).unwrap();
+    assert!(agent.result().is_err());
+
+    configure(Policy::Allow);
+    let mut wait_for_text = |wanted: &str| {
+        let start = Instant::now();
+        loop {
+            let read = agent.call("read_pane", json!({ "pane": pane })).unwrap();
+            if read["text"].as_str().unwrap().contains(wanted) {
+                return;
+            }
+            assert!(start.elapsed() < PATIENCE, "no {wanted:?} in {read}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for_text("a2b\n/\n");
+    let secret = json!({
+        "pane": pane, "text": "stty -echo; echo hid$((1+1))den; read x", "keys": ["enter"],
+    });
+    agent.call("send_input", secret).unwrap();
+    let start = Instant::now();
+    while agent
+        .call("send_input", json!({ "pane": pane, "keys": ["up"] }))
+        .is_ok()
+    {
+        assert!(start.elapsed() < PATIENCE, "typed into a password");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    agent.call("close_pane", json!({ "pane": pane })).unwrap();
+    wait_for(
+        &events,
+        |event| matches!(event, Event::Exited { pane: ended, .. } if *ended == pane),
+    );
 }
 
 #[test]

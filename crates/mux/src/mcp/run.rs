@@ -22,7 +22,7 @@ const INPUT_CHECK: Duration = Duration::from_millis(200);
 
 /// What the user has to allow every time. A command can hide from this, so it only guards against
 /// accidents after the user allowed commands for the session.
-static RISKY: LazyLock<Regex> = LazyLock::new(|| {
+pub static RISKY: LazyLock<Regex> = LazyLock::new(|| {
     let rules = [
         r"\brm\s+(\S+\s+)*(-[a-zA-Z]*[rRf]|--recursive|--force)",
         r"\bfind\b.*\s-(delete|exec)",
@@ -78,14 +78,10 @@ impl Server {
         check_cwd(&cwd)?;
         let own = self.mux.pane(self.pane)?;
         let size = own.term.lock().size();
-        let window = {
-            let state = self.mux.state.lock().unwrap();
-            let mut tabs = state.tabs.iter();
-            let tab = tabs.find(|tab| tab.layout.panes().contains(&self.pane));
-            tab.map(|tab| tab.window)
-        };
-        let id = self.mux.open_pane(NewPane {
-            target: SpawnTarget::NewTab { window },
+        let id = self.open(NewPane {
+            target: SpawnTarget::NewTab {
+                window: self.window(),
+            },
             run: Run::Script(command),
             cwd: Some(cwd.clone()),
             host: None,
@@ -186,7 +182,7 @@ fn check_command(command: &str) -> Result<(), MuxError> {
     Ok(())
 }
 
-fn check_cwd(cwd: &Path) -> Result<(), MuxError> {
+pub fn check_cwd(cwd: &Path) -> Result<(), MuxError> {
     let shown = cwd.to_string_lossy();
     if agent::visible(&shown) != shown {
         return Err(invalid("cwd", "contains invisible characters"));
@@ -197,7 +193,7 @@ fn check_cwd(cwd: &Path) -> Result<(), MuxError> {
     Ok(())
 }
 
-fn invalid(field: &str, reason: impl Into<String>) -> MuxError {
+pub fn invalid(field: &str, reason: impl Into<String>) -> MuxError {
     MuxError::InvalidArgument {
         field: field.into(),
         reason: reason.into(),

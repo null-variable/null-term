@@ -1,11 +1,14 @@
 //! The MCP server for the agents that run in panes. `null-term mcp` only relays its messages.
 
+mod control;
 mod output;
 mod run;
 
-use crate::{Mux, agent_status, pane::Pane, permission::Wanted};
+use crate::{Mux, NewPane, agent_status, pane::Pane, permission::Wanted};
 use ipc::Stream;
-use mux_protocol::{AgentState, Decision, Event, MuxError, PaneId, Policy, TextPoint, TextRange};
+use mux_protocol::{
+    AgentState, Decision, Event, MuxError, PaneId, Policy, TextPoint, TextRange, WindowId,
+};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -74,6 +77,7 @@ pub fn serve(mux: Arc<Mux>, pane: PaneId, stream: Arc<Stream>) {
             mux,
             pane,
             allowed,
+            opened: Mutex::default(),
             hung_up,
         };
         if let Ok(running) = service.serve(server).await {
@@ -88,6 +92,8 @@ struct Server {
     pane: PaneId,
     /// Tools and the panes that the user allowed them on until the bridge disconnects.
     allowed: Mutex<HashSet<(&'static str, PaneId)>>,
+    /// The panes that the agent opened since the bridge connected.
+    opened: Mutex<HashSet<PaneId>>,
     /// Cancelled once the bridge is gone. The library lets calls go on for some seconds more.
     hung_up: CancellationToken,
 }
@@ -191,6 +197,9 @@ impl Server {
             }
             "read_pane" => self.read_pane(parse(arguments)?).await,
             "run_command" => self.run_command(parse(arguments)?).await,
+            "create_pane" => self.create_pane(parse(arguments)?).await,
+            "send_input" => self.send_input(parse(arguments)?).await,
+            "close_pane" => self.close_pane(parse(arguments)?).await,
             "set_status" => {
                 self.set_status(&own, parse(arguments)?);
                 Ok(json!({}))
@@ -244,6 +253,20 @@ impl Server {
             })
             .collect();
         json!({ "panes": panes })
+    }
+
+    /// The window that shows the agent.
+    fn window(&self) -> Option<WindowId> {
+        let state = self.mux.state.lock().unwrap();
+        let mut tabs = state.tabs.iter();
+        let tab = tabs.find(|tab| tab.layout.panes().contains(&self.pane));
+        tab.map(|tab| tab.window)
+    }
+
+    fn open(&self, new: NewPane) -> Result<PaneId, MuxError> {
+        let id = self.mux.open_pane(new)?;
+        self.opened.lock().unwrap().insert(id);
+        Ok(id)
     }
 
     /// Asks the user, unless the settings or an earlier answer decide. If it `is_risky`, only the
@@ -478,6 +501,71 @@ fn tools() -> Vec<Tool> {
                 .read_only(false)
                 .destructive(true)
                 .open_world(true),
+        ),
+        tool(
+            "create_pane",
+            "Opens a pane with the user's shell. The user may have to allow it, which can take \
+             minutes. To run a single command, \"run_command\" is better: it tells the exit code.",
+            json!({
+                "place": {
+                    "type": "string",
+                    "enum": ["tab", "right", "down"],
+                    "default": "tab",
+                    "description": "A new tab, or a split next to or below your own pane.",
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "An absolute path. By default the directory of the shell in \
+                                    your pane or, if it is not known, the home directory.",
+                },
+            }),
+            &[],
+        )
+        .with_annotations(reports()),
+        tool(
+            "send_input",
+            "Types text into a pane and then presses keys. The user may have to allow it, which \
+             can take minutes. Text alone does not press Enter at its end. Fails while the pane \
+             waits for a password, which only the user can type.",
+            json!({
+                "pane": { "type": "integer", "minimum": 1 },
+                "text": {
+                    "type": "string",
+                    "maxLength": run::MAX_COMMAND_CHARS,
+                    "description": "Line breaks act like Enter in programs that do not tell \
+                                    pasted text apart.",
+                },
+                "keys": {
+                    "type": "array",
+                    "maxItems": control::MAX_KEYS,
+                    "items": {
+                        "type": "string",
+                        "pattern": "^(enter|tab|shift-tab|escape|backspace|up|down|left|right|ctrl-[a-z])$",
+                    },
+                    "description": "Pressed in this order after the text, such as \"enter\" or \
+                                    \"ctrl-c\".",
+                },
+            }),
+            &["pane"],
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(true),
+        ),
+        tool(
+            "close_pane",
+            "Closes a pane that you opened and ends what runs in it. The user may have to allow \
+             it, which can take minutes.",
+            json!({ "pane": { "type": "integer", "minimum": 1 } }),
+            &["pane"],
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(false),
         ),
         tool(
             "set_status",

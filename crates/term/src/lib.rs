@@ -260,6 +260,10 @@ impl Terminal {
         self.size
     }
 
+    pub fn modes(&self) -> Modes {
+        modes(*self.term.mode())
+    }
+
     /// Those on the screen and above it, counted like those of a `TextPoint`.
     pub fn line_count(&self) -> usize {
         self.history() + self.size.rows as usize
