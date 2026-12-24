@@ -438,6 +438,7 @@ fn settings_apply_to_open_and_new_panes() {
             shell: Some("/bin/sh".into()),
             scrollback,
             shell_integration: true,
+            encoding: "UTF-8".into(),
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -462,6 +463,33 @@ fn settings_apply_to_open_and_new_panes() {
     client.call(Request::Input { pane: shell, data }).unwrap();
     // The dash marks a login shell.
     wait_for_text(&client, shell, "/bin/sh -");
+}
+
+#[test]
+fn programs_can_use_another_encoding() {
+    let (socket, _mux) = start("encoding", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let set = |pane, encoding: Option<&str>| {
+        let encoding = encoding.map(Into::into);
+        client.call(Request::SetEncoding { pane, encoding })
+    };
+    let script = "stty -echo; echo ready; read x; printf '\\307\\321\\n'; od -An -tx1 -N3 | tr -s ' '; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, pane, "ready");
+    assert!(set(pane, Some("utf-16")).is_err());
+    set(pane, Some("euc-kr")).unwrap();
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+        panic!("expected the state");
+    };
+    assert_eq!(panes[0].encoding.as_deref(), Some("EUC-KR"));
+    let input = |text: &str| {
+        let data = text.into();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    input("\r");
+    wait_for_text(&client, pane, "한");
+    input("한\r");
+    wait_for_text(&client, pane, "c7 d1 0a");
 }
 
 #[test]
@@ -526,6 +554,7 @@ fn new_shells_start_where_another_one_is() {
                 shell: None,
                 scrollback: 100,
                 shell_integration: integrated,
+                encoding: "UTF-8".into(),
             };
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();

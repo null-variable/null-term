@@ -118,6 +118,7 @@ fn configure(terminal: &config::Terminal) -> Request {
         shell: terminal.shell.clone(),
         scrollback: terminal.scrollback,
         shell_integration: terminal.shell_integration,
+        encoding: terminal.encoding.clone(),
     }
 }
 

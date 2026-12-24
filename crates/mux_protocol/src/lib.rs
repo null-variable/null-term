@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 28;
-pub const MIN_PROTOCOL: u16 = 28;
+pub const PROTOCOL: u16 = 29;
+pub const MIN_PROTOCOL: u16 = 29;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -60,6 +60,13 @@ pub enum Request {
         scrollback: u32,
         /// Whether new shells report their directory and prompts.
         shell_integration: bool,
+        /// What programs write and read, such as `UTF-8`, in panes without their own.
+        encoding: String,
+    },
+    /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
+    SetEncoding {
+        pane: PaneId,
+        encoding: Option<String>,
     },
     /// Without `cmd`, runs the user's shell.
     SpawnPane {
@@ -210,6 +217,11 @@ pub enum Event {
         pane: PaneId,
         host: String,
     },
+    /// `None` is the one from the user's settings.
+    EncodingChanged {
+        pane: PaneId,
+        encoding: Option<String>,
+    },
     Bell {
         pane: PaneId,
     },
@@ -252,6 +264,7 @@ impl Event {
             Self::ProcessChanged { .. } => EventKind::ProcessChanged,
             Self::CwdChanged { .. } => EventKind::CwdChanged,
             Self::HostChanged { .. } => EventKind::HostChanged,
+            Self::EncodingChanged { .. } => EventKind::EncodingChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
@@ -270,6 +283,7 @@ impl Event {
             | Self::ProcessChanged { pane, .. }
             | Self::CwdChanged { pane, .. }
             | Self::HostChanged { pane, .. }
+            | Self::EncodingChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
@@ -288,6 +302,7 @@ pub enum EventKind {
     ProcessChanged,
     CwdChanged,
     HostChanged,
+    EncodingChanged,
     Bell,
     ClipboardStore,
     Notify,
@@ -298,12 +313,13 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
         Self::CwdChanged,
         Self::HostChanged,
+        Self::EncodingChanged,
         Self::Bell,
         Self::ClipboardStore,
         Self::Notify,
@@ -381,6 +397,8 @@ pub struct PaneInfo {
     pub cwd: Option<PathBuf>,
     /// What `Request::SpawnPane` named.
     pub host: Option<String>,
+    /// What `Request::SetEncoding` chose.
+    pub encoding: Option<String>,
     pub size: GridSize,
 }
 

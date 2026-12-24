@@ -6,6 +6,7 @@ mod import;
 mod schema;
 mod theme;
 
+use encoding_rs::Encoding;
 pub use export::export_theme;
 pub use hosts::{Host, HostKind, all_hosts};
 pub use import::import_theme;
@@ -540,6 +541,8 @@ pub struct Terminal {
     pub scrollback: u32,
     /// Whether shells report their directory and prompts.
     pub shell_integration: bool,
+    /// The standard name of what programs write and read.
+    pub encoding: String,
 }
 
 /// What the system shows a notification for while null-term is in the background.
@@ -836,6 +839,9 @@ struct TerminalTable {
     scrollback: u32,
     /// Whether shells report their directory and prompts.
     shell_integration: bool,
+    /// What programs write and read, such as `UTF-8`, `EUC-KR` or `Shift_JIS`. A session can have
+    /// its own.
+    encoding: String,
 }
 
 impl Default for TerminalTable {
@@ -844,6 +850,7 @@ impl Default for TerminalTable {
             shell: AUTO_SHELL.into(),
             scrollback: 10_000,
             shell_integration: true,
+            encoding: "UTF-8".into(),
         }
     }
 }
@@ -1044,6 +1051,57 @@ pub fn save_theme(dir: &Path, name: &str, dark: bool) -> Result<Config, String> 
 /// Adds a host to the file, unless the settings would have a mistake.
 pub fn save_host(dir: &Path, host: &Host) -> Result<Config, String> {
     save(dir, with_host(&read(dir)?, host)?)
+}
+
+/// Changes what programs write and read in the file, unless the settings would have a mistake.
+pub fn save_encoding(dir: &Path, name: &str) -> Result<Config, String> {
+    save(
+        dir,
+        with_value(&read(dir)?, &["terminal", "encoding"], name)?,
+    )
+}
+
+/// Changes the font size of the profile in use in the file, unless the settings would have a mistake.
+pub fn save_font_size(dir: &Path, size: f32) -> Result<Config, String> {
+    let text = read(dir)?;
+    let file: ConfigFile = parse(&text, FILE)?;
+    let profile = &file.appearance.profile;
+    let path = ["appearance", "profiles", profile, "font", "size"];
+    save(dir, with_value(&text, &path, f64::from(size))?)
+}
+
+/// Leaves everything else in the file as it is, with the comments.
+fn with_value(
+    text: &str,
+    path: &[&str],
+    value: impl Into<toml_edit::Value>,
+) -> Result<String, String> {
+    let mut file = document(text)?;
+    let (last, tables) = path.split_last().expect("the path has a key");
+    let mut item = file.as_item_mut();
+    for key in tables {
+        // Only values fit in an inline table.
+        let is_inline = item.is_inline_table();
+        let table = item.as_table_like_mut();
+        let table = table.ok_or_else(|| format!("{FILE}: \"{key}\" must be in a table"))?;
+        item = table.entry(key).or_insert_with(|| {
+            if is_inline {
+                return toml_edit::value(InlineTable::new());
+            }
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        });
+    }
+    let table = item.as_table_like_mut();
+    let table = table.ok_or_else(|| format!("{FILE}: \"{last}\" must be in a table"))?;
+    let mut value = value.into();
+    let item = table.entry(last).or_insert(Item::None);
+    if let Some(old) = item.as_value() {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
+    Ok(file.to_string())
 }
 
 fn save(dir: &Path, text: String) -> Result<Config, String> {
@@ -1334,7 +1392,15 @@ fn terminal(table: TerminalTable) -> Result<Terminal, String> {
         shell,
         scrollback,
         shell_integration,
+        encoding,
     } = table;
+    let found = Encoding::for_label(encoding.as_bytes());
+    // Others would change what escape sequences are made of.
+    let Some(found) = found.filter(|found| found.is_ascii_compatible()) else {
+        return Err(format!(
+            "{FILE}: \"{encoding}\" is not an encoding for terminals"
+        ));
+    };
     if scrollback > MAX_SCROLLBACK {
         return Err(format!(
             "{FILE}: the scrollback can be at most {MAX_SCROLLBACK} lines"
@@ -1353,6 +1419,7 @@ fn terminal(table: TerminalTable) -> Result<Terminal, String> {
         shell,
         scrollback,
         shell_integration,
+        encoding: found.name().into(),
     })
 }
 
@@ -1838,6 +1905,34 @@ mod tests {
     }
 
     #[test]
+    fn saved_values_leave_the_rest_of_the_file() {
+        let dir = env::temp_dir().join(format!("nt-config-value-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for before in [
+            "",
+            "# mine\nterminal.scrollback = 5 # few\nappearance.profiles.default.font.size = 9 # old\n",
+            "[terminal]\nencoding = \"UTF-8\" # old\n[appearance]\nprofile = \"big\" # mine\n\
+             [appearance.profiles.big]\ncursor.blink = false\n",
+            "terminal = { scrollback = 5 } # few\nappearance = { profile = \"default\" } # mine\n",
+        ] {
+            fs::write(dir.join(FILE), before).unwrap();
+            save_encoding(&dir, "EUC-KR").unwrap();
+            let saved = save_font_size(&dir, 18.).unwrap();
+            let after = fs::read_to_string(dir.join(FILE)).unwrap();
+            assert_eq!(load(&dir).as_ref(), Ok(&saved), "{after}");
+            assert_eq!(saved.terminal.encoding, "EUC-KR", "{after}");
+            assert_eq!(saved.dark.font.size, 18., "{after}");
+            for comment in before.lines().filter_map(|line| line.split_once('#')) {
+                assert!(after.contains(comment.1), "{after}");
+            }
+        }
+        let before = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(save_font_size(&dir, 1000.).is_err());
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn only_themes_that_work_are_saved() {
         let dir = env::temp_dir().join(format!("nt-config-save-{}", std::process::id()));
         fs::create_dir_all(dir.join("themes")).unwrap();
@@ -1938,11 +2033,16 @@ mod tests {
         // Any program will do, and this one exists on every system.
         let shell = env::current_exe().unwrap().to_str().unwrap().to_owned();
         let text = format!(
-            "[terminal]\nshell = '{shell}'\nscrollback = 1000000\nshell_integration = false"
+            "[terminal]\nshell = '{shell}'\nscrollback = 1000000\nshell_integration = false\nencoding = 'euc-kr'"
         );
         let set = load_files("terminal", &[(FILE, &text)]).unwrap().terminal;
         assert_eq!((set.shell, set.scrollback), (Some(shell), 1_000_000));
         assert!(!set.shell_integration);
+        assert_eq!(
+            (auto.encoding, set.encoding),
+            ("UTF-8".into(), "EUC-KR".into())
+        );
+        assert!(load_files("encoding", &[(FILE, "terminal.encoding = 'utf-16'")]).is_err());
     }
 
     #[test]

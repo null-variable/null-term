@@ -21,6 +21,7 @@ updater = { path = "crates/updater" }
 
 alacritty_terminal = { version = "=0.26.0", features = ["serde"] }
 anyhow = "1"
+encoding_rs = "0.8"
 futures = "0.3"
 gethostname = "1"
 gpui = "=0.3.0"

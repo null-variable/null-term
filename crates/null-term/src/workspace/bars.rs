@@ -2,6 +2,7 @@
 
 use super::{
     Connect, PaneView, Panel, ToggleAgentPanel, ToggleFilePanel, TogglePalette, Workspace,
+    status_menu::Menu,
 };
 use crate::{
     agent_panel::agent_panel,
@@ -354,6 +355,19 @@ impl Workspace {
         });
         let accent = shades.accent;
         let keys = shortcut(&TogglePalette, window, cx).unwrap_or_default();
+        let choice = |id: &'static str, label: String, menu| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .cursor_pointer()
+                .hover(move |item| item.text_color(accent))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_menu(menu, window, cx)))
+        };
+        let encoding = choice("status-encoding", self.encoding(cx), Menu::Encoding);
+        let text_size = self.text_size(cx);
+        let text_size =
+            text_size.map(|size| choice("status-text-size", format!("{size} px"), Menu::TextSize));
         let mcp = text(11.5, shades.muted, "MCP · off")
             .id("status-mcp")
             .debug_selector(|| "status-mcp".into())
@@ -373,7 +387,17 @@ impl Workspace {
             .text_size(px(11.5))
             .text_color(shades.muted)
             .whitespace_nowrap()
-            .children(place.map(|place| place.min_w_0().truncate()))
+            .children(place.map(|place| {
+                place
+                    .id("status-place")
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(move |item| item.text_color(accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_panel(Some(Panel::Files), cx);
+                    }))
+            }))
             .children(program)
             .children(last)
             .child(
@@ -383,7 +407,8 @@ impl Workspace {
                     .gap(px(18.))
                     .ml_auto()
                     .child(not_ready(mcp, "The MCP server"))
-                    .child("UTF-8")
+                    .child(encoding)
+                    .children(text_size)
                     .children(size)
                     .child(
                         div()

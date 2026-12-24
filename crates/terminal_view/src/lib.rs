@@ -874,6 +874,15 @@ impl TerminalView {
         self.set_zoom(zoomed - size, cx);
     }
 
+    pub fn font_size(&self) -> f32 {
+        (self.look.font.size + self.zoom).clamp(*FONT_SIZES.start(), *FONT_SIZES.end())
+    }
+
+    /// Without a size, goes back to the one in the settings.
+    pub fn set_font_size(&mut self, size: Option<f32>, cx: &mut Context<Self>) {
+        self.set_zoom(size.map_or(0., |size| size - self.look.font.size), cx);
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom = zoom;
         self.zoomed = None;

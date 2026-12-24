@@ -153,6 +153,34 @@ pub fn save_theme(name: &str, cx: &mut App) -> bool {
     is_saved
 }
 
+/// What programs write and read in sessions without their own choice.
+pub fn encoding(cx: &App) -> String {
+    match cx.try_global::<Settings>() {
+        Some(settings) => settings.config.terminal.encoding.clone(),
+        None => "UTF-8".into(),
+    }
+}
+
+/// Returns whether it worked. If not, `problem` says why.
+pub fn save_encoding(name: &str, cx: &mut App) -> bool {
+    save(|dir| config::save_encoding(dir, name), cx)
+}
+
+/// Returns whether it worked. If not, `problem` says why.
+pub fn save_font_size(size: f32, cx: &mut App) -> bool {
+    save(|dir| config::save_font_size(dir, size), cx)
+}
+
+fn save(change: impl FnOnce(&Path) -> Result<Config, String>, cx: &mut App) -> bool {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return false;
+    };
+    let result = change(&settings.dir);
+    let is_saved = result.is_ok();
+    update(result, cx);
+    is_saved
+}
+
 /// The error is for whoever asked, as the settings in use stay as they are.
 pub fn save_host(host: &Host, cx: &mut App) -> Result<(), String> {
     let Some(settings) = cx.try_global::<Settings>() else {

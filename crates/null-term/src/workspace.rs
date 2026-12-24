@@ -1,6 +1,7 @@
 //! The window's content: the active tab's panes, with the bars and panels around them.
 
 mod bars;
+mod status_menu;
 
 pub use bars::short_path;
 
@@ -133,6 +134,8 @@ pub struct Workspace {
     no_tabs: FocusHandle,
     palette: Option<Overlay<Palette>>,
     host_form: Option<Overlay<HostForm>>,
+    /// Opened from the status bar.
+    menu: Option<status_menu::OpenMenu>,
     /// Whether the update's badge shows its details.
     update_open: bool,
     /// Makes the badge of an update smaller, after the user put it off.
@@ -237,6 +240,7 @@ impl Workspace {
             no_tabs: cx.focus_handle(),
             palette: None,
             host_form: None,
+            menu: None,
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
@@ -298,6 +302,12 @@ impl Workspace {
             }
             // Arrives before the pane does, so `set_tabs` gets it with the programs.
             Some(Event::HostChanged { .. }) => {}
+            Some(Event::EncodingChanged { pane, encoding }) => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.program.encoding = encoding.clone();
+                    cx.notify();
+                }
+            }
             Some(Event::Bell { pane }) => {
                 if self.panes.contains_key(pane) {
                     window.play_system_bell();
@@ -668,6 +678,7 @@ impl Workspace {
                     name,
                     cwd,
                     host,
+                    ..
                 } = &pane.program;
                 let tab_bar = &pane.view.read(cx).look().tab_bar;
                 let title = tab_bar.title(title, name, cwd.as_deref(), host.as_deref());
@@ -688,7 +699,10 @@ impl Workspace {
 
     /// Whether something in front of the panes takes the keyboard.
     fn is_covered(&self) -> bool {
-        self.palette.is_some() || self.host_form.is_some() || self.settings.is_some()
+        self.palette.is_some()
+            || self.host_form.is_some()
+            || self.menu.is_some()
+            || self.settings.is_some()
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
@@ -1314,6 +1328,7 @@ impl Render for Workspace {
                     name,
                     cwd,
                     host,
+                    ..
                 } = program;
                 let title = look
                     .pane
@@ -1511,6 +1526,7 @@ impl Render for Workspace {
             .children(settings_screen)
             .children(window_border)
             .children(resize_grips(window))
+            .children(self.status_menu(&shades, cx))
             .children(self.host_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
             .children(self.toast(&shades))
@@ -2237,6 +2253,83 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn the_status_bar_changes_a_session_or_all(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-status-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "# mine\n").unwrap();
+        let (client, mux) = start("status-menu", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let wait_for_own = |expected: Option<&str>, cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let own = workspace.read_with(cx, |this, _| {
+                    this.panes.values().next().unwrap().program.encoding.clone()
+                });
+                if own.as_deref() == expected {
+                    return;
+                }
+                assert!(start.elapsed() < PATIENCE, "the encoding is {own:?}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        click("status-encoding", cx);
+        click("choice-EUC-KR", cx);
+        assert!(cx.debug_bounds("status-menu").is_none());
+        wait_for_own(Some("EUC-KR"), cx);
+        click("status-text-size", cx);
+        click("choice-18 px", cx);
+        let size = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| {
+                this.panes
+                    .values()
+                    .next()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .font_size()
+            })
+        };
+        assert_eq!(size(cx), 18.);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+
+        click("status-encoding", cx);
+        click("menu-all", cx);
+        click("choice-Shift_JIS", cx);
+        wait_for_own(None, cx);
+        click("status-text-size", cx);
+        click("menu-all", cx);
+        click("choice-16 px", cx);
+        assert_eq!(size(cx), 16.);
+        let saved = config::load(&dir).unwrap();
+        assert_eq!(saved.terminal.encoding, "Shift_JIS");
+        assert_eq!(saved.dark.font.size, 16.);
+
+        // The terminal gets the keyboard back.
+        click("status-encoding", cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-menu").is_none());
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

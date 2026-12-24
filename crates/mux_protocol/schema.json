@@ -1,5 +1,5 @@
 {
-  "protocol": 28,
+  "protocol": 29,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -174,16 +174,50 @@
                   "shell_integration": {
                     "description": "Whether new shells report their directory and prompts.",
                     "type": "boolean"
+                  },
+                  "encoding": {
+                    "description": "What programs write and read, such as `UTF-8`, in panes without their own.",
+                    "type": "string"
                   }
                 },
                 "required": [
                   "scrollback",
-                  "shell_integration"
+                  "shell_integration",
+                  "encoding"
                 ]
               }
             },
             "required": [
               "Configure"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Changes what the program in a pane writes and reads. `None` goes back to the user's setting.",
+            "type": "object",
+            "properties": {
+              "SetEncoding": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "encoding": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "SetEncoding"
             ],
             "additionalProperties": false
           },
@@ -736,6 +770,7 @@
           "ProcessChanged",
           "CwdChanged",
           "HostChanged",
+          "EncodingChanged",
           "Bell",
           "ClipboardStore",
           "Notify",
@@ -1288,6 +1323,13 @@
           },
           "host": {
             "description": "What `Request::SpawnPane` named.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encoding": {
+            "description": "What `Request::SetEncoding` chose.",
             "type": [
               "string",
               "null"
@@ -1959,6 +2001,35 @@
             },
             "required": [
               "HostChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "`None` is the one from the user's settings.",
+            "type": "object",
+            "properties": {
+              "EncodingChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "encoding": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "EncodingChanged"
             ],
             "additionalProperties": false
           },

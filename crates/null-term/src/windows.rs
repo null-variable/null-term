@@ -45,6 +45,8 @@ pub struct Program {
     pub cwd: Option<PathBuf>,
     /// The name of the host the pane was opened for.
     pub host: Option<String>,
+    /// Chosen for the pane only. Otherwise the one in the settings applies.
+    pub encoding: Option<String>,
 }
 
 struct Windows {
@@ -88,6 +90,7 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
                     name: pane.process,
                     cwd: pane.cwd,
                     host: pane.host,
+                    encoding: pane.encoding,
                 };
                 (pane.id, program)
             })
@@ -167,6 +170,9 @@ impl Windows {
             }
             Some(Event::HostChanged { pane, host }) => {
                 self.programs.entry(*pane).or_default().host = Some(host.clone());
+            }
+            Some(Event::EncodingChanged { pane, encoding }) => {
+                self.programs.entry(*pane).or_default().encoding = encoding.clone();
             }
             None => {
                 self.set_quick_tabs(Vec::new(), cx);

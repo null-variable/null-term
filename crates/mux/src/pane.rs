@@ -1,4 +1,7 @@
-use crate::Mux;
+use crate::{
+    Mux,
+    coding::{self, Coding},
+};
 use mux_protocol::{GridSize, PaneId, SpawnTarget};
 use pty::{Child, ChildKiller, MasterPty, Pty};
 #[cfg(unix)]
@@ -44,6 +47,8 @@ type Start = Box<dyn FnOnce(&Arc<Mux>)>;
 pub struct Pane {
     pub id: PaneId,
     pub term: FairMutex<Terminal>,
+    /// Never locked together with `term`.
+    pub coding: Mutex<Coding>,
     pub title: Mutex<String>,
     /// The program that last had the terminal, as far as known.
     pub process: Mutex<String>,
@@ -80,6 +85,8 @@ pub struct SavedPane {
     process: String,
     cwd: Option<PathBuf>,
     host: Option<String>,
+    encoding: Option<String>,
+    default_encoding: String,
     ended: bool,
     is_shell: bool,
     pid: u32,
@@ -125,6 +132,7 @@ impl Pane {
         let pane = Arc::new(Self {
             id,
             term: FairMutex::new(term),
+            coding: Mutex::new(Coding::new(None, encoding_rs::UTF_8)),
             title: Mutex::default(),
             process: Mutex::default(),
             cwd: Mutex::default(),
@@ -206,6 +214,9 @@ impl Pane {
     pub fn save(&self) -> anyhow::Result<(SavedPane, OwnedFd)> {
         use anyhow::Context;
         let terminal = pty::adopt::descriptor(&**self.master.lock().unwrap())?;
+        // shortcut: half a character that is not UTF-8 gets lost here, as the decoder keeps it to
+        // itself.
+        let default_encoding = self.coding.lock().unwrap().default().name().to_owned();
         let saved = SavedPane {
             id: self.id,
             term: self.term.lock().save(),
@@ -213,6 +224,8 @@ impl Pane {
             process: self.process.lock().unwrap().clone(),
             cwd: self.cwd.lock().unwrap().clone(),
             host: self.host.clone(),
+            encoding: self.encoding(),
+            default_encoding,
             ended: self.ended.load(Ordering::SeqCst),
             is_shell: self.shell.is_some(),
             pid: self.pid.context("the program has no process id")?,
@@ -229,6 +242,9 @@ impl Pane {
         *pane.title.lock().unwrap() = saved.title;
         *pane.process.lock().unwrap() = saved.process;
         *pane.cwd.lock().unwrap() = saved.cwd;
+        let default = coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
+        let own = saved.encoding.as_deref().and_then(coding::find);
+        *pane.coding.lock().unwrap() = Coding::new(own, default);
         Ok((pane, run))
     }
 
@@ -238,8 +254,15 @@ impl Pane {
             let _ = self.dismiss.try_send(());
             return;
         }
+        let data = self.coding.lock().unwrap().encode(data);
         self.unwritten.fetch_add(1, Ordering::SeqCst);
         let _ = self.input.send(data);
+    }
+
+    /// The one chosen for this pane only.
+    pub fn encoding(&self) -> Option<String> {
+        let own = self.coding.lock().unwrap().own();
+        own.map(|encoding| encoding.name().to_owned())
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), impl Display> {
@@ -448,9 +471,10 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
         last_output = now;
         pack_at.get_or_insert(now + PACK_INTERVAL);
         check_at = check_at.min(now + PROCESS_CHECK);
+        let text = pane.coding.lock().unwrap().decode(&bytes);
         let (events, deadline) = {
             let mut term = pane.term.lock();
-            (term.advance(&bytes), term.sync_deadline())
+            (term.advance(&text), term.sync_deadline())
         };
         mux.pane_changed(&pane, events);
         if let Some(deadline) = deadline

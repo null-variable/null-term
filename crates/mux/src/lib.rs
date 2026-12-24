@@ -2,6 +2,7 @@
 //!
 //! Lock order: never take the state lock while holding a pane's terminal lock.
 
+mod coding;
 #[cfg(unix)]
 pub mod handoff;
 mod pane;
@@ -64,6 +65,7 @@ struct Settings {
     shell: Option<String>,
     scrollback: u32,
     shell_integration: bool,
+    encoding: String,
 }
 
 impl Default for Settings {
@@ -72,6 +74,7 @@ impl Default for Settings {
             shell: None,
             scrollback: term::SCROLLBACK_LINES,
             shell_integration: true,
+            encoding: "UTF-8".into(),
         }
     }
 }
@@ -87,6 +90,9 @@ impl State {
         let id = pane.id;
         // Under the state lock, so a change of the settings meanwhile is not missed.
         pane.term.lock().set_scrollback(self.settings.scrollback);
+        if let Some(encoding) = coding::find(&self.settings.encoding) {
+            pane.coding.lock().unwrap().set_default(encoding);
+        }
         if let Some(host) = pane.host.clone() {
             self.broadcast(Event::HostChanged { pane: id, host });
         }
@@ -469,6 +475,7 @@ impl Mux {
                             process: pane.process.lock().unwrap().clone(),
                             cwd: pane.cwd.lock().unwrap().clone(),
                             host: pane.host.clone(),
+                            encoding: pane.encoding(),
                             size: pane.term.lock().size(),
                         })
                         .collect(),
@@ -485,7 +492,9 @@ impl Mux {
                 shell,
                 scrollback,
                 shell_integration,
+                encoding,
             } => {
+                let coding = find_encoding(&encoding)?;
                 if scrollback > MAX_SCROLLBACK {
                     return Err(MuxError::InvalidArgument {
                         field: "scrollback".into(),
@@ -498,13 +507,23 @@ impl Mux {
                         shell,
                         scrollback,
                         shell_integration,
+                        encoding,
                     };
                     state.panes.values().cloned().collect()
                 };
                 for pane in panes {
                     pane.term.lock().set_scrollback(scrollback);
+                    pane.coding.lock().unwrap().set_default(coding);
                     self.broadcast(Event::PaneDirty { pane: pane.id });
                 }
+                Ok(Response::Ok)
+            }
+            Request::SetEncoding { pane, encoding } => {
+                let coding = encoding.as_deref().map(find_encoding).transpose()?;
+                let target = self.pane(pane)?;
+                target.coding.lock().unwrap().set_own(coding);
+                let encoding = target.encoding();
+                self.broadcast(Event::EncodingChanged { pane, encoding });
                 Ok(Response::Ok)
             }
             Request::SpawnPane {
@@ -745,6 +764,13 @@ fn text_response(text: String) -> Result<Response, MuxError> {
         });
     }
     Ok(Response::Text(text))
+}
+
+fn find_encoding(name: &str) -> Result<&'static encoding_rs::Encoding, MuxError> {
+    coding::find(name).ok_or_else(|| MuxError::InvalidArgument {
+        field: "encoding".into(),
+        reason: format!("\"{name}\" is not one for terminals"),
+    })
 }
 
 fn check_ratio(ratio: f32) -> Result<(), MuxError> {

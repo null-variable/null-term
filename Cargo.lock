@@ -1006,6 +1006,7 @@ dependencies = [
 name = "config"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "glob",
  "json5",
  "roxmltree",
@@ -3578,6 +3579,7 @@ name = "mux"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "encoding_rs",
  "ipc",
  "mux_protocol",
  "postcard",
