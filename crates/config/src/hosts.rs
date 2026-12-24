@@ -81,6 +81,17 @@ impl Host {
         argv
     }
 
+    /// The program that speaks SFTP with the host, with its arguments. It has no terminal to ask
+    /// for a password in, so it only logs in with a saved one or without.
+    pub fn sftp_argv(&self) -> Vec<String> {
+        let mut argv = self.options();
+        if !self.uses_saved_password() {
+            argv.extend(["-o".into(), "BatchMode=yes".into()]);
+        }
+        argv.extend(["-s".into(), self.target().into(), "sftp".into()]);
+        argv
+    }
+
     fn options(&self) -> Vec<String> {
         let mut argv = vec!["ssh".to_owned()];
         if let Some(port) = self.port {
@@ -196,6 +207,20 @@ mod tests {
     #[test]
     fn ssh_gets_what_the_host_sets() {
         assert_eq!(host("name = 'web'").argv(), ["ssh", "web"]);
+        let files = host("name = 'web'\nport = 2222\ndirectory = '/srv'").sftp_argv();
+        let batch = [
+            "ssh",
+            "-p",
+            "2222",
+            "-o",
+            "BatchMode=yes",
+            "-s",
+            "web",
+            "sftp",
+        ];
+        assert_eq!(files, batch);
+        let files = host("name = 'web'\nsave_password = true").sftp_argv();
+        assert_eq!(files, ["ssh", "-s", "web", "sftp"]);
         let full = host(
             "name = 'web'\ntarget = 'me@web-1'\nport = 2222\nidentity_file = '~/.ssh/web'\n\
              directory = \"~/it's here\"\ncommand = 'tmux attach'",

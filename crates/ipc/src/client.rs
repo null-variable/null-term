@@ -1,6 +1,6 @@
 use mux_protocol::{
     ClientRole, Envelope, Event, EventKind, MuxError, PROTOCOL, PaneId, PaneInfo,
-    PermissionRequest, Request, Response, Tab, read_message, write_message,
+    PermissionRequest, Request, Response, Tab, Transfer, read_message, write_message,
 };
 use std::{
     collections::HashMap,
@@ -49,6 +49,7 @@ fn events_for(
     tabs: Vec<Tab>,
     panes: Vec<PaneInfo>,
     permissions: Vec<PermissionRequest>,
+    transfers: Vec<Transfer>,
 ) -> Vec<Event> {
     let dirty: Vec<_> = panes
         .iter()
@@ -73,6 +74,7 @@ fn events_for(
         .chain([Event::LayoutChanged { tabs }])
         .chain(dirty)
         .chain(permissions.into_iter().map(Event::PermissionRequested))
+        .chain(transfers.into_iter().map(Event::TransferChanged))
         .collect()
 }
 
@@ -119,10 +121,11 @@ impl Client {
                             tabs,
                             panes,
                             permissions,
+                            transfers,
                             ..
                         }) = body
                         {
-                            events_for(tabs, panes, permissions)
+                            events_for(tabs, panes, permissions, transfers)
                                 .into_iter()
                                 .filter(|event| !heard.contains(&(event.kind(), event.pane())))
                                 .for_each(|event| on_event(Some(event)));
@@ -229,6 +232,7 @@ mod tests {
             tabs: tabs.clone(),
             windows: Vec::new(),
             permissions: Vec::new(),
+            transfers: Vec::new(),
             panes: [(1, "stale"), (2, "two")]
                 .map(|(id, title)| PaneInfo {
                     id,

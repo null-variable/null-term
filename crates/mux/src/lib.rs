@@ -4,6 +4,7 @@
 
 mod audit;
 mod coding;
+mod files;
 #[cfg(unix)]
 pub mod handoff;
 mod mcp;
@@ -61,6 +62,7 @@ struct State {
     clients: HashMap<u64, Client>,
     settings: Settings,
     pending: permission::Pending,
+    files: files::Files,
     stopping: bool,
 }
 
@@ -490,12 +492,25 @@ impl Mux {
                 });
                 continue;
             }
-            let body = self.handle(client, body);
+            let body = match body {
+                Request::Files(request) if role == ClientRole::Gui => {
+                    let outgoing = outgoing.clone();
+                    self.handle_files(client, request, move |body| {
+                        let _ = outgoing.send(Envelope::Response { id, body });
+                    });
+                    continue;
+                }
+                body => self.handle(client, body),
+            };
             if outgoing.send(Envelope::Response { id, body }).is_err() {
                 break;
             }
         }
-        self.state.lock().unwrap().clients.remove(&client);
+        {
+            let mut state = self.state.lock().unwrap();
+            state.clients.remove(&client);
+            state.files.client_left(client);
+        }
         self.changed.notify_all();
     }
 
@@ -507,6 +522,9 @@ impl Mux {
             }),
             Request::OpenMcp { .. } => Err(MuxError::Denied {
                 reason: "only for MCP bridges".into(),
+            }),
+            Request::Files(_) => Err(MuxError::Denied {
+                reason: "only for the user".into(),
             }),
             Request::DecidePermission { id, decision } => {
                 let mut state = self.state.lock().unwrap();
@@ -520,7 +538,7 @@ impl Mux {
                 Ok(Response::Ok)
             }
             Request::GetState => {
-                let (tabs, windows, permissions, panes) = {
+                let (tabs, windows, permissions, transfers, panes) = {
                     let state = self.state.lock().unwrap();
                     let panes: Vec<_> = state.panes.values().cloned().collect();
                     let permissions = state.permissions();
@@ -528,6 +546,7 @@ impl Mux {
                         state.tabs.clone(),
                         state.windows.clone(),
                         permissions,
+                        state.files.transfers(),
                         panes,
                     )
                 };
@@ -535,6 +554,7 @@ impl Mux {
                     tabs,
                     windows,
                     permissions,
+                    transfers,
                     panes: panes
                         .iter()
                         .map(|pane| PaneInfo {

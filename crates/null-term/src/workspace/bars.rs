@@ -7,7 +7,7 @@ use super::{
 use crate::{
     agent_panel::agent_panel,
     chrome::{Shades, aside, badge, button, dot, not_ready, section, side_item, text},
-    file_panel::{file_panel, folder_panel},
+    file_panel::folder_panel,
     palette::shortcut,
     settings,
 };
@@ -73,11 +73,14 @@ impl Workspace {
     ) -> Option<impl IntoElement + use<>> {
         let open = self.panel?;
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
-        let is_remote = pane.is_some_and(|pane| pane.program.host.is_some());
-        let panel = match open {
-            Panel::Files if is_remote => file_panel(shades).into_any_element(),
-            Panel::Files => folder_panel(self.folder.as_ref(), shades, cx).into_any_element(),
-            Panel::Agent => {
+        let host = pane.and_then(|pane| pane.program.host.as_ref());
+        let remote = host.and_then(|host| self.remote_files.get(host));
+        let panel = match (open, remote) {
+            (Panel::Files, Some(remote)) => remote.clone().into_any_element(),
+            (Panel::Files, None) => {
+                folder_panel(self.folder.as_ref(), shades, cx).into_any_element()
+            }
+            (Panel::Agent, _) => {
                 let font = terminal_view::appearance(cx).font.family.clone();
                 agent_panel(&font.into(), shades).into_any_element()
             }

@@ -18,6 +18,7 @@ mux_protocol = { path = "crates/mux_protocol" }
 pty = { path = "crates/pty" }
 term = { path = "crates/term" }
 terminal_view = { path = "crates/terminal_view" }
+transfer = { path = "crates/transfer" }
 updater = { path = "crates/updater" }
 
 alacritty_terminal = { version = "=0.26.0", features = ["serde"] }
@@ -40,6 +41,7 @@ portable-pty = "=0.9.0"
 postcard = { version = "1", features = ["use-std"] }
 regex = "1"
 rmcp = { version = "3.17", default-features = false, features = ["server"] }
+russh-sftp = "4"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "termios"] }
 schemars = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }

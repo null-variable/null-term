@@ -153,11 +153,13 @@ fn get_state(client: &Client) -> Result<State> {
             panes,
             windows,
             permissions,
+            transfers,
         } => Ok(State {
             tabs,
             panes,
             windows,
             permissions,
+            transfers,
         }),
         other => bail!("unexpected answer from the mux: {other:?}"),
     }

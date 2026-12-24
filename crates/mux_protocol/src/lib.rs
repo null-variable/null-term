@@ -13,12 +13,15 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 32;
-pub const MIN_PROTOCOL: u16 = 32;
+pub const PROTOCOL: u16 = 33;
+pub const MIN_PROTOCOL: u16 = 33;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
 pub type FrameVersion = u64;
+/// A connection for files.
+pub type RemoteId = u64;
+pub type TransferId = u64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -180,6 +183,56 @@ pub enum Request {
         id: u64,
         decision: Decision,
     },
+    /// Only a GUI may. Other requests are answered in the meantime.
+    Files(FilesRequest),
+}
+
+/// About the files of other computers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum FilesRequest {
+    /// Answered with `Response::Remote`. The connection ends with that of the client, or once its
+    /// last transfer is over if that is later.
+    Connect {
+        /// Speaks SFTP on its standard input and output.
+        cmd: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+    /// Answered with `Response::Listing`. Relative paths start at the home directory.
+    List {
+        remote: RemoteId,
+        path: String,
+    },
+    CreateDir {
+        remote: RemoteId,
+        path: String,
+    },
+    /// Fails if there is something at `to`.
+    Rename {
+        remote: RemoteId,
+        from: String,
+        to: String,
+    },
+    /// Removes a file, a link or an empty directory.
+    Remove {
+        remote: RemoteId,
+        path: String,
+    },
+    /// Answered with `Response::Transfer` at once. `Event::TransferChanged` tells how it goes.
+    Copy {
+        remote: RemoteId,
+        direction: Direction,
+        /// The file on this computer.
+        local: PathBuf,
+        /// The full path of the file on the host.
+        path: String,
+        /// Without it, a file that is already there stays, and the transfer ends as `Exists`.
+        replace: bool,
+    },
+    /// Does nothing if the transfer is over.
+    Cancel {
+        transfer: TransferId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,12 +251,17 @@ pub enum Response {
         windows: Vec<WindowState>,
         /// Those that still wait for the user, oldest first.
         permissions: Vec<PermissionRequest>,
+        /// Those that are not over, oldest first.
+        transfers: Vec<Transfer>,
     },
     Pane(PaneId),
     Frame(Frame),
     Text(String),
     Matches(Vec<TextRange>),
     Link(Option<Link>),
+    Remote(RemoteId),
+    Listing(Listing),
+    Transfer(TransferId),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -281,6 +339,8 @@ pub enum Event {
         id: u64,
         pane: PaneId,
     },
+    /// Sent a few times per second at most, and once when the transfer is over.
+    TransferChanged(Transfer),
 }
 
 impl Event {
@@ -302,6 +362,7 @@ impl Event {
             Self::QuickToggled => EventKind::QuickToggled,
             Self::PermissionRequested(_) => EventKind::PermissionRequested,
             Self::PermissionResolved { .. } => EventKind::PermissionResolved,
+            Self::TransferChanged(_) => EventKind::TransferChanged,
         }
     }
 
@@ -322,7 +383,7 @@ impl Event {
             | Self::Exited { pane, .. } => Some(*pane),
             Self::PermissionRequested(request) => Some(request.pane),
             Self::PermissionResolved { pane, .. } => Some(*pane),
-            Self::LayoutChanged { .. } | Self::QuickToggled => None,
+            Self::LayoutChanged { .. } | Self::QuickToggled | Self::TransferChanged(_) => None,
         }
     }
 }
@@ -346,10 +407,11 @@ pub enum EventKind {
     QuickToggled,
     PermissionRequested,
     PermissionResolved,
+    TransferChanged,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -366,6 +428,7 @@ impl EventKind {
         Self::QuickToggled,
         Self::PermissionRequested,
         Self::PermissionResolved,
+        Self::TransferChanged,
     ];
 }
 
@@ -489,6 +552,71 @@ pub enum Decision {
     AllowOnce,
     /// Also allows the same tool on the same pane for as long as the agent stays connected.
     AllowSession,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Listing {
+    /// The full path of the directory.
+    pub path: String,
+    /// Directories first.
+    pub files: Vec<RemoteFile>,
+    /// How many files are left out.
+    pub more: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RemoteFile {
+    pub name: String,
+    /// Of what a link leads to.
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub size: u64,
+    /// In seconds since 1970.
+    pub modified: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Direction {
+    Download,
+    Upload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Transfer {
+    pub id: TransferId,
+    pub remote: RemoteId,
+    pub direction: Direction,
+    pub local: PathBuf,
+    pub path: String,
+    pub done_bytes: u64,
+    /// 0 until known.
+    pub total_bytes: u64,
+    pub state: TransferState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum TransferState {
+    /// Until enough others are over.
+    Waiting,
+    Running,
+    Done,
+    /// There is a file with that name, which was not to be replaced.
+    Exists,
+    Cancelled,
+    Failed {
+        reason: String,
+    },
+}
+
+impl TransferState {
+    pub fn is_over(&self) -> bool {
+        !matches!(self, Self::Waiting | Self::Running)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

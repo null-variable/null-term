@@ -120,6 +120,11 @@ impl Mux {
             state.panes.keys().all(|pane| held.contains_key(pane)),
             "a pane has just opened"
         );
+        // Their connections would end with this program.
+        ensure!(
+            state.files.transfers().is_empty(),
+            "files are still being transferred"
+        );
         let mut descriptors = vec![self.listener.lock()?];
         let mut panes = Vec::new();
         for pane in state.panes.values() {

@@ -15,9 +15,11 @@ use crate::{
     permissions::{self, Permissions},
     picture,
     quick::{self, Order},
+    remote_files::RemoteFiles,
     settings::{self, Settings},
     settings_screen::settings_screen,
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
+    transfers::Transfers,
     update::{self, Status, Update},
     windows::{Program, Programs},
 };
@@ -155,6 +157,8 @@ pub struct Workspace {
     /// The directory that the user went to in the File Panel, and the one of the pane at the time.
     browsed: Option<(PathBuf, PathBuf)>,
     _folder_search: Task<()>,
+    /// The File Panels for hosts, by their names.
+    remote_files: HashMap<String, Entity<RemoteFiles>>,
     /// The feature that the user tried although it is not there yet.
     not_ready: Option<SharedString>,
     _toast: Task<()>,
@@ -208,6 +212,7 @@ impl Workspace {
             this.apply_looks(cx);
             this.show_title(window, cx);
             this.hosts = settings::hosts(cx);
+            this.find_remote_files(cx);
             if let Some(screen) = &mut this.settings {
                 screen.themes = settings::themes(cx);
             }
@@ -216,6 +221,7 @@ impl Workspace {
         cx.observe_global::<Update>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Permissions>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<Transfers>(|_, cx| cx.notify()).detach();
         if id == QUICK_WINDOW {
             cx.observe_window_activation(window, |this, window, cx| {
                 let left = !window.is_window_active() && !this.asking;
@@ -255,6 +261,7 @@ impl Workspace {
             folder: None,
             browsed: None,
             _folder_search: Task::ready(()),
+            remote_files: HashMap::new(),
             not_ready: None,
             _toast: Task::ready(()),
         };
@@ -330,8 +337,8 @@ impl Workspace {
             }
             Some(Event::Notify { pane, .. }) => self.ask_attention(*pane, cx),
             Some(Event::PermissionRequested(request)) => self.ask_attention(request.pane, cx),
-            // `Permissions` has it.
-            Some(Event::PermissionResolved { .. }) => {}
+            // `Permissions` and `Transfers` have them.
+            Some(Event::PermissionResolved { .. } | Event::TransferChanged(_)) => {}
             // Does not ask for attention, as every command would mark its tab.
             Some(Event::CommandFinished {
                 pane,
@@ -510,6 +517,7 @@ impl Workspace {
 
     /// Call when the focused pane or its directory may have changed.
     fn find_folder(&mut self, cx: &mut Context<Self>) {
+        self.find_remote_files(cx);
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
         // The directory of a host is not one of this computer.
         let program = pane.map(|pane| &pane.program);
@@ -537,6 +545,31 @@ impl Workspace {
                 }
             });
         });
+    }
+
+    /// Has a File Panel ready for the host of the focused pane. It connects once the user wants.
+    fn find_remote_files(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Some(Panel::Files) {
+            return;
+        }
+        let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
+        let Some(program) = pane.map(|pane| &pane.program) else {
+            return;
+        };
+        let name = program.host.as_ref();
+        let Some(host) = name.and_then(|name| self.hosts.iter().find(|host| host.name == *name))
+        else {
+            return;
+        };
+        let old = self.remote_files.get(&host.name);
+        if old.is_some_and(|old| old.read(cx).host() == host) {
+            return;
+        }
+        let (client, host, cwd) = (self.client.clone(), host.clone(), program.cwd.clone());
+        let name = host.name.clone();
+        let files = cx.new(|cx| RemoteFiles::new(client, host, cwd.as_deref(), cx));
+        self.remote_files.insert(name, files);
+        cx.notify();
     }
 
     /// Shows a directory in the File Panel, until the pane goes to another one.
@@ -2098,6 +2131,157 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn the_file_panel_works_on_a_host(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (remote, local) = (dir.join("remote"), dir.join("local"));
+        std::fs::create_dir_all(remote.join("sub")).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(remote.join("old.txt"), "old").unwrap();
+        std::fs::write(local.join("new.txt"), "first").unwrap();
+        let settings = format!(
+            "[[hosts]]\nname = 'nt-files'\ndirectory = '{}'",
+            remote.display()
+        );
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let (client, mux) = start("remote-files", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/cat".into()]),
+            cwd: None,
+            cwd_from: None,
+            host: Some("nt-files".into()),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        let begin = Instant::now();
+        while !workspace.read_with(cx, |this, _| this.panes.contains_key(&pane)) {
+            assert!(begin.elapsed() < PATIENCE, "the pane did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+        });
+        // Stands in for `ssh`.
+        let servers = [
+            "/usr/libexec/sftp-server",
+            "/usr/lib/openssh/sftp-server",
+            "/usr/lib/ssh/sftp-server",
+            "/usr/libexec/openssh/sftp-server",
+        ];
+        let server = servers.iter().find(|path| PathBuf::from(path).exists());
+        let server = server.expect("OpenSSH has an SFTP server").to_string();
+        workspace.update(cx, |this, cx| {
+            let files = this.remote_files.get("nt-files").expect("a panel").clone();
+            files.update(cx, |files, _| files.set_argv(vec![server]));
+        });
+
+        let wait = |name: &'static str, is_there: bool, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_some() != is_there {
+                assert!(begin.elapsed() < PATIENCE, "wanted {name}: {is_there}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            wait(name, true, cx);
+            let bounds = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let drop_file = |cx: &mut VisualTestContext| {
+            let position = cx.debug_bounds("remote-files").unwrap().center();
+            let paths = gpui::ExternalPaths([local.join("new.txt")].into_iter().collect());
+            cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+            cx.simulate_event(gpui::FileDropEvent::Submit { position });
+            cx.run_until_parked();
+        };
+        click("files-connect", cx);
+        wait("remote-old.txt", true, cx);
+        click("remote-sub", cx);
+        wait("remote-old.txt", false, cx);
+        click("remote-parent", cx);
+        wait("remote-old.txt", true, cx);
+
+        drop_file(cx);
+        wait("remote-new.txt", true, cx);
+        assert_eq!(std::fs::read(remote.join("new.txt")).unwrap(), b"first");
+        // A file that is already there stays until the user says otherwise.
+        std::fs::write(local.join("new.txt"), "second").unwrap();
+        drop_file(cx);
+        let begin = Instant::now();
+        let existing = loop {
+            cx.run_until_parked();
+            let found = cx.update(|_, cx| {
+                let mut all = crate::transfers::all(cx).iter();
+                let found = all.find(|one| one.state == mux_protocol::TransferState::Exists);
+                found.map(|one| one.id)
+            });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(
+                begin.elapsed() < PATIENCE,
+                "nobody asked about the old file"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(std::fs::read(remote.join("new.txt")).unwrap(), b"first");
+        click(format!("transfer-replace-{existing}").leak(), cx);
+        let begin = Instant::now();
+        while std::fs::read(remote.join("new.txt")).unwrap_or_default() != b"second" {
+            assert!(begin.elapsed() < PATIENCE, "the file was not replaced");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        click("remote-old.txt", cx);
+        click("files-download", cx);
+        let saved = local.join("saved.txt");
+        cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        let begin = Instant::now();
+        while std::fs::read(&saved).unwrap_or_default() != b"old" {
+            assert!(begin.elapsed() < PATIENCE, "the file did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        click("files-rename", cx);
+        cx.simulate_input("2");
+        cx.simulate_keystrokes("enter");
+        wait("remote-old.txt2", true, cx);
+        assert!(remote.join("old.txt2").exists());
+        click("files-folder", cx);
+        cx.simulate_input("made");
+        cx.simulate_keystrokes("enter");
+        wait("remote-made", true, cx);
+        assert!(remote.join("made").is_dir());
+        click("remote-old.txt2", cx);
+        click("files-delete", cx);
+        assert!(remote.join("old.txt2").exists(), "it asks once more");
+        click("files-delete", cx);
+        wait("remote-old.txt2", false, cx);
+        assert!(!remote.join("old.txt2").exists());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

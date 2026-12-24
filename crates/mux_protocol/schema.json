@@ -1,5 +1,5 @@
 {
-  "protocol": 32,
+  "protocol": 33,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -776,6 +776,19 @@
               "DecidePermission"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Only a GUI may. Other requests are answered in the meantime.",
+            "type": "object",
+            "properties": {
+              "Files": {
+                "$ref": "#/$defs/FilesRequest"
+              }
+            },
+            "required": [
+              "Files"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -833,7 +846,8 @@
           "LayoutChanged",
           "QuickToggled",
           "PermissionRequested",
-          "PermissionResolved"
+          "PermissionResolved",
+          "TransferChanged"
         ]
       },
       "McpSettings": {
@@ -1199,6 +1213,236 @@
           }
         ]
       },
+      "FilesRequest": {
+        "description": "About the files of other computers.",
+        "oneOf": [
+          {
+            "description": "Answered with `Response::Remote`. The connection ends with that of the client, or once its\nlast transfer is over if that is later.",
+            "type": "object",
+            "properties": {
+              "Connect": {
+                "type": "object",
+                "properties": {
+                  "cmd": {
+                    "description": "Speaks SFTP on its standard input and output.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "env": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  }
+                },
+                "required": [
+                  "cmd",
+                  "env"
+                ]
+              }
+            },
+            "required": [
+              "Connect"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Answered with `Response::Listing`. Relative paths start at the home directory.",
+            "type": "object",
+            "properties": {
+              "List": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "remote",
+                  "path"
+                ]
+              }
+            },
+            "required": [
+              "List"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "CreateDir": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "remote",
+                  "path"
+                ]
+              }
+            },
+            "required": [
+              "CreateDir"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Fails if there is something at `to`.",
+            "type": "object",
+            "properties": {
+              "Rename": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "remote",
+                  "from",
+                  "to"
+                ]
+              }
+            },
+            "required": [
+              "Rename"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Removes a file, a link or an empty directory.",
+            "type": "object",
+            "properties": {
+              "Remove": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "remote",
+                  "path"
+                ]
+              }
+            },
+            "required": [
+              "Remove"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Answered with `Response::Transfer` at once. `Event::TransferChanged` tells how it goes.",
+            "type": "object",
+            "properties": {
+              "Copy": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "direction": {
+                    "$ref": "#/$defs/Direction"
+                  },
+                  "local": {
+                    "description": "The file on this computer.",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "The full path of the file on the host.",
+                    "type": "string"
+                  },
+                  "replace": {
+                    "description": "Without it, a file that is already there stays, and the transfer ends as `Exists`.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "remote",
+                  "direction",
+                  "local",
+                  "path",
+                  "replace"
+                ]
+              }
+            },
+            "required": [
+              "Copy"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Does nothing if the transfer is over.",
+            "type": "object",
+            "properties": {
+              "Cancel": {
+                "type": "object",
+                "properties": {
+                  "transfer": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "transfer"
+                ]
+              }
+            },
+            "required": [
+              "Cancel"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Direction": {
+        "type": "string",
+        "enum": [
+          "Download",
+          "Upload"
+        ]
+      },
       "Result_of_Response_or_MuxError": {
         "oneOf": [
           {
@@ -1298,13 +1542,21 @@
                     "items": {
                       "$ref": "#/$defs/PermissionRequest"
                     }
+                  },
+                  "transfers": {
+                    "description": "Those that are not over, oldest first.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Transfer"
+                    }
                   }
                 },
                 "required": [
                   "tabs",
                   "panes",
                   "windows",
-                  "permissions"
+                  "permissions",
+                  "transfers"
                 ]
               }
             },
@@ -1382,6 +1634,46 @@
             },
             "required": [
               "Link"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Remote": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Remote"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Listing": {
+                "$ref": "#/$defs/Listing"
+              }
+            },
+            "required": [
+              "Listing"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Transfer": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Transfer"
             ],
             "additionalProperties": false
           }
@@ -1565,6 +1857,96 @@
           "detail",
           "can_remember",
           "remaining_ms"
+        ]
+      },
+      "Transfer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "remote": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "direction": {
+            "$ref": "#/$defs/Direction"
+          },
+          "local": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "done_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "total_bytes": {
+            "description": "0 until known.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/$defs/TransferState"
+          }
+        },
+        "required": [
+          "id",
+          "remote",
+          "direction",
+          "local",
+          "path",
+          "done_bytes",
+          "total_bytes",
+          "state"
+        ]
+      },
+      "TransferState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Running",
+              "Done",
+              "Cancelled"
+            ]
+          },
+          {
+            "description": "Until enough others are over.",
+            "type": "string",
+            "const": "Waiting"
+          },
+          {
+            "description": "There is a file with that name, which was not to be replaced.",
+            "type": "string",
+            "const": "Exists"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Failed": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "required": [
+              "Failed"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "Frame": {
@@ -1971,6 +2353,68 @@
         "required": [
           "uri",
           "range"
+        ]
+      },
+      "Listing": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "The full path of the directory.",
+            "type": "string"
+          },
+          "files": {
+            "description": "Directories first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/RemoteFile"
+            }
+          },
+          "more": {
+            "description": "How many files are left out.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path",
+          "files",
+          "more"
+        ]
+      },
+      "RemoteFile": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "is_dir": {
+            "description": "Of what a link leads to.",
+            "type": "boolean"
+          },
+          "is_link": {
+            "type": "boolean"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "modified": {
+            "description": "In seconds since 1970.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "name",
+          "is_dir",
+          "is_link",
+          "size"
         ]
       },
       "MuxError": {
@@ -2529,6 +2973,19 @@
             },
             "required": [
               "PermissionResolved"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Sent a few times per second at most, and once when the transfer is over.",
+            "type": "object",
+            "properties": {
+              "TransferChanged": {
+                "$ref": "#/$defs/Transfer"
+              }
+            },
+            "required": [
+              "TransferChanged"
             ],
             "additionalProperties": false
           }
