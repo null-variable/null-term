@@ -563,6 +563,7 @@ impl Mux {
                             process: pane.process.lock().unwrap().clone(),
                             cwd: pane.cwd.lock().unwrap().clone(),
                             host: pane.host.clone(),
+                            ssh: pane.ssh.lock().unwrap().clone(),
                             encoding: pane.encoding(),
                             agent: agent_status(&pane.records.lock().unwrap()),
                             size: pane.term.lock().size(),
@@ -849,6 +850,12 @@ impl Mux {
         let Some(name) = pane.foreground_name() else {
             return;
         };
+        // One `ssh` may directly follow another.
+        let ssh = (name == "ssh").then(|| pane.foreground_args()).flatten();
+        let old = std::mem::replace(&mut *pane.ssh.lock().unwrap(), ssh.clone());
+        if old != ssh {
+            self.broadcast(Event::SshChanged { pane: pane.id, ssh });
+        }
         let old = std::mem::replace(&mut *pane.process.lock().unwrap(), name.clone());
         if old != name {
             self.broadcast(Event::ProcessChanged {

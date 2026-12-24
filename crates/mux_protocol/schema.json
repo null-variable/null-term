@@ -1,5 +1,5 @@
 {
-  "protocol": 33,
+  "protocol": 34,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -836,6 +836,7 @@
           "ProcessChanged",
           "CwdChanged",
           "HostChanged",
+          "SshChanged",
           "EncodingChanged",
           "AgentChanged",
           "Bell",
@@ -1730,6 +1731,16 @@
               "string",
               "null"
             ]
+          },
+          "ssh": {
+            "description": "See `Event::SshChanged`. Always `None` on Windows.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "encoding": {
             "description": "What `Request::SetEncoding` chose.",
@@ -2691,6 +2702,38 @@
             },
             "required": [
               "HostChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The arguments of the `ssh` that has the terminal now, or `None` once it has it no more.",
+            "type": "object",
+            "properties": {
+              "SshChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "ssh": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "SshChanged"
             ],
             "additionalProperties": false
           },

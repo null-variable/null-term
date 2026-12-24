@@ -47,6 +47,8 @@ pub struct Program {
     pub cwd: Option<PathBuf>,
     /// The name of the host the pane was opened for.
     pub host: Option<String>,
+    /// The arguments of the `ssh` that has the terminal.
+    pub ssh: Option<Vec<String>>,
     /// Chosen for the pane only. Otherwise the one in the settings applies.
     pub encoding: Option<String>,
     pub agent: Option<mux_protocol::AgentStatus>,
@@ -101,6 +103,7 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
                     name: pane.process,
                     cwd: pane.cwd,
                     host: pane.host,
+                    ssh: pane.ssh,
                     encoding: pane.encoding,
                     agent: pane.agent,
                 };
@@ -182,6 +185,9 @@ impl Windows {
             }
             Some(Event::HostChanged { pane, host }) => {
                 self.programs.entry(*pane).or_default().host = Some(host.clone());
+            }
+            Some(Event::SshChanged { pane, ssh }) => {
+                self.programs.entry(*pane).or_default().ssh = ssh.clone();
             }
             Some(Event::EncodingChanged { pane, encoding }) => {
                 self.programs.entry(*pane).or_default().encoding = encoding.clone();

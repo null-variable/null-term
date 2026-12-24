@@ -59,12 +59,13 @@ fn events_for(
         let (pane, title, name) = (info.id, info.title, info.process);
         let cwd = info.cwd.map(|cwd| Event::CwdChanged { pane, cwd });
         let host = info.host.map(|host| Event::HostChanged { pane, host });
-        let (encoding, agent) = (info.encoding, info.agent);
+        let (encoding, agent, ssh) = (info.encoding, info.agent, info.ssh);
         [
             Event::TitleChanged { pane, title },
             Event::ProcessChanged { pane, name },
             Event::EncodingChanged { pane, encoding },
             Event::AgentChanged { pane, agent },
+            Event::SshChanged { pane, ssh },
         ]
         .into_iter()
         .chain(cwd)
@@ -239,6 +240,7 @@ mod tests {
                     title: title.into(),
                     process: "sh".into(),
                     host: None,
+                    ssh: None,
                     encoding: None,
                     agent: None,
                     cwd: (id == 2).then(|| "/two".into()),
@@ -284,6 +286,7 @@ mod tests {
             encoding: None,
         };
         let agent = |pane| Event::AgentChanged { pane, agent: None };
+        let ssh = |pane| Event::SshChanged { pane, ssh: None };
         let process = |pane| Event::ProcessChanged {
             pane,
             name: "sh".into(),
@@ -295,10 +298,12 @@ mod tests {
             process(1),
             encoding(1),
             agent(1),
+            ssh(1),
             title(2, "two"),
             process(2),
             encoding(2),
             agent(2),
+            ssh(2),
             Event::CwdChanged {
                 pane: 2,
                 cwd: "/two".into(),

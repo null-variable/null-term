@@ -35,6 +35,8 @@ pub struct RemoteFiles {
     /// The directory to show first.
     start: String,
     link: Link,
+    /// Whether it has tried to connect.
+    tried: bool,
     listing: Option<Listing>,
     /// Counts the directories asked for, as only the answer about the last one matters.
     visits: u64,
@@ -85,6 +87,7 @@ impl RemoteFiles {
                 .unwrap_or_else(|| HOME.into()),
             host,
             link: Link::None,
+            tried: false,
             listing: None,
             visits: 0,
             loading: false,
@@ -130,7 +133,16 @@ impl RemoteFiles {
         self.problem = Some(problem.into());
     }
 
+    /// Connects as the user does so in a terminal. Only once, as it may be in vain: `ssh` can ask
+    /// for a password there. A dangerous host waits for the button.
+    pub fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.tried && !self.host.danger {
+            self.connect(cx);
+        }
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.tried = true;
         if matches!(self.link, Link::Connecting) {
             return;
         }
@@ -754,6 +766,7 @@ impl Render for RemoteFiles {
             .child(
                 panel_header(shades).child("Files · SFTP").child(
                     text(11.5, shades.muted, self.host.name.clone())
+                        .debug_selector(|| "files-host".into())
                         .min_w_0()
                         .truncate()
                         .ml_auto(),

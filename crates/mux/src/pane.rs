@@ -71,6 +71,8 @@ pub struct Pane {
     pub title: Mutex<String>,
     /// The program that last had the terminal, as far as known.
     pub process: Mutex<String>,
+    /// The arguments of that program if it is `ssh`.
+    pub ssh: Mutex<Option<Vec<String>>>,
     /// As last reported by the shell.
     pub cwd: Mutex<Option<PathBuf>>,
     /// What the programs report about themselves.
@@ -154,6 +156,7 @@ impl Pane {
             coding: Mutex::new(Coding::new(None, encoding_rs::UTF_8)),
             title: Mutex::default(),
             process: Mutex::default(),
+            ssh: Mutex::default(),
             cwd: Mutex::default(),
             records: Mutex::default(),
             host,
@@ -318,6 +321,10 @@ impl Pane {
 
     pub fn foreground_name(&self) -> Option<String> {
         pty::foreground_name(&**self.master.lock().unwrap())
+    }
+
+    pub fn foreground_args(&self) -> Option<Vec<String>> {
+        pty::foreground_args(&**self.master.lock().unwrap())
     }
 
     /// Ends the program, asking again while it runs: a shell that has just taken the terminal back

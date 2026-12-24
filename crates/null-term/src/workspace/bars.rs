@@ -72,9 +72,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let open = self.panel?;
-        let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
-        let host = pane.and_then(|pane| pane.program.host.as_ref());
-        let remote = host.and_then(|host| self.remote_files.get(host));
+        let remote = self.remote_host();
+        let remote = remote.and_then(|host| self.remote_files.get(&host.name));
         let panel = match (open, remote) {
             (Panel::Files, Some(remote)) => remote.clone().into_any_element(),
             (Panel::Files, None) => {

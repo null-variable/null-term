@@ -313,6 +313,13 @@ impl Workspace {
             }
             // Arrives before the pane does, so `set_tabs` gets it with the programs.
             Some(Event::HostChanged { .. }) => {}
+            Some(Event::SshChanged { pane, ssh }) => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.program.ssh = ssh.clone();
+                    self.find_folder(cx);
+                    cx.notify();
+                }
+            }
             Some(Event::EncodingChanged { pane, encoding }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.encoding = encoding.clone();
@@ -547,29 +554,44 @@ impl Workspace {
         });
     }
 
-    /// Has a File Panel ready for the host of the focused pane. It connects once the user wants.
+    /// The host that the focused pane is on, also if the user typed `ssh` there.
+    fn remote_host(&self) -> Option<Host> {
+        let program = &self.panes.get(&self.focused_pane()?)?.program;
+        if let Some(name) = &program.host {
+            return self.hosts.iter().find(|host| host.name == *name).cloned();
+        }
+        let typed = Host::of_ssh(program.ssh.as_ref()?, program.cwd.as_deref())?;
+        let known = self.hosts.iter().find(|host| host.is_same_place(&typed));
+        Some(known.cloned().unwrap_or(typed))
+    }
+
+    /// Has a File Panel ready for the host of the focused pane, which connects along with `ssh`.
     fn find_remote_files(&mut self, cx: &mut Context<Self>) {
         if self.panel != Some(Panel::Files) {
             return;
         }
+        let Some(host) = self.remote_host() else {
+            return;
+        };
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
         let Some(program) = pane.map(|pane| &pane.program) else {
             return;
         };
-        let name = program.host.as_ref();
-        let Some(host) = name.and_then(|name| self.hosts.iter().find(|host| host.name == *name))
-        else {
-            return;
-        };
+        let runs_ssh = program.ssh.is_some();
+        // Where a typed `ssh` runs is a directory of this computer.
+        let cwd = program.cwd.clone().filter(|_| program.host.is_some());
         let old = self.remote_files.get(&host.name);
-        if old.is_some_and(|old| old.read(cx).host() == host) {
-            return;
+        let old = old.filter(|old| *old.read(cx).host() == host).cloned();
+        let files = old.unwrap_or_else(|| {
+            let (client, name) = (self.client.clone(), host.name.clone());
+            let files = cx.new(|cx| RemoteFiles::new(client, host, cwd.as_deref(), cx));
+            self.remote_files.insert(name, files.clone());
+            cx.notify();
+            files
+        });
+        if runs_ssh {
+            files.update(cx, RemoteFiles::follow);
         }
-        let (client, host, cwd) = (self.client.clone(), host.clone(), program.cwd.clone());
-        let name = host.name.clone();
-        let files = cx.new(|cx| RemoteFiles::new(client, host, cwd.as_deref(), cx));
-        self.remote_files.insert(name, files);
-        cx.notify();
     }
 
     /// Shows a directory in the File Panel, until the pane goes to another one.
@@ -2282,6 +2304,42 @@ mod tests {
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_file_panel_follows_a_typed_ssh(cx: &mut TestAppContext) {
+        let (client, mux) = start("typed-ssh", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        workspace.update(cx, |this, cx| this.show_panel(Some(Panel::Files), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("files-host").is_none());
+        let pane = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+        let wait = |is_there: bool, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds("files-host").is_some() != is_there {
+                assert!(begin.elapsed() < PATIENCE, "wanted the panel: {is_there}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let input = |data: &str| {
+            let data = data.into();
+            client.call(Request::Input { pane, data }).unwrap();
+        };
+        // Never gets an answer, so it stays.
+        input("ssh -F /dev/null -o 'ProxyCommand=sleep 20' nt-typed\r");
+        wait(true, cx);
+        // It connects by itself.
+        assert!(cx.debug_bounds("files-connect").is_none());
+        input("\x03");
+        wait(false, cx);
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
     }
 
     #[gpui::test]

@@ -4,7 +4,9 @@ use crate::FILE;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use ssh2_config::{ParseRule, SshConfig};
-use std::{collections::HashSet, env, fs::File, io::BufReader, io::ErrorKind, num::NonZeroU16};
+use std::{
+    collections::HashSet, env, fs::File, io::BufReader, io::ErrorKind, num::NonZeroU16, path::Path,
+};
 
 /// A host that the command palette connects to. Hosts in `~/.ssh/config` need no entry, but one
 /// with the same name can add to them.
@@ -32,6 +34,9 @@ pub struct Host {
     /// For the rules for the appearance, and to search for.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// More arguments for `ssh`, from one that the user typed.
+    #[serde(skip)]
+    pub ssh_options: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
@@ -55,7 +60,80 @@ impl Host {
             danger: false,
             save_password: false,
             tags: Vec::new(),
+            ssh_options: Vec::new(),
         }
+    }
+
+    /// Where an `ssh` with these arguments, started in `cwd`, has a session. `None` if it only
+    /// runs a command there or does something else.
+    pub fn of_ssh(argv: &[String], cwd: Option<&Path>) -> Option<Self> {
+        let mut args = argv.iter().skip(1).map(String::as_str);
+        let (mut target, mut options) = (None, Vec::new());
+        let (mut has_terminal, mut has_command) = (false, false);
+        while let Some(arg) = args.next() {
+            let Some(flags) = arg.strip_prefix('-') else {
+                if target.is_some() {
+                    has_command = true;
+                    break;
+                }
+                target = Some(arg);
+                continue;
+            };
+            if flags == "-" {
+                target = target.or_else(|| args.next());
+                has_command = args.next().is_some();
+                break;
+            }
+            for (at, flag) in flags.char_indices() {
+                match flag {
+                    'G' | 'N' | 'O' | 'Q' | 'V' | 'W' | 's' => return None,
+                    't' => has_terminal = true,
+                    '4' | '6' | 'C' | 'K' | 'k' => options.push(format!("-{flag}")),
+                    _ => {}
+                }
+                if !"BDEFIJLPRSbceilmopw".contains(flag) {
+                    continue;
+                }
+                let value = match &flags[at + flag.len_utf8()..] {
+                    "" => args.next()?,
+                    value => value,
+                };
+                let is_dropped = match flag {
+                    // The ports are taken by the session, and the log and escape key are its own.
+                    'D' | 'E' | 'L' | 'R' | 'e' | 'w' => true,
+                    'o' => is_for_session(value),
+                    _ => false,
+                };
+                if !is_dropped {
+                    let is_file = matches!(flag, 'F' | 'S' | 'i') && value != "none";
+                    let is_relative = is_file && !value.starts_with(['/', '~', '%']);
+                    let full = cwd.filter(|_| is_relative).map(|cwd| cwd.join(value));
+                    let full = full.and_then(|path| path.into_os_string().into_string().ok());
+                    options.extend([format!("-{flag}"), full.unwrap_or_else(|| value.into())]);
+                }
+                break;
+            }
+        }
+        if has_command && !has_terminal {
+            return None;
+        }
+        let target = target?;
+        let mut words = vec!["ssh"];
+        words.extend(options.iter().map(String::as_str));
+        words.push(target);
+        let name = words.join(" ");
+        let host = Self {
+            target: Some(target.into()),
+            ssh_options: options,
+            ..Self::named(name)
+        };
+        check(std::slice::from_ref(&host)).ok()?;
+        Some(host)
+    }
+
+    /// Whether `ssh` gets there in the same way.
+    pub fn is_same_place(&self, other: &Self) -> bool {
+        self.target() == other.target() && self.options() == other.options()
     }
 
     fn target(&self) -> &str {
@@ -100,6 +178,7 @@ impl Host {
         if let Some(file) = &self.identity_file {
             argv.extend(["-i".into(), file.clone()]);
         }
+        argv.extend(self.ssh_options.iter().cloned());
         argv
     }
 
@@ -121,6 +200,26 @@ impl Host {
         argv.extend(command);
         argv
     }
+}
+
+/// Whether what `-o` sets would get in the way of another connection to the host.
+fn is_for_session(option: &str) -> bool {
+    let key = option.trim_start().split(['=', ' ', '\t']).next();
+    let key = key.unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        &*key,
+        "batchmode"
+            | "dynamicforward"
+            | "forkafterauthentication"
+            | "localcommand"
+            | "localforward"
+            | "remotecommand"
+            | "remoteforward"
+            | "requesttty"
+            | "sessiontype"
+            | "stdinnull"
+            | "tunnel"
+    )
 }
 
 /// Makes a path one word for the host's shell, which still finds the home directory.
@@ -240,6 +339,57 @@ mod tests {
         );
         let started = host("name = 'web'\ndirectory = '~'").argv();
         assert_eq!(started, ["ssh", "-t", "web", "cd ~; exec \"$SHELL\" -l"]);
+    }
+
+    fn typed(line: &str) -> Option<Host> {
+        let argv: Vec<_> = line.split(' ').map(str::to_owned).collect();
+        Host::of_ssh(&argv, Some(Path::new("/work")))
+    }
+
+    #[test]
+    fn files_come_from_where_a_typed_ssh_leads() {
+        for (line, options, target) in [
+            ("ssh web", "", "web"),
+            ("/usr/bin/ssh -p2222 me@web", "-p 2222 ", "me@web"),
+            ("ssh web -vp 2222 -l me", "-p 2222 -l me ", "web"),
+            (
+                "ssh -i key.pem -F ~/conf web",
+                "-i /work/key.pem -F ~/conf ",
+                "web",
+            ),
+            ("ssh -4AL 80:localhost:80 -D 1080 web", "-4 ", "web"),
+            (
+                "ssh -J hop -o LocalForward=1 -oUser=me web",
+                "-J hop -o User=me ",
+                "web",
+            ),
+            ("ssh -t web tmux attach -s", "", "web"),
+            ("ssh -- web", "", "web"),
+        ] {
+            let host = typed(line).expect(line);
+            let argv = format!("ssh {options}-o BatchMode=yes -s {target} sftp");
+            assert_eq!(host.sftp_argv().join(" "), argv, "{line}");
+        }
+        for line in [
+            "ssh",
+            "ssh -p",
+            "ssh web ls -t",
+            "ssh web -- ls",
+            "ssh -N -L 80:localhost:80 web",
+            "ssh -O exit web",
+            "ssh -V",
+            "ssh -s web sftp",
+        ] {
+            assert_eq!(typed(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_typed_ssh_may_lead_to_a_known_host() {
+        let web = host("name = 'my web'\ntarget = 'me@web'\nport = 2222");
+        assert!(web.is_same_place(&typed("ssh -p 2222 me@web").unwrap()));
+        assert!(!web.is_same_place(&typed("ssh me@web").unwrap()));
+        assert!(!web.is_same_place(&typed("ssh -p 2222 web").unwrap()));
     }
 
     #[test]

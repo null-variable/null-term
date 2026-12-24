@@ -225,6 +225,64 @@ pub fn foreground_name(master: &dyn MasterPty) -> Option<String> {
     process_name(foreground(master)?)
 }
 
+/// The arguments of the program that has the terminal, its name included. `None` where unknown.
+pub fn foreground_args(master: &dyn MasterPty) -> Option<Vec<String>> {
+    process_args(foreground(master)?)
+}
+
+#[cfg(target_os = "macos")]
+fn process_args(pid: u32) -> Option<Vec<String>> {
+    let mut query = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.try_into().ok()?];
+    let mut read = |buffer: *mut libc::c_void, size: &mut usize| {
+        let len = query.len() as libc::c_uint;
+        // SAFETY: the callers pass a buffer as large as the size says, or none to learn the size.
+        let result = unsafe {
+            libc::sysctl(
+                query.as_mut_ptr(),
+                len,
+                buffer,
+                size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        result == 0
+    };
+    let mut size = 0;
+    if !read(std::ptr::null_mut(), &mut size) {
+        return None;
+    }
+    let mut buffer = vec![0_u8; size];
+    if !read(buffer.as_mut_ptr().cast(), &mut size) {
+        return None;
+    }
+    // The number of arguments, the path of the program, zeros, the arguments, the environment.
+    let (count, rest) = buffer.get(..size)?.split_first_chunk()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let rest = &rest[rest.iter().position(|byte| *byte == 0)?..];
+    let rest = &rest[rest.iter().position(|byte| *byte != 0)?..];
+    let args = rest.split(|byte| *byte == 0).take(count);
+    Some(
+        args.map(|arg| String::from_utf8_lossy(arg).into())
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn process_args(pid: u32) -> Option<Vec<String>> {
+    let args = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args = args.strip_suffix(b"\0")?.split(|byte| *byte == 0);
+    Some(
+        args.map(|arg| String::from_utf8_lossy(arg).into())
+            .collect(),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_args(_: u32) -> Option<Vec<String>> {
+    None
+}
+
 #[cfg(target_os = "macos")]
 fn process_name(pid: u32) -> Option<String> {
     let pid = pid.try_into().ok()?;

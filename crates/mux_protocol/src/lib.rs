@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 33;
-pub const MIN_PROTOCOL: u16 = 33;
+pub const PROTOCOL: u16 = 34;
+pub const MIN_PROTOCOL: u16 = 34;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -290,6 +290,11 @@ pub enum Event {
         pane: PaneId,
         host: String,
     },
+    /// The arguments of the `ssh` that has the terminal now, or `None` once it has it no more.
+    SshChanged {
+        pane: PaneId,
+        ssh: Option<Vec<String>>,
+    },
     /// `None` is the one from the user's settings.
     EncodingChanged {
         pane: PaneId,
@@ -351,6 +356,7 @@ impl Event {
             Self::ProcessChanged { .. } => EventKind::ProcessChanged,
             Self::CwdChanged { .. } => EventKind::CwdChanged,
             Self::HostChanged { .. } => EventKind::HostChanged,
+            Self::SshChanged { .. } => EventKind::SshChanged,
             Self::EncodingChanged { .. } => EventKind::EncodingChanged,
             Self::AgentChanged { .. } => EventKind::AgentChanged,
             Self::Bell { .. } => EventKind::Bell,
@@ -374,6 +380,7 @@ impl Event {
             | Self::ProcessChanged { pane, .. }
             | Self::CwdChanged { pane, .. }
             | Self::HostChanged { pane, .. }
+            | Self::SshChanged { pane, .. }
             | Self::EncodingChanged { pane, .. }
             | Self::AgentChanged { pane, .. }
             | Self::Bell { pane }
@@ -396,6 +403,7 @@ pub enum EventKind {
     ProcessChanged,
     CwdChanged,
     HostChanged,
+    SshChanged,
     EncodingChanged,
     AgentChanged,
     Bell,
@@ -411,12 +419,13 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
         Self::CwdChanged,
         Self::HostChanged,
+        Self::SshChanged,
         Self::EncodingChanged,
         Self::AgentChanged,
         Self::Bell,
@@ -638,6 +647,8 @@ pub struct PaneInfo {
     pub cwd: Option<PathBuf>,
     /// What `Request::SpawnPane` named.
     pub host: Option<String>,
+    /// See `Event::SshChanged`. Always `None` on Windows.
+    pub ssh: Option<Vec<String>>,
     /// What `Request::SetEncoding` chose.
     pub encoding: Option<String>,
     pub agent: Option<AgentStatus>,

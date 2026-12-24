@@ -740,6 +740,49 @@ fn the_program_in_front_is_reported() {
     assert_eq!(next(), shell);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_typed_ssh_is_reported_until_it_ends() {
+    let (socket, _mux) = start("ssh", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let mut request = spawn_request(SpawnTarget::NewTab { window: None }, &[]);
+    if let Request::SpawnPane { cmd, env, .. } = &mut request {
+        *cmd = None;
+        *env = vec![("SHELL".into(), "/bin/sh".into())];
+    }
+    let Response::Pane(pane) = client.call(request).unwrap() else {
+        panic!("expected a pane");
+    };
+    let next = || loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if let Event::SshChanged { ssh, .. } = event {
+            return ssh;
+        }
+    };
+    let input = |data: &str| {
+        let data = data.into();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    // Never gets an answer, so it stays.
+    input("ssh -F /dev/null -o 'ProxyCommand=sleep 60' nt-host\r");
+    let args = [
+        "ssh",
+        "-F",
+        "/dev/null",
+        "-o",
+        "ProxyCommand=sleep 60",
+        "nt-host",
+    ];
+    let args = Some(args.map(str::to_owned).to_vec());
+    assert_eq!(next(), args);
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+        panic!("expected the state");
+    };
+    assert_eq!(panes[0].ssh, args);
+    input("\x03");
+    assert_eq!(next(), None);
+}
+
 #[test]
 fn panes_move_between_tabs() {
     let (socket, _mux) = start("move", Duration::from_secs(60));
