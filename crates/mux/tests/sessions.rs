@@ -440,6 +440,7 @@ fn settings_apply_to_open_and_new_panes() {
             scrollback,
             shell_integration: true,
             encoding: "UTF-8".into(),
+            mcp: Default::default(),
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -594,6 +595,7 @@ fn new_shells_start_where_another_one_is() {
                 scrollback: 100,
                 shell_integration: integrated,
                 encoding: "UTF-8".into(),
+                mcp: Default::default(),
             };
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();

@@ -1,5 +1,5 @@
 {
-  "protocol": 31,
+  "protocol": 32,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -178,12 +178,16 @@
                   "encoding": {
                     "description": "What programs write and read, such as `UTF-8`, in panes without their own.",
                     "type": "string"
+                  },
+                  "mcp": {
+                    "$ref": "#/$defs/McpSettings"
                   }
                 },
                 "required": [
                   "scrollback",
                   "shell_integration",
-                  "encoding"
+                  "encoding",
+                  "mcp"
                 ]
               }
             },
@@ -745,6 +749,33 @@
               "OpenMcp"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Answers `Event::PermissionRequested`. Only a GUI may, and only the first answer counts:\nlater ones fail.",
+            "type": "object",
+            "properties": {
+              "DecidePermission": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "decision": {
+                    "$ref": "#/$defs/Decision"
+                  }
+                },
+                "required": [
+                  "id",
+                  "decision"
+                ]
+              }
+            },
+            "required": [
+              "DecidePermission"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -800,7 +831,40 @@
           "CommandFinished",
           "Exited",
           "LayoutChanged",
-          "QuickToggled"
+          "QuickToggled",
+          "PermissionRequested",
+          "PermissionResolved"
+        ]
+      },
+      "McpSettings": {
+        "description": "What agents may do through MCP.",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "default_policy": {
+            "description": "For all that is not always allowed.",
+            "$ref": "#/$defs/Policy"
+          },
+          "approval_timeout_s": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "enabled",
+          "default_policy",
+          "approval_timeout_s"
+        ]
+      },
+      "Policy": {
+        "type": "string",
+        "enum": [
+          "Ask",
+          "Allow",
+          "Deny"
         ]
       },
       "SpawnTarget": {
@@ -1119,6 +1183,22 @@
           "Fullscreen"
         ]
       },
+      "Decision": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Deny",
+              "AllowOnce"
+            ]
+          },
+          {
+            "description": "Also allows the same tool on the same pane for as long as the agent stays connected.",
+            "type": "string",
+            "const": "AllowSession"
+          }
+        ]
+      },
       "Result_of_Response_or_MuxError": {
         "oneOf": [
           {
@@ -1211,12 +1291,20 @@
                     "items": {
                       "$ref": "#/$defs/WindowState"
                     }
+                  },
+                  "permissions": {
+                    "description": "Those that still wait for the user, oldest first.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/PermissionRequest"
+                    }
                   }
                 },
                 "required": [
                   "tabs",
                   "panes",
-                  "windows"
+                  "windows",
+                  "permissions"
                 ]
               }
             },
@@ -1428,6 +1516,55 @@
             "type": "string",
             "const": "WaitingApproval"
           }
+        ]
+      },
+      "PermissionRequest": {
+        "description": "What an agent wants to do. An agreement covers this and nothing else.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "pane": {
+            "description": "The pane it is about.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "from": {
+            "description": "The pane that the agent runs in.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "tool": {
+            "type": "string"
+          },
+          "detail": {
+            "description": "The arguments, for the user to read.",
+            "type": "string"
+          },
+          "can_remember": {
+            "description": "Whether `Decision::AllowSession` is possible.",
+            "type": "boolean"
+          },
+          "remaining_ms": {
+            "description": "Until it counts as denied, from when this was sent.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "pane",
+          "from",
+          "tool",
+          "detail",
+          "can_remember",
+          "remaining_ms"
         ]
       },
       "Frame": {
@@ -1973,6 +2110,11 @@
               "Denied"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "The user did not answer a permission request in time.",
+            "type": "string",
+            "const": "Timeout"
           }
         ]
       },
@@ -2347,6 +2489,48 @@
             "description": "A client asked to show or hide the quick terminal.",
             "type": "string",
             "const": "QuickToggled"
+          },
+          {
+            "description": "An agent waits for the user's agreement.",
+            "type": "object",
+            "properties": {
+              "PermissionRequested": {
+                "$ref": "#/$defs/PermissionRequest"
+              }
+            },
+            "required": [
+              "PermissionRequested"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The request was answered, timed out or was given up. Whatever shows it has to close.",
+            "type": "object",
+            "properties": {
+              "PermissionResolved": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "id",
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "PermissionResolved"
+            ],
+            "additionalProperties": false
           }
         ]
       }

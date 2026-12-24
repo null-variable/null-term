@@ -7,12 +7,13 @@ mod coding;
 pub mod handoff;
 mod mcp;
 mod pane;
+mod permission;
 
 use ipc::{Listener, Stream};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,
-    MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget,
-    SplitTree, Tab, TabId, WindowId, WindowState, read_message, write_message,
+    McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, Request, Response,
+    SpawnTarget, SplitTree, Tab, TabId, WindowId, WindowState, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -57,6 +58,7 @@ struct State {
     fallback: Option<Vec<String>>,
     clients: HashMap<u64, Client>,
     settings: Settings,
+    pending: permission::Pending,
     stopping: bool,
 }
 
@@ -67,6 +69,7 @@ struct Settings {
     scrollback: u32,
     shell_integration: bool,
     encoding: String,
+    mcp: McpSettings,
 }
 
 impl Default for Settings {
@@ -76,6 +79,7 @@ impl Default for Settings {
             scrollback: term::SCROLLBACK_LINES,
             shell_integration: true,
             encoding: "UTF-8".into(),
+            mcp: McpSettings::default(),
         }
     }
 }
@@ -141,6 +145,9 @@ impl State {
         self.tabs = self.tabs_without(id);
         self.broadcast(Event::Exited { pane: id, code });
         self.announce_layout();
+        self.end_requests(&MuxError::NotFound { pane: id }, |request| {
+            request.pane == id || request.from == id
+        });
         pane
     }
 
@@ -482,15 +489,33 @@ impl Mux {
             Request::OpenMcp { .. } => Err(MuxError::Denied {
                 reason: "only for MCP bridges".into(),
             }),
+            Request::DecidePermission { id, decision } => {
+                let mut state = self.state.lock().unwrap();
+                let role = state.clients.get(&client).map(|client| client.role);
+                if role != Some(ClientRole::Gui) {
+                    return Err(MuxError::Denied {
+                        reason: "only the user can decide".into(),
+                    });
+                }
+                state.decide(id, decision)?;
+                Ok(Response::Ok)
+            }
             Request::GetState => {
-                let (tabs, windows, panes) = {
+                let (tabs, windows, permissions, panes) = {
                     let state = self.state.lock().unwrap();
                     let panes: Vec<_> = state.panes.values().cloned().collect();
-                    (state.tabs.clone(), state.windows.clone(), panes)
+                    let permissions = state.permissions();
+                    (
+                        state.tabs.clone(),
+                        state.windows.clone(),
+                        permissions,
+                        panes,
+                    )
                 };
                 Ok(Response::State {
                     tabs,
                     windows,
+                    permissions,
                     panes: panes
                         .iter()
                         .map(|pane| PaneInfo {
@@ -518,6 +543,7 @@ impl Mux {
                 scrollback,
                 shell_integration,
                 encoding,
+                mcp,
             } => {
                 let coding = find_encoding(&encoding)?;
                 if scrollback > MAX_SCROLLBACK {
@@ -533,7 +559,11 @@ impl Mux {
                         scrollback,
                         shell_integration,
                         encoding,
+                        mcp,
                     };
+                    if !mcp.enabled {
+                        state.end_requests(&mcp::disabled(), |_| true);
+                    }
                     state.panes.values().cloned().collect()
                 };
                 for pane in panes {
@@ -729,6 +759,9 @@ impl Mux {
             });
         };
         let state = self.state.lock().unwrap();
+        if !state.settings.mcp.enabled {
+            return Err(mcp::disabled());
+        }
         let pane = state.panes.values().find(|pane| pane.token == token);
         pane.map(|pane| pane.id).ok_or_else(|| MuxError::Denied {
             reason: "the token belongs to no open pane".into(),

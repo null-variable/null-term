@@ -11,6 +11,7 @@ mod mcp;
 mod notifications;
 mod palette;
 mod password;
+mod permissions;
 mod picture;
 mod quick;
 mod settings;

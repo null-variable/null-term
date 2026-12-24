@@ -411,11 +411,24 @@ impl Workspace {
         let text_size = self.text_size(cx);
         let text_size =
             text_size.map(|size| choice("status-text-size", format!("{size} px"), Menu::TextSize));
-        let mcp = text(11.5, shades.muted, "MCP · off")
+        let mcp = match crate::permissions::count(cx) {
+            0 if settings::mcp(cx).enabled => text(11.5, shades.muted, "MCP · on"),
+            0 => text(11.5, shades.muted, "MCP · off"),
+            count => text(11.5, shades.yellow, format!("MCP · {count} waiting")),
+        };
+        let mcp = mcp
             .id("status-mcp")
             .debug_selector(|| "status-mcp".into())
-            .cursor_pointer()
-            .hover(move |item| item.text_color(accent));
+            .when(crate::permissions::count(cx) > 0, |item| {
+                item.cursor_pointer().on_click(|_, _, cx| {
+                    // Not from within an update of this window.
+                    cx.defer(|cx| {
+                        if let Some(pane) = crate::permissions::first_pane(cx) {
+                            crate::notifications::reveal(pane, cx);
+                        }
+                    });
+                })
+            });
         div()
             .debug_selector(|| "status-bar".into())
             .flex()
@@ -449,7 +462,7 @@ impl Workspace {
                     .flex_none()
                     .gap(px(18.))
                     .ml_auto()
-                    .child(not_ready(mcp, "The MCP server"))
+                    .child(mcp)
                     .child(encoding)
                     .children(text_size)
                     .children(size)

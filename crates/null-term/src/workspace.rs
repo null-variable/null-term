@@ -11,7 +11,9 @@ use crate::{
     host_form::{HostForm, HostFormEvent},
     notifications,
     palette::{Palette, PaletteEvent},
-    password, picture,
+    password,
+    permissions::{self, Permissions},
+    picture,
     quick::{self, Order},
     settings::{self, Settings},
     settings_screen::settings_screen,
@@ -212,6 +214,8 @@ impl Workspace {
         })
         .detach();
         cx.observe_global::<Update>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Permissions>(|_, cx| cx.notify())
+            .detach();
         if id == QUICK_WINDOW {
             cx.observe_window_activation(window, |this, window, cx| {
                 let left = !window.is_window_active() && !this.asking;
@@ -325,6 +329,9 @@ impl Workspace {
                 }
             }
             Some(Event::Notify { pane, .. }) => self.ask_attention(*pane, cx),
+            Some(Event::PermissionRequested(request)) => self.ask_attention(request.pane, cx),
+            // `Permissions` has it.
+            Some(Event::PermissionResolved { .. }) => {}
             // Does not ask for attention, as every command would mark its tab.
             Some(Event::CommandFinished {
                 pane,
@@ -1392,7 +1399,14 @@ impl Render for Workspace {
                         .children(title)
                         .child(div().flex_1().min_h_0().child(view.clone())),
                 )
-                .children(border);
+                .children(border)
+                .children(permissions::request_card(
+                    id,
+                    &self.client,
+                    &look.font.family.clone().into(),
+                    &Shades::new(&look.colors),
+                    cx,
+                ));
             Some(pane)
         });
         // Around the middle of the line, which is right of or below where the panes meet.
@@ -2785,6 +2799,88 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_click_lets_an_agent_read_another_pane(cx: &mut TestAppContext) {
+        use std::io::{BufRead, BufReader, Write};
+        let (client, mux) = start("permission", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let target = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+
+        let file = std::env::temp_dir().join(format!("nt-permission-{}", std::process::id()));
+        let script = format!(
+            "printf %s \"$NULL_TERM_PANE_TOKEN\" > '{0}.new'; mv '{0}.new' '{0}'; exec cat",
+            file.display()
+        );
+        let mut request = spawn_shell(SpawnTarget::NewTab { window: None }, None);
+        if let Request::SpawnPane {
+            cmd, target: place, ..
+        } = &mut request
+        {
+            *cmd = Some(vec!["/bin/sh".into(), "-c".into(), script]);
+            *place = SpawnTarget::Split {
+                pane: target,
+                dir: SplitDir::Right,
+                ratio: 0.5,
+            };
+        }
+        client.call(request).unwrap();
+        let begin = Instant::now();
+        let token = loop {
+            if let Ok(token) = std::fs::read_to_string(&file) {
+                break token;
+            }
+            assert!(begin.elapsed() < PATIENCE, "the pane left no token");
+            thread::sleep(Duration::from_millis(10));
+        };
+        std::fs::remove_file(&file).unwrap();
+
+        let socket = format!("nt-gui-permission-{}.sock", std::process::id());
+        let stream = ipc::open_mcp(&std::env::temp_dir().join(socket), token).unwrap();
+        let mut agent = BufReader::new(stream);
+        for message in [
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" },
+            }}),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "read_pane", "arguments": { "pane": target },
+            }}),
+        ] {
+            writeln!(agent.get_mut(), "{message}").unwrap();
+        }
+        let begin = Instant::now();
+        let allow = loop {
+            cx.run_until_parked();
+            if let Some(allow) = cx.debug_bounds("permission-once") {
+                break allow;
+            }
+            assert!(begin.elapsed() < PATIENCE, "no card");
+            thread::sleep(Duration::from_millis(10));
+        };
+        cx.simulate_click(allow.center(), gpui::Modifiers::default());
+        let mut answer = String::new();
+        for _ in 0..2 {
+            answer.clear();
+            agent.read_line(&mut answer).unwrap();
+        }
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["result"]["structuredContent"]["pane"], target);
+        let begin = Instant::now();
+        while cx.debug_bounds("permission-card").is_some() {
+            assert!(begin.elapsed() < PATIENCE, "the card stays");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        remove_window(&workspace, cx);
+    }
+
+    #[gpui::test]
     fn panels_open_and_tell_what_is_not_ready(cx: &mut TestAppContext) {
         let (client, mux) = start("panels", cx);
         let window = wait_for_windows(cx, 1)[0];
@@ -2811,7 +2907,7 @@ mod tests {
         assert!(cx.debug_bounds("preview-notice").is_some());
 
         assert!(cx.debug_bounds("not-ready").is_none());
-        click("status-mcp", cx);
+        click("teleport", cx);
         assert!(cx.debug_bounds("not-ready").is_some());
         cx.executor().advance_clock(TOAST_TIME);
         cx.run_until_parked();

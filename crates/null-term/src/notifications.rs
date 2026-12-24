@@ -26,7 +26,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// The pane may have closed by now.
-fn reveal(pane: PaneId, cx: &mut App) {
+pub fn reveal(pane: PaneId, cx: &mut App) {
     for window in cx.windows() {
         let Some(window) = window.downcast::<Workspace>() else {
             continue;
@@ -84,6 +84,10 @@ fn describe(event: &Event, pane_title: &str, wanted: &Notifications) -> Option<(
                 &agent.message
             };
             Some((format!("{app} {news}"), body.into()))
+        }
+        Event::PermissionRequested(request) if wanted.agents => {
+            let body = format!("{}: {}", request.tool, request.detail);
+            Some(("Agent needs approval".into(), body))
         }
         Event::CommandFinished {
             command,

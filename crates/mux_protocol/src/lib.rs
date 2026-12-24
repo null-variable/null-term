@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 31;
-pub const MIN_PROTOCOL: u16 = 31;
+pub const PROTOCOL: u16 = 32;
+pub const MIN_PROTOCOL: u16 = 32;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -62,6 +62,7 @@ pub enum Request {
         shell_integration: bool,
         /// What programs write and read, such as `UTF-8`, in panes without their own.
         encoding: String,
+        mcp: McpSettings,
     },
     /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
     SetEncoding {
@@ -173,6 +174,12 @@ pub enum Request {
         /// What the pane that the bridge runs in was given.
         token: String,
     },
+    /// Answers `Event::PermissionRequested`. Only a GUI may, and only the first answer counts:
+    /// later ones fail.
+    DecidePermission {
+        id: u64,
+        decision: Decision,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +196,8 @@ pub enum Response {
         panes: Vec<PaneInfo>,
         /// What `SaveWindows` kept. Some of the windows may be gone.
         windows: Vec<WindowState>,
+        /// Those that still wait for the user, oldest first.
+        permissions: Vec<PermissionRequest>,
     },
     Pane(PaneId),
     Frame(Frame),
@@ -265,6 +274,13 @@ pub enum Event {
     },
     /// A client asked to show or hide the quick terminal.
     QuickToggled,
+    /// An agent waits for the user's agreement.
+    PermissionRequested(PermissionRequest),
+    /// The request was answered, timed out or was given up. Whatever shows it has to close.
+    PermissionResolved {
+        id: u64,
+        pane: PaneId,
+    },
 }
 
 impl Event {
@@ -284,6 +300,8 @@ impl Event {
             Self::Exited { .. } => EventKind::Exited,
             Self::LayoutChanged { .. } => EventKind::LayoutChanged,
             Self::QuickToggled => EventKind::QuickToggled,
+            Self::PermissionRequested(_) => EventKind::PermissionRequested,
+            Self::PermissionResolved { .. } => EventKind::PermissionResolved,
         }
     }
 
@@ -302,6 +320,8 @@ impl Event {
             | Self::Notify { pane, .. }
             | Self::CommandFinished { pane, .. }
             | Self::Exited { pane, .. } => Some(*pane),
+            Self::PermissionRequested(request) => Some(request.pane),
+            Self::PermissionResolved { pane, .. } => Some(*pane),
             Self::LayoutChanged { .. } | Self::QuickToggled => None,
         }
     }
@@ -324,10 +344,12 @@ pub enum EventKind {
     Exited,
     LayoutChanged,
     QuickToggled,
+    PermissionRequested,
+    PermissionResolved,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -342,6 +364,8 @@ impl EventKind {
         Self::Exited,
         Self::LayoutChanged,
         Self::QuickToggled,
+        Self::PermissionRequested,
+        Self::PermissionResolved,
     ];
 }
 
@@ -370,12 +394,28 @@ pub enum SpawnTarget {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum MuxError {
-    ProtocolMismatch { mux: u16, min: u16 },
-    NotFound { pane: PaneId },
-    Busy { reason: String },
-    InvalidArgument { field: String, reason: String },
-    Io { message: String },
-    Denied { reason: String },
+    ProtocolMismatch {
+        mux: u16,
+        min: u16,
+    },
+    NotFound {
+        pane: PaneId,
+    },
+    Busy {
+        reason: String,
+    },
+    InvalidArgument {
+        field: String,
+        reason: String,
+    },
+    Io {
+        message: String,
+    },
+    Denied {
+        reason: String,
+    },
+    /// The user did not answer a permission request in time.
+    Timeout,
 }
 
 impl std::fmt::Display for MuxError {
@@ -389,11 +429,67 @@ impl std::fmt::Display for MuxError {
             Self::InvalidArgument { field, reason } => write!(f, "invalid {field}: {reason}"),
             Self::Io { message } => f.write_str(message),
             Self::Denied { reason } => write!(f, "denied: {reason}"),
+            Self::Timeout => f.write_str("approval timed out, the user did not respond"),
         }
     }
 }
 
 impl std::error::Error for MuxError {}
+
+/// What agents may do through MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct McpSettings {
+    pub enabled: bool,
+    /// For all that is not always allowed.
+    pub default_policy: Policy,
+    pub approval_timeout_s: u32,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_policy: Policy::Ask,
+            approval_timeout_s: 600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Policy {
+    Ask,
+    Allow,
+    Deny,
+}
+
+/// What an agent wants to do. An agreement covers this and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PermissionRequest {
+    pub id: u64,
+    /// The pane it is about.
+    pub pane: PaneId,
+    /// The pane that the agent runs in.
+    pub from: PaneId,
+    pub tool: String,
+    /// The arguments, for the user to read.
+    pub detail: String,
+    /// Whether `Decision::AllowSession` is possible.
+    pub can_remember: bool,
+    /// Until it counts as denied, from when this was sent.
+    pub remaining_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Decision {
+    Deny,
+    AllowOnce,
+    /// Also allows the same tool on the same pane for as long as the agent stays connected.
+    AllowSession,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

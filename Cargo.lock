@@ -3670,6 +3670,7 @@ dependencies = [
  "serde_json",
  "term",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

@@ -571,6 +571,38 @@ impl Default for Notifications {
     }
 }
 
+const APPROVAL_TIMEOUTS: RangeInclusive<u32> = 30..=24 * 60 * 60;
+
+/// What coding agents may do through the MCP server.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mcp {
+    pub enabled: bool,
+    /// For what agents may not always do, such as reading panes other than their own.
+    pub default_policy: McpPolicy,
+    /// Seconds until a request that nobody answers is denied.
+    #[schemars(range(min = *APPROVAL_TIMEOUTS.start(), max = *APPROVAL_TIMEOUTS.end()))]
+    pub approval_timeout_seconds: u32,
+}
+
+impl Default for Mcp {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_policy: McpPolicy::Ask,
+            approval_timeout_seconds: 600,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpPolicy {
+    Ask,
+    Allow,
+    Deny,
+}
+
 /// Which pastes need the user's agreement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -782,6 +814,7 @@ pub struct Config {
     pub looks: Looks,
     pub terminal: Terminal,
     pub notifications: Notifications,
+    pub mcp: Mcp,
     pub quick_terminal: QuickTerminal,
     pub update: Update,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
@@ -807,6 +840,7 @@ struct ConfigFile {
     appearance: AppearanceTable,
     terminal: TerminalTable,
     notifications: Notifications,
+    mcp: Mcp,
     quick_terminal: QuickTerminal,
     update: Update,
     hosts: Vec<Host>,
@@ -1417,6 +1451,12 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
     let (dark, light) = (outside(true), outside(false));
     let terminal = terminal(file.terminal)?;
     hosts::check(&file.hosts)?;
+    if !APPROVAL_TIMEOUTS.contains(&file.mcp.approval_timeout_seconds) {
+        let (start, end) = APPROVAL_TIMEOUTS.into_inner();
+        return Err(format!(
+            "{FILE}: the approval timeout must be from {start} to {end} seconds"
+        ));
+    }
     check(
         "size of the quick terminal",
         file.quick_terminal.size,
@@ -1430,6 +1470,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         looks,
         terminal,
         notifications: file.notifications,
+        mcp: file.mcp,
         quick_terminal: file.quick_terminal,
         update: file.update,
         hosts: file.hosts,
@@ -2181,6 +2222,29 @@ mod tests {
         assert_eq!(load("check = false\nchannel = \"nightly\""), Ok(expected));
         assert_eq!(load(""), Ok(Update::default()));
         assert!(load("channel = \"beta\"").is_err());
+    }
+
+    #[test]
+    fn mcp_can_be_limited() {
+        let load = |text: &str| {
+            let text = format!("[mcp]\n{text}");
+            load_files("mcp", &[(FILE, &text)]).map(|config| config.mcp)
+        };
+        assert_eq!(load("").unwrap(), Mcp::default());
+        let set = "enabled = false\ndefault_policy = \"deny\"\napproval_timeout_seconds = 30";
+        let expected = Mcp {
+            enabled: false,
+            default_policy: McpPolicy::Deny,
+            approval_timeout_seconds: 30,
+        };
+        assert_eq!(load(set).unwrap(), expected);
+        for wrong in [
+            "approval_timeout_seconds = 29",
+            "approval_timeout_seconds = 86401",
+            "default_policy = \"maybe\"",
+        ] {
+            assert!(load(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

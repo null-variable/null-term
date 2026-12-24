@@ -24,12 +24,12 @@ pub struct Settings {
     /// Whether `config` may have a theme that is not in the file.
     previews: bool,
     /// Passes on the settings that the mux applies.
-    configure: Box<dyn Fn(&config::Terminal)>,
+    configure: Box<dyn Fn(&config::Config)>,
 }
 
 impl Global for Settings {}
 
-pub fn init(dir: PathBuf, configure: impl Fn(&config::Terminal) + 'static, cx: &mut App) {
+pub fn init(dir: PathBuf, configure: impl Fn(&config::Config) + 'static, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     // Watching starts before the first read, so no change is missed.
     let watcher = watch(&dir, move || {
@@ -85,7 +85,7 @@ fn update(result: Result<Config, String>, cx: &mut App) {
     let settings = cx.global_mut::<Settings>();
     match result {
         Ok((keys, config)) => {
-            (settings.configure)(&config.terminal);
+            (settings.configure)(&config);
             let looks_change = settings.config.looks != config.looks;
             settings.config = config;
             settings.problem = None;
@@ -314,6 +314,12 @@ pub fn notifications(cx: &App) -> config::Notifications {
         .unwrap_or_default()
 }
 
+pub fn mcp(cx: &App) -> config::Mcp {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.config.mcp)
+        .unwrap_or_default()
+}
+
 pub fn quick_terminal(cx: &App) -> config::QuickTerminal {
     cx.try_global::<Settings>()
         .map(|settings| settings.config.quick_terminal.clone())
@@ -358,7 +364,8 @@ mod tests {
         cx.update(|cx| {
             terminal_view::init(cx);
             keymap::init(cx);
-            let configure = move |terminal: &config::Terminal| configured.set(terminal.scrollback);
+            let configure =
+                move |config: &config::Config| configured.set(config.terminal.scrollback);
             init(dir.clone(), configure, cx);
         });
         assert_eq!(scrollback.get(), 10_000);

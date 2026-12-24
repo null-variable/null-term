@@ -2,9 +2,9 @@
 
 mod output;
 
-use crate::{Mux, agent_status, pane::Pane};
+use crate::{Mux, agent_status, pane::Pane, permission::Wanted};
 use ipc::Stream;
-use mux_protocol::{AgentState, Event, MuxError, PaneId, TextPoint, TextRange};
+use mux_protocol::{AgentState, Decision, Event, MuxError, PaneId, Policy, TextPoint, TextRange};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -17,11 +17,13 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     io::{Read, Write},
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
 const PIPE_BYTES: usize = 64 * 1024;
 const MAX_MESSAGE_CHARS: usize = 500;
@@ -41,7 +43,10 @@ pub fn serve(mux: Arc<Mux>, pane: PaneId, stream: Arc<Stream>) {
     let (mut from_server, mut to_server) = tokio::io::split(bridge);
     // The stream only blocks, so each direction has a thread.
     let (handle, reader) = (runtime.handle().clone(), stream.clone());
+    let hung_up = CancellationToken::new();
+    let guard = hung_up.clone().drop_guard();
     thread::spawn(move || {
+        let _guard = guard;
         let mut buffer = vec![0; PIPE_BYTES];
         while let Ok(read @ 1..) = (&*reader).read(&mut buffer) {
             if handle
@@ -63,7 +68,14 @@ pub fn serve(mux: Arc<Mux>, pane: PaneId, stream: Arc<Stream>) {
         }
     });
     runtime.block_on(async {
-        if let Ok(running) = (Server { mux, pane }).serve(server).await {
+        let allowed = Mutex::default();
+        let service = Server {
+            mux,
+            pane,
+            allowed,
+            hung_up,
+        };
+        if let Ok(running) = service.serve(server).await {
             let _ = running.waiting().await;
         }
     });
@@ -73,6 +85,16 @@ struct Server {
     mux: Arc<Mux>,
     /// Where the agent runs, as its token proved.
     pane: PaneId,
+    /// Tools and the panes that the user allowed them on until the bridge disconnects.
+    allowed: Mutex<HashSet<(&'static str, PaneId)>>,
+    /// Cancelled once the bridge is gone. The library lets calls go on for some seconds more.
+    hung_up: CancellationToken,
+}
+
+pub fn disabled() -> MuxError {
+    MuxError::Denied {
+        reason: "MCP is turned off in the settings of null-term".into(),
+    }
 }
 
 impl ServerHandler for Server {
@@ -96,10 +118,17 @@ impl ServerHandler for Server {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let arguments = request.arguments.unwrap_or_default();
-        let result = match self.call(&request.name, arguments) {
+        let call = self.call(&request.name, arguments);
+        let result = context.ct.run_until_cancelled(call).await;
+        let result = result.unwrap_or_else(|| {
+            Err(MuxError::Denied {
+                reason: "the call was cancelled".into(),
+            })
+        });
+        let result = match result {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
@@ -148,15 +177,18 @@ struct Notify {
 }
 
 impl Server {
-    fn call(&self, tool: &str, arguments: JsonObject) -> Result<Value, MuxError> {
+    async fn call(&self, tool: &str, arguments: JsonObject) -> Result<Value, MuxError> {
         // The token is worth nothing once its pane has closed.
         let own = self.mux.pane(self.pane)?;
+        if !self.mux.state.lock().unwrap().settings.mcp.enabled {
+            return Err(disabled());
+        }
         match tool {
             "list_panes" => {
                 let NoArguments {} = parse(arguments)?;
                 Ok(self.list_panes())
             }
-            "read_pane" => self.read_pane(parse(arguments)?),
+            "read_pane" => self.read_pane(parse(arguments)?).await,
             "set_status" => {
                 self.set_status(&own, parse(arguments)?);
                 Ok(json!({}))
@@ -212,14 +244,68 @@ impl Server {
         json!({ "panes": panes })
     }
 
-    fn read_pane(&self, arguments: ReadPane) -> Result<Value, MuxError> {
-        let id = arguments.pane.unwrap_or(self.pane);
-        if id != self.pane {
-            return Err(MuxError::Denied {
-                reason: "only your own pane can be read".into(),
+    /// Asks the user, unless the settings or an earlier answer decide.
+    async fn permit(
+        &self,
+        tool: &'static str,
+        pane: PaneId,
+        detail: String,
+    ) -> Result<(), MuxError> {
+        let policy = self.mux.state.lock().unwrap().settings.mcp.default_policy;
+        let is_allowed = self.allowed.lock().unwrap().contains(&(tool, pane));
+        match policy {
+            Policy::Deny => {
+                return Err(MuxError::Denied {
+                    reason: "the settings of null-term do not allow it".into(),
+                });
+            }
+            Policy::Allow => return Ok(()),
+            Policy::Ask if is_allowed => return Ok(()),
+            Policy::Ask => {}
+        }
+        let wanted = Wanted {
+            pane,
+            from: self.pane,
+            tool,
+            detail,
+            can_remember: true,
+        };
+        let answer = self.hung_up.run_until_cancelled(self.mux.ask(wanted)).await;
+        let answer = answer.unwrap_or_else(|| {
+            Err(MuxError::Denied {
+                reason: "the bridge disconnected".into(),
+            })
+        });
+        match answer? {
+            Decision::Deny => Err(MuxError::Denied {
+                reason: "the user did not allow it".into(),
+            }),
+            Decision::AllowOnce => Ok(()),
+            Decision::AllowSession => {
+                self.allowed.lock().unwrap().insert((tool, pane));
+                Ok(())
+            }
+        }
+    }
+
+    async fn read_pane(&self, arguments: ReadPane) -> Result<Value, MuxError> {
+        if arguments.line_count == Some(0) {
+            return Err(MuxError::InvalidArgument {
+                field: "line_count".into(),
+                reason: "must be at least 1".into(),
             });
         }
+        let id = arguments.pane.unwrap_or(self.pane);
         let pane = self.mux.pane(id)?;
+        if id != self.pane {
+            let detail = match (arguments.start_line, arguments.line_count) {
+                (None, None) => "Read the screen".into(),
+                (None, Some(count)) => format!("Read the last {count} lines"),
+                (Some(start), None) => format!("Read a screen of lines from line {start}"),
+                (Some(start), Some(count)) => format!("Read {count} lines from line {start}"),
+            };
+            self.permit("read_pane", id, detail).await?;
+        }
         if pane.reads_secret() {
             return Err(MuxError::Denied {
                 reason: "a password is being typed in the pane".into(),
@@ -229,12 +315,6 @@ impl Server {
         let total = term.line_count() as u32;
         let screen = u32::from(term.size().rows);
         let count = arguments.line_count.unwrap_or(screen);
-        if count == 0 {
-            return Err(MuxError::InvalidArgument {
-                field: "line_count".into(),
-                reason: "must be at least 1".into(),
-            });
-        }
         let start = arguments
             .start_line
             .unwrap_or_else(|| total.saturating_sub(count));
@@ -338,7 +418,8 @@ fn tools() -> Vec<Tool> {
         .with_annotations(reads()),
         tool(
             "read_pane",
-            "Reads text from your own pane, by default its screen. Secrets are masked, and the \
+            "Reads text from a pane, by default the screen of your own. The user may have to allow \
+             reading other panes, which can take minutes. Secrets are masked, and the \
              middle of long text is left out: read fewer lines at a time to get all of it.",
             json!({
                 "pane": {

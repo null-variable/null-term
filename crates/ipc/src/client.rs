@@ -1,6 +1,6 @@
 use mux_protocol::{
-    ClientRole, Envelope, Event, EventKind, MuxError, PROTOCOL, PaneId, PaneInfo, Request,
-    Response, Tab, read_message, write_message,
+    ClientRole, Envelope, Event, EventKind, MuxError, PROTOCOL, PaneId, PaneInfo,
+    PermissionRequest, Request, Response, Tab, read_message, write_message,
 };
 use std::{
     collections::HashMap,
@@ -45,7 +45,11 @@ struct Resync {
 }
 
 /// The events that would have led to this state.
-fn events_for(tabs: Vec<Tab>, panes: Vec<PaneInfo>) -> Vec<Event> {
+fn events_for(
+    tabs: Vec<Tab>,
+    panes: Vec<PaneInfo>,
+    permissions: Vec<PermissionRequest>,
+) -> Vec<Event> {
     let dirty: Vec<_> = panes
         .iter()
         .map(|pane| Event::PaneDirty { pane: pane.id })
@@ -68,6 +72,7 @@ fn events_for(tabs: Vec<Tab>, panes: Vec<PaneInfo>) -> Vec<Event> {
     programs
         .chain([Event::LayoutChanged { tabs }])
         .chain(dirty)
+        .chain(permissions.into_iter().map(Event::PermissionRequested))
         .collect()
 }
 
@@ -110,8 +115,14 @@ impl Client {
                         if resync.as_ref().is_some_and(|resync| resync.id == id) =>
                     {
                         let heard = resync.take().map(|resync| resync.heard).unwrap_or_default();
-                        if let Ok(Response::State { tabs, panes, .. }) = body {
-                            events_for(tabs, panes)
+                        if let Ok(Response::State {
+                            tabs,
+                            panes,
+                            permissions,
+                            ..
+                        }) = body
+                        {
+                            events_for(tabs, panes, permissions)
                                 .into_iter()
                                 .filter(|event| !heard.contains(&(event.kind(), event.pane())))
                                 .for_each(|event| on_event(Some(event)));
@@ -217,6 +228,7 @@ mod tests {
         let state = Response::State {
             tabs: tabs.clone(),
             windows: Vec::new(),
+            permissions: Vec::new(),
             panes: [(1, "stale"), (2, "two")]
                 .map(|(id, title)| PaneInfo {
                     id,

@@ -10,7 +10,8 @@ use futures::channel::{mpsc, oneshot};
 use gpui::{App, Global, QuitMode, actions};
 use ipc::Client;
 use mux_protocol::{
-    ClientRole, EventKind, PaneFilter, QUICK_WINDOW, Request, Response, SpawnTarget,
+    ClientRole, EventKind, McpSettings, PaneFilter, Policy, QUICK_WINDOW, Request, Response,
+    SpawnTarget,
 };
 use std::{
     io::{self, ErrorKind},
@@ -36,7 +37,7 @@ pub fn run() -> Result<()> {
     // what it has.
     if let Some(Ok(config)) = config::dir().map(|dir| config::load(&dir)) {
         client
-            .call(configure(&config.terminal))
+            .call(configure(&config))
             .context("could not apply the settings")?;
     }
     let state = attach(&client)?;
@@ -70,8 +71,8 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     notifications::init(cx);
     if let Some(dir) = config::dir() {
         let client = client.clone();
-        let configure = move |terminal: &config::Terminal| {
-            client.request(configure(terminal), |result| {
+        let configure = move |config: &config::Config| {
+            client.request(configure(config), |result| {
                 if let Err(error) = result {
                     eprintln!("could not apply the settings: {error}");
                 }
@@ -113,12 +114,22 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     update::init(cx);
 }
 
-fn configure(terminal: &config::Terminal) -> Request {
+fn configure(config: &config::Config) -> Request {
+    let (terminal, mcp) = (&config.terminal, config.mcp);
     Request::Configure {
         shell: terminal.shell.clone(),
         scrollback: terminal.scrollback,
         shell_integration: terminal.shell_integration,
         encoding: terminal.encoding.clone(),
+        mcp: McpSettings {
+            enabled: mcp.enabled,
+            default_policy: match mcp.default_policy {
+                config::McpPolicy::Ask => Policy::Ask,
+                config::McpPolicy::Allow => Policy::Allow,
+                config::McpPolicy::Deny => Policy::Deny,
+            },
+            approval_timeout_s: mcp.approval_timeout_seconds,
+        },
     }
 }
 
@@ -141,10 +152,12 @@ fn get_state(client: &Client) -> Result<State> {
             tabs,
             panes,
             windows,
+            permissions,
         } => Ok(State {
             tabs,
             panes,
             windows,
+            permissions,
         }),
         other => bail!("unexpected answer from the mux: {other:?}"),
     }

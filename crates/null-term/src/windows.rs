@@ -35,6 +35,7 @@ pub struct State {
     pub tabs: Vec<Tab>,
     pub panes: Vec<PaneInfo>,
     pub windows: Vec<WindowState>,
+    pub permissions: Vec<mux_protocol::PermissionRequest>,
 }
 
 /// What is known about the program in a pane.
@@ -73,7 +74,11 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         tabs,
         panes,
         windows: saved,
+        permissions,
     } = state;
+    for request in permissions {
+        crate::permissions::add(request, cx);
+    }
     let (sender, orders) = mpsc::unbounded();
     cx.set_global(Quick {
         orders: sender,
@@ -179,7 +184,14 @@ impl Windows {
             Some(Event::AgentChanged { pane, agent }) => {
                 self.programs.entry(*pane).or_default().agent = agent.clone();
             }
+            Some(Event::PermissionRequested(request)) => {
+                cx.update(|cx| crate::permissions::add(request.clone(), cx));
+            }
+            Some(Event::PermissionResolved { id, .. }) => {
+                cx.update(|cx| crate::permissions::remove(*id, cx));
+            }
             None => {
+                cx.update(crate::permissions::clear);
                 self.set_quick_tabs(Vec::new(), cx);
                 if self.open.is_empty() {
                     cx.update(|cx| cx.quit());

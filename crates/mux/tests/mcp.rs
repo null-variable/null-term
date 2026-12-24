@@ -2,8 +2,9 @@
 
 use ipc::{Client, Listener, Stream, open_mcp};
 use mux_protocol::{
-    AgentState, ClientRole, Envelope, Event, EventKind, GridSize, MuxError, PROTOCOL, PaneFilter,
-    PaneId, Request, Response, SpawnTarget, read_message, write_message,
+    AgentState, ClientRole, Decision, Envelope, Event, EventKind, GridSize, McpSettings, MuxError,
+    PROTOCOL, PaneFilter, PaneId, PermissionRequest, Policy, Request, Response, SpawnTarget,
+    read_message, write_message,
 };
 use serde_json::{Value, json};
 use std::{
@@ -191,7 +192,7 @@ fn bridges_can_make_no_other_requests() {
 }
 
 #[test]
-fn agents_read_only_their_own_pane() {
+fn agents_read_their_own_pane_unasked() {
     let (socket, client, _events) = start("read");
     let (other, _) = spawn(&client, &socket, "exec cat");
     let script = "seq 1 20; echo API_TOKEN=hunter2; echo ready; exec cat";
@@ -212,8 +213,6 @@ fn agents_read_only_their_own_pane() {
     let lines = json!({ "start_line": 1, "line_count": 2 });
     assert_eq!(agent.call("read_pane", lines).unwrap()["text"], "2\n3");
 
-    let error = agent.call("read_pane", json!({ "pane": other }));
-    assert!(error.unwrap_err().contains("denied"));
     for wrong in [json!({ "line_count": 0 }), json!({ "unknown": 1 })] {
         assert!(agent.call("read_pane", wrong).is_err());
     }
@@ -281,4 +280,220 @@ fn agents_tell_the_user_what_they_do() {
             .is_err()
     );
     assert!(agent.call("run_everything", json!({})).is_err());
+}
+
+fn configure(client: &Client, mcp: McpSettings) {
+    client
+        .call(Request::Configure {
+            shell: None,
+            scrollback: 100,
+            shell_integration: false,
+            encoding: "UTF-8".into(),
+            mcp,
+        })
+        .unwrap();
+}
+
+fn next_request(events: &Receiver<Option<Event>>) -> PermissionRequest {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let event = events.recv_timeout(left).expect("nobody asked");
+        if let Some(Event::PermissionRequested(request)) = event {
+            return request;
+        }
+    }
+}
+
+fn wait_for_end(events: &Receiver<Option<Event>>, request: &PermissionRequest) {
+    wait_for(
+        events,
+        |event| matches!(event, Event::PermissionResolved { id, .. } if *id == request.id),
+    );
+}
+
+fn waiting(client: &Client) -> Vec<PermissionRequest> {
+    match client.call(Request::GetState).unwrap() {
+        Response::State { permissions, .. } => permissions,
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Agent {
+    /// Asks for text without waiting for it.
+    fn start_reading(&mut self, arguments: Value) {
+        self.next_id += 1;
+        let params = json!({ "name": "read_pane", "arguments": arguments });
+        self.send(json!({
+            "jsonrpc": "2.0", "id": self.next_id, "method": "tools/call", "params": params,
+        }));
+    }
+
+    /// The text of the next answer, whichever call it is for.
+    fn answer(&mut self) -> Result<String, String> {
+        let mut line = String::new();
+        self.stream.read_line(&mut line).unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        let result = &answer["result"];
+        match result["isError"].as_bool() {
+            Some(true) => Err(result["content"][0]["text"].as_str().unwrap().into()),
+            _ => Ok(result["structuredContent"]["text"].as_str().unwrap().into()),
+        }
+    }
+}
+
+#[test]
+fn the_user_decides_who_reads_other_panes() {
+    let (socket, client, events) = start("decide");
+    let (other, token) = spawn(&client, &socket, "echo hello; exec cat");
+    Agent::connect(&socket, &token).wait_for_text("hello");
+    let (own, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+
+    agent.start_reading(json!({ "pane": other }));
+    let request = next_request(&events);
+    assert_eq!((request.pane, request.from), (other, own));
+    assert_eq!(request.tool, "read_pane");
+    assert!((1..=600_000).contains(&request.remaining_ms));
+    let ids: Vec<_> = waiting(&client).iter().map(|request| request.id).collect();
+    assert_eq!(ids, [request.id]);
+
+    let cli = Client::connect(&socket, ClientRole::Cli, |_| {}).unwrap();
+    let (id, decision) = (request.id, Decision::AllowOnce);
+    assert!(
+        cli.call(Request::DecidePermission { id, decision })
+            .is_err()
+    );
+
+    decide(id, Decision::Deny).unwrap();
+    assert!(agent.answer().unwrap_err().contains("denied"));
+    wait_for_end(&events, &request);
+    assert!(decide(id, Decision::AllowOnce).is_err());
+
+    for decision in [Decision::AllowOnce, Decision::AllowSession] {
+        agent.start_reading(json!({ "pane": other }));
+        decide(next_request(&events).id, decision).unwrap();
+        assert!(agent.answer().unwrap().contains("hello"));
+    }
+    assert!(agent.call("read_pane", json!({ "pane": other })).is_ok());
+
+    // It was for that connection only.
+    let mut agent = Agent::connect(&socket, &token);
+    agent.start_reading(json!({ "pane": other }));
+    next_request(&events);
+}
+
+#[test]
+fn requests_end_with_whoever_they_are_about() {
+    let (socket, client, events) = start("end");
+    let (other, _) = spawn(&client, &socket, "exec cat");
+    let (_, token) = spawn(&client, &socket, "exec cat");
+
+    let mut agent = Agent::connect(&socket, &token);
+    agent.start_reading(json!({ "pane": other }));
+    let request = next_request(&events);
+    let start = Instant::now();
+    drop(agent);
+    wait_for_end(&events, &request);
+    assert!(start.elapsed() < Duration::from_secs(3), "the card stays");
+    assert!(waiting(&client).is_empty());
+
+    let mut agent = Agent::connect(&socket, &token);
+    agent.start_reading(json!({ "pane": other }));
+    let request = next_request(&events);
+    let panes = vec![other];
+    client
+        .call(Request::ClosePanes { panes, force: true })
+        .unwrap();
+    wait_for_end(&events, &request);
+    assert!(agent.answer().unwrap_err().contains("not found"));
+}
+
+#[test]
+fn the_same_request_is_asked_once_and_floods_are_refused() {
+    let (socket, client, events) = start("flood");
+    let (other, _) = spawn(&client, &socket, "exec cat");
+    let (_, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+
+    for _ in 0..2 {
+        agent.start_reading(json!({ "pane": other, "line_count": 1 }));
+    }
+    for count in 2..=9 {
+        agent.start_reading(json!({ "pane": other, "line_count": count }));
+    }
+    assert!(agent.answer().unwrap_err().contains("busy"));
+    let requests = waiting(&client);
+    assert_eq!(requests.len(), 8);
+    let shared = requests
+        .iter()
+        .find(|request| request.detail.contains(" 1 "));
+    let (id, decision) = (shared.unwrap().id, Decision::AllowOnce);
+    client
+        .call(Request::DecidePermission { id, decision })
+        .unwrap();
+    for _ in 0..2 {
+        agent.answer().unwrap();
+    }
+    assert_eq!(waiting(&client).len(), 7);
+    drop(events);
+}
+
+#[test]
+fn settings_decide_without_the_user() {
+    let (socket, client, events) = start("policy");
+    let (other, _) = spawn(&client, &socket, "exec cat");
+    let (_, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let settings = McpSettings::default();
+    let read = json!({ "pane": other });
+
+    let default_policy = Policy::Allow;
+    configure(
+        &client,
+        McpSettings {
+            default_policy,
+            ..settings
+        },
+    );
+    agent.call("read_pane", read.clone()).unwrap();
+    let default_policy = Policy::Deny;
+    configure(
+        &client,
+        McpSettings {
+            default_policy,
+            ..settings
+        },
+    );
+    assert!(agent.call("read_pane", read.clone()).is_err());
+    agent.call("read_pane", json!({})).unwrap();
+
+    let approval_timeout_s = 1;
+    configure(
+        &client,
+        McpSettings {
+            approval_timeout_s,
+            ..settings
+        },
+    );
+    let error = agent.call("read_pane", read.clone()).unwrap_err();
+    assert!(error.contains("timed out"), "{error}");
+    wait_for_end(&events, &next_request(&events));
+
+    configure(&client, settings);
+    agent.start_reading(read);
+    let request = next_request(&events);
+    let enabled = false;
+    configure(
+        &client,
+        McpSettings {
+            enabled,
+            ..settings
+        },
+    );
+    wait_for_end(&events, &request);
+    assert!(agent.answer().unwrap_err().contains("turned off"));
+    assert!(agent.call("list_panes", json!({})).is_err());
+    assert!(open_mcp(&socket, token).is_err());
 }
