@@ -8,7 +8,8 @@ mod watch;
 use crate::{Mux, NewPane, agent_status, audit::Record, pane::Pane, permission::Wanted};
 use ipc::Stream;
 use mux_protocol::{
-    AgentState, Decision, Event, MuxError, PaneId, Policy, TextPoint, TextRange, WindowId,
+    AgentState, Decision, Event, GridSize, MuxError, PaneId, Policy, QUICK_WINDOW, Subject,
+    TextPoint, TextRange, WindowId,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -36,7 +37,7 @@ const MAX_MESSAGE_CHARS: usize = 500;
 const STATUS_ID: &str = "mcp";
 
 /// Returns when the bridge disconnects.
-pub fn serve(mux: Arc<Mux>, pane: PaneId, stream: Arc<Stream>) {
+pub fn serve(mux: Arc<Mux>, subject: Subject, revoked: CancellationToken, stream: Arc<Stream>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build();
@@ -76,7 +77,8 @@ pub fn serve(mux: Arc<Mux>, pane: PaneId, stream: Arc<Stream>) {
         let allowed = Mutex::default();
         let service = Server {
             mux,
-            pane,
+            subject,
+            revoked,
             allowed,
             opened: Mutex::default(),
             hung_up,
@@ -89,10 +91,12 @@ pub fn serve(mux: Arc<Mux>, pane: PaneId, stream: Arc<Stream>) {
 
 struct Server {
     mux: Arc<Mux>,
-    /// Where the agent runs, as its token proved.
-    pane: PaneId,
+    /// Whose token the bridge has.
+    subject: Subject,
+    /// Cancelled once the user takes the token back.
+    revoked: CancellationToken,
     /// Tools and the panes that the user allowed them on until the bridge disconnects.
-    allowed: Mutex<HashSet<(&'static str, PaneId)>>,
+    allowed: Mutex<HashSet<(&'static str, Option<PaneId>)>>,
     /// The panes that the agent opened since the bridge connected.
     opened: Mutex<HashSet<PaneId>>,
     /// Cancelled once the bridge is gone. The library lets calls go on for some seconds more.
@@ -109,10 +113,16 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("null-term", env!("CARGO_PKG_VERSION")))
-            .with_instructions(format!(
-                "Tools for the terminal that you run in. Your own pane is {}.",
-                self.pane
-            ))
+            .with_instructions(match &self.subject {
+                Subject::Pane(pane) => {
+                    format!("Tools for the terminal that you run in. Your own pane is {pane}.")
+                }
+                Subject::Client(_) => {
+                    "Tools for the terminal null-term. You run outside of it and \
+                                       have no pane of your own, so always name one."
+                        .into()
+                }
+            })
     }
 
     async fn list_tools(
@@ -130,12 +140,17 @@ impl ServerHandler for Server {
     ) -> Result<CallToolResponse, ErrorData> {
         let arguments = request.arguments.unwrap_or_default();
         let call = self.call(&request.name, arguments);
-        let result = context.ct.run_until_cancelled(call).await;
-        let result = result.unwrap_or_else(|| {
+        let call = self.revoked.run_until_cancelled(call);
+        let denied = |reason: &str| {
             Err(MuxError::Denied {
-                reason: "the call was cancelled".into(),
+                reason: reason.into(),
             })
-        });
+        };
+        let result = match context.ct.run_until_cancelled(call).await {
+            Some(Some(result)) => result,
+            Some(None) => denied("the user no longer allows you to use null-term"),
+            None => denied("the call was cancelled"),
+        };
         let result = match result {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
@@ -187,14 +202,14 @@ struct Notify {
 impl Server {
     async fn call(&self, tool: &str, arguments: JsonObject) -> Result<Value, MuxError> {
         // The token is worth nothing once its pane has closed.
-        let own = self.mux.pane(self.pane)?;
+        let own = self.own().map(|pane| self.mux.pane(pane)).transpose()?;
         if !self.mux.state.lock().unwrap().settings.mcp.enabled {
             return Err(disabled());
         }
         match tool {
             "list_panes" => {
                 let NoArguments {} = parse(arguments)?;
-                self.record_unasked("list_panes", self.pane);
+                self.record_unasked("list_panes", self.own());
                 Ok(self.list_panes())
             }
             "read_pane" => self.read_pane(parse(arguments)?).await,
@@ -205,15 +220,17 @@ impl Server {
             "send_input" => self.send_input(parse(arguments)?).await,
             "close_pane" => self.close_pane(parse(arguments)?).await,
             "set_status" => {
+                let own = own.ok_or_else(no_own_pane)?;
                 self.set_status(&own, parse(arguments)?);
-                self.record_unasked("set_status", self.pane);
+                self.record_unasked("set_status", own.id);
                 Ok(json!({}))
             }
             "notify" => {
                 let Notify { title, body } = parse(arguments)?;
-                self.record_unasked("notify", self.pane);
+                let own = own.ok_or_else(no_own_pane)?;
+                self.record_unasked("notify", own.id);
                 self.mux.broadcast(Event::Notify {
-                    pane: self.pane,
+                    pane: own.id,
                     title: line(&title),
                     body: line(&body),
                 });
@@ -247,7 +264,7 @@ impl Server {
                 });
                 json!({
                     "pane": pane.id,
-                    "own": pane.id == self.pane,
+                    "own": Some(pane.id) == self.own(),
                     "tab": tab.map(|tab| tab.id),
                     "window": tab.map(|tab| tab.window),
                     "title": output::mask(&pane.title.lock().unwrap()),
@@ -261,12 +278,39 @@ impl Server {
         json!({ "panes": panes })
     }
 
-    /// The window that shows the agent.
+    fn own(&self) -> Option<PaneId> {
+        match self.subject {
+            Subject::Pane(pane) => Some(pane),
+            Subject::Client(_) => None,
+        }
+    }
+
+    /// The pane that a call is about, which is the agent's own if it names none.
+    fn target(&self, pane: Option<PaneId>) -> Result<PaneId, MuxError> {
+        pane.or(self.own()).ok_or_else(no_own_pane)
+    }
+
+    /// The window that shows the agent, or any for one outside of null-term.
     fn window(&self) -> Option<WindowId> {
         let state = self.mux.state.lock().unwrap();
         let mut tabs = state.tabs.iter();
-        let tab = tabs.find(|tab| tab.layout.panes().contains(&self.pane));
+        let tab = tabs.find(|tab| match self.own() {
+            Some(own) => tab.layout.panes().contains(&own),
+            None => tab.window != QUICK_WINDOW,
+        });
         tab.map(|tab| tab.window)
+    }
+
+    /// For a new pane, until a window shows it.
+    fn size(&self) -> Result<GridSize, MuxError> {
+        match self.own() {
+            Some(own) => Ok(self.mux.pane(own)?.term.lock().size()),
+            None => Ok(GridSize {
+                cols: 80,
+                rows: 24,
+                cell_px: (8, 16),
+            }),
+        }
     }
 
     fn open(&self, new: NewPane) -> Result<PaneId, MuxError> {
@@ -275,14 +319,14 @@ impl Server {
         Ok(id)
     }
 
-    fn record(&self, tool: &'static str, pane: PaneId, detail: &str) -> Record<'_> {
-        let detail = output::mask(detail);
-        self.mux.audit.record(tool, self.pane, pane, detail)
+    fn record(&self, tool: &'static str, pane: Option<PaneId>, detail: &str) -> Record<'_> {
+        let (from, detail) = (self.subject.clone(), output::mask(detail));
+        self.mux.audit.record(tool, from, pane, detail)
     }
 
     /// For what agents may always do.
-    fn record_unasked(&self, tool: &'static str, pane: PaneId) {
-        self.record(tool, pane, "").end("allow", "default");
+    fn record_unasked(&self, tool: &'static str, pane: impl Into<Option<PaneId>>) {
+        self.record(tool, pane.into(), "").end("allow", "default");
     }
 
     /// Asks the user, unless the settings or an earlier answer decide. If it `is_risky`, only the
@@ -290,10 +334,11 @@ impl Server {
     async fn permit(
         &self,
         tool: &'static str,
-        pane: PaneId,
+        pane: impl Into<Option<PaneId>>,
         detail: String,
         is_risky: bool,
     ) -> Result<(), MuxError> {
+        let pane = pane.into();
         let record = self.record(tool, pane, &detail);
         let policy = self.mux.state.lock().unwrap().settings.mcp.default_policy;
         let is_allowed = self.allowed.lock().unwrap().contains(&(tool, pane));
@@ -316,7 +361,7 @@ impl Server {
         }
         let wanted = Wanted {
             pane,
-            from: self.pane,
+            from: self.subject.clone(),
             tool,
             detail,
             can_remember: !is_risky,
@@ -354,9 +399,9 @@ impl Server {
                 reason: "must be at least 1".into(),
             });
         }
-        let id = arguments.pane.unwrap_or(self.pane);
+        let id = self.target(arguments.pane)?;
         let pane = self.mux.pane(id)?;
-        if id != self.pane {
+        if Some(id) != self.own() {
             let detail = match (arguments.start_line, arguments.line_count) {
                 (None, None) => "Read the screen".into(),
                 (None, Some(count)) => format!("Read the last {count} lines"),
@@ -421,6 +466,13 @@ impl Server {
         };
         self.mux
             .update_records(own, |records| records.apply(report));
+    }
+}
+
+fn no_own_pane() -> MuxError {
+    MuxError::InvalidArgument {
+        field: "pane".into(),
+        reason: "is needed, as you run outside of null-term and have none of your own".into(),
     }
 }
 

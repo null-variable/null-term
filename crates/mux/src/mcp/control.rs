@@ -48,9 +48,22 @@ pub struct ClosePane {
 impl Server {
     pub async fn create_pane(&self, arguments: CreatePane) -> Result<Value, MuxError> {
         let CreatePane { place, cwd } = arguments;
-        let cwd = match cwd {
-            Some(cwd) => Some(cwd),
-            None => self.mux.pane(self.pane)?.cwd.lock().unwrap().clone(),
+        let split = |dir| {
+            let pane = self.own().ok_or_else(|| {
+                let reason = "must be \"tab\", as you have no pane of your own to split";
+                invalid("place", reason)
+            })?;
+            let ratio = 0.5;
+            Ok(Some(SpawnTarget::Split { pane, dir, ratio }))
+        };
+        let split = match place {
+            Place::Tab => None,
+            Place::Right => split(SplitDir::Right)?,
+            Place::Down => split(SplitDir::Down)?,
+        };
+        let cwd = match (cwd, self.own()) {
+            (None, Some(own)) => self.mux.pane(own)?.cwd.lock().unwrap().clone(),
+            (cwd, _) => cwd,
         };
         if let Some(cwd) = &cwd {
             check_cwd(cwd)?;
@@ -65,25 +78,17 @@ impl Server {
             |cwd| cwd.display().to_string(),
         );
         let detail = format!("Open a shell {place_name}\nIn {folder}");
-        self.permit("create_pane", self.pane, detail, false).await?;
+        self.permit("create_pane", self.own(), detail, false)
+            .await?;
 
         // It may be gone by now.
         if let Some(cwd) = &cwd {
             check_cwd(cwd)?;
         }
-        let size = self.mux.pane(self.pane)?.term.lock().size();
-        let split = |dir| SpawnTarget::Split {
-            pane: self.pane,
-            dir,
-            ratio: 0.5,
-        };
-        let target = match place {
-            Place::Tab => SpawnTarget::NewTab {
-                window: self.window(),
-            },
-            Place::Right => split(SplitDir::Right),
-            Place::Down => split(SplitDir::Down),
-        };
+        let size = self.size()?;
+        let target = split.unwrap_or_else(|| SpawnTarget::NewTab {
+            window: self.window(),
+        });
         let id = self.open(NewPane {
             target,
             run: Run::Shell,

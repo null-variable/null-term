@@ -4,7 +4,7 @@ use ipc::{Client, Listener, Stream, open_mcp};
 use mux_protocol::{
     AgentState, ClientRole, Decision, Envelope, Event, EventKind, GridSize, McpSettings, MuxError,
     PROTOCOL, PaneFilter, PaneId, PermissionRequest, Policy, Request, Response, SpawnTarget,
-    read_message, write_message,
+    Subject, read_message, write_message,
 };
 use serde_json::{Value, json};
 use std::{
@@ -376,7 +376,10 @@ fn the_user_decides_who_reads_other_panes() {
 
     agent.start_reading(json!({ "pane": other }));
     let request = next_request(&events);
-    assert_eq!((request.pane, request.from), (other, own));
+    assert_eq!(
+        (request.pane, &request.from),
+        (Some(other), &Subject::Pane(own))
+    );
     assert_eq!(request.tool, "read_pane");
     assert!((1..=600_000).contains(&request.remaining_ms));
     let ids: Vec<_> = waiting(&client).iter().map(|request| request.id).collect();
@@ -547,7 +550,10 @@ fn agents_control_the_panes_they_open() {
 
     agent.start("create_pane", json!({ "place": "right", "cwd": "/" }));
     let request = next_request(&events);
-    assert_eq!((request.pane, request.from), (own, own));
+    assert_eq!(
+        (request.pane, &request.from),
+        (Some(own), &Subject::Pane(own))
+    );
     assert_eq!(request.detail, "Open a shell to the right\nIn /");
     decide(request.id, Decision::AllowOnce).unwrap();
     let pane = agent.result().unwrap()["pane"].as_u64().unwrap();
@@ -573,7 +579,7 @@ fn agents_control_the_panes_they_open() {
     let input = json!({ "pane": pane, "text": "echo a$((1+1))b; pwd", "keys": ["enter"] });
     agent.start("send_input", input);
     let request = next_request(&events);
-    assert_eq!(request.pane, pane);
+    assert_eq!(request.pane, Some(pane));
     assert_eq!(
         request.detail,
         "Press enter after typing:\necho a$((1+1))b; pwd"
@@ -698,7 +704,10 @@ fn agents_follow_what_happens_in_panes() {
     ] {
         agent.start(tool, arguments);
         let request = next_request(&events);
-        assert_eq!((request.pane, request.from), (other, own));
+        assert_eq!(
+            (request.pane, &request.from),
+            (Some(other), &Subject::Pane(own))
+        );
         let (id, decision) = (request.id, Decision::Deny);
         client
             .call(Request::DecidePermission { id, decision })
@@ -737,7 +746,7 @@ fn commands_run_in_an_open_shell() {
     };
 
     let request = begin(&mut agent);
-    assert_eq!(request.pane, shell);
+    assert_eq!(request.pane, Some(shell));
     assert!(request.detail.ends_with("\necho hi; exit 3"));
     decide(request.id, Decision::AllowSession).unwrap();
     let result = agent.result().unwrap();
@@ -859,7 +868,10 @@ fn commands_run_in_a_tab_that_stays() {
     let command = "pwd; echo one; exit 3";
     agent.start("run_command", json!({ "command": command, "cwd": "/" }));
     let request = next_request(&events);
-    assert_eq!((request.pane, request.from), (own, own));
+    assert_eq!(
+        (request.pane, &request.from),
+        (Some(own), &Subject::Pane(own))
+    );
     assert_eq!(request.detail, format!("In /\n{command}"));
     decide(request.id, Decision::Deny).unwrap();
     assert!(agent.result().unwrap_err().contains("denied"));
@@ -916,4 +928,116 @@ fn commands_run_in_a_tab_that_stays() {
     assert!(decide(id, Decision::AllowSession).is_err());
     decide(id, Decision::AllowOnce).unwrap();
     assert_eq!(agent.result().unwrap()["exit_code"], 0);
+}
+
+/// Asks for a pairing as the command line does. The thread ends with the answer.
+fn pair(socket: &Path, name: &str) -> thread::JoinHandle<Result<Response, String>> {
+    let cli = Client::connect(socket, ClientRole::Cli, |_| {}).unwrap();
+    let (name, config) = (name.into(), "/some/mcp.json".into());
+    thread::spawn(move || {
+        cli.call(Request::PairMcp { name, config })
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn paired(client: &Client) -> Vec<(String, bool)> {
+    match client.call(Request::GetPairs).unwrap() {
+        Response::Pairs(pairs) => pairs
+            .into_iter()
+            .map(|pair| (pair.name, pair.used.is_some()))
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn paired_clients_need_the_user_and_have_no_pane() {
+    let (socket, client, events) = start("pair");
+    let _ = std::fs::remove_file(socket.with_extension("pairs.json"));
+    let (pane, _) = spawn(&client, &socket, "echo hello; exec cat");
+    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+
+    assert!(pair(&socket, "a b").join().unwrap().is_err());
+
+    let answer = pair(&socket, "editor");
+    let request = next_request(&events);
+    assert_eq!(request.pane, None);
+    assert_eq!(request.from, Subject::Client("editor".into()));
+    assert!(request.detail.contains("/some/mcp.json"));
+    assert!(!request.can_remember);
+    decide(request.id, Decision::Deny).unwrap();
+    assert!(answer.join().unwrap().is_err());
+    assert_eq!(paired(&client), []);
+
+    let answer = pair(&socket, "editor");
+    decide(next_request(&events).id, Decision::AllowOnce).unwrap();
+    let Response::Text(token) = answer.join().unwrap().unwrap() else {
+        panic!("expected a token");
+    };
+    assert_eq!(paired(&client), [("editor".into(), false)]);
+
+    let mut agent = Agent::connect(&socket, &token);
+    assert_eq!(paired(&client), [("editor".into(), true)]);
+    let panes = agent.call("list_panes", json!({})).unwrap();
+    assert_eq!(panes["panes"][0]["own"], false);
+    for (tool, arguments) in [
+        ("read_pane", json!({})),
+        ("get_command_blocks", json!({})),
+        ("set_status", json!({ "state": "running" })),
+        ("notify", json!({ "body": "hi" })),
+        ("create_pane", json!({ "place": "right" })),
+        ("run_command", json!({ "command": "true" })),
+    ] {
+        assert!(agent.call(tool, arguments).is_err(), "{tool}");
+    }
+
+    // Every pane is one of the user's.
+    agent.start_reading(json!({ "pane": pane }));
+    let request = next_request(&events);
+    assert_eq!(request.pane, Some(pane));
+    assert_eq!(request.from, Subject::Client("editor".into()));
+    decide(request.id, Decision::AllowSession).unwrap();
+    assert!(agent.answer().is_ok());
+
+    agent.start(
+        "run_command",
+        json!({ "command": "echo a$((1+1))", "cwd": "/" }),
+    );
+    let request = next_request(&events);
+    assert_eq!(request.pane, None);
+    decide(request.id, Decision::AllowOnce).unwrap();
+    let result = agent.result().unwrap();
+    assert_eq!(result["exit_code"], 0);
+    assert!(result["output"].as_str().unwrap().contains("a2"));
+
+    // Works at once, also against what was allowed for the session.
+    let name = "editor".to_string();
+    client
+        .call(Request::UnpairMcp { name: name.clone() })
+        .unwrap();
+    assert!(agent.call("read_pane", json!({ "pane": pane })).is_err());
+    assert!(open_mcp(&socket, token).is_err());
+    assert_eq!(paired(&client), []);
+    assert!(client.call(Request::UnpairMcp { name }).is_err());
+}
+
+#[test]
+fn a_pairing_request_ends_with_whoever_asked() {
+    let (socket, client, events) = start("pair-gone");
+    let _ = std::fs::remove_file(socket.with_extension("pairs.json"));
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        app_version: "0".into(),
+        role: ClientRole::Cli,
+    };
+    let (name, config) = ("editor".into(), "/some/mcp.json".into());
+    for (id, body) in [(1, hello), (2, Request::PairMcp { name, config })] {
+        write_message(&mut stream, &Envelope::Request { id, body }).unwrap();
+    }
+    let request = next_request(&events);
+    drop(stream);
+    wait_for_end(&events, &request);
+    assert!(waiting(&client).is_empty());
+    assert_eq!(paired(&client), []);
 }

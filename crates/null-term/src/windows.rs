@@ -196,7 +196,13 @@ impl Windows {
                 self.programs.entry(*pane).or_default().agent = agent.clone();
             }
             Some(Event::PermissionRequested(request)) => {
-                cx.update(|cx| crate::permissions::add(request.clone(), cx));
+                cx.update(|cx| {
+                    crate::permissions::add(request.clone(), cx);
+                    // The windows tell about those for their panes.
+                    if let (Some(event), None) = (&event, request.pane) {
+                        notifications::show(event, DEFAULT_TITLE, cx);
+                    }
+                });
             }
             Some(Event::PermissionResolved { id, .. }) => {
                 cx.update(|cx| crate::permissions::remove(*id, cx));

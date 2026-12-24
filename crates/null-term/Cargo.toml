@@ -16,13 +16,15 @@ gpui.workspace = true
 gpui_platform.workspace = true
 image.workspace = true
 ipc.workspace = true
+jiff.workspace = true
 keyring = "4.2"
 mux.workspace = true
 mux_protocol.workspace = true
 notify.workspace = true
 pty.workspace = true
 rpassword = "7.5"
-serde_json.workspace = true
+# Keeps the order in the settings of agents.
+serde_json = { workspace = true, features = ["preserve_order"] }
 terminal_view.workspace = true
 toml_edit.workspace = true
 updater.workspace = true

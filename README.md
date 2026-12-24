@@ -21,7 +21,7 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 ## Agents
 
-`null-term mcp install claude` or `null-term mcp install codex` adds the MCP server to the settings of that agent. It works for agents that run in a pane of null-term. Reading other panes and running commands asks you first, unless `[mcp]` in `config.toml` says otherwise. `mux.audit.log` in `~/.local/state/null-term` (`%LOCALAPPDATA%\null-term` on Windows) lists what agents did in the last 30 days.
+`null-term mcp install claude` or `null-term mcp install codex` adds the MCP server to the settings of that agent. It works for agents that run in a pane of null-term. `null-term mcp install cursor` does the same for Cursor, which runs outside of it, once you allow that in the app; `null-term mcp clients` lists such agents and `null-term mcp unpair cursor` ends it. Reading other panes and running commands asks you first, unless `[mcp]` in `config.toml` says otherwise. `mux.audit.log` in `~/.local/state/null-term` (`%LOCALAPPDATA%\null-term` on Windows) lists what agents did in the last 30 days.
 
 ## Build
 

@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 35;
-pub const MIN_PROTOCOL: u16 = 35;
+pub const PROTOCOL: u16 = 36;
+pub const MIN_PROTOCOL: u16 = 36;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -174,9 +174,22 @@ pub enum Request {
     /// The only request that `ClientRole::McpBridge` may make. Once answered with `Response::Ok`,
     /// the connection carries lines of MCP messages in both directions instead of envelopes.
     OpenMcp {
-        /// What the pane that the bridge runs in was given.
+        /// What the pane that the bridge runs in was given, or the answer to `PairMcp`.
         token: String,
     },
+    /// Lets an agent outside of null-term use MCP, once the user agrees. Answered with its token as
+    /// `Response::Text`. The token from before then no longer works.
+    PairMcp {
+        name: String,
+        /// The file that will name null-term as a server, for the user to read.
+        config: PathBuf,
+    },
+    /// Ends what `PairMcp` allowed, also for agents that are connected.
+    UnpairMcp {
+        name: String,
+    },
+    /// Answered with `Response::Pairs`.
+    GetPairs,
     /// Answers `Event::PermissionRequested`. Only a GUI may, and only the first answer counts:
     /// later ones fail.
     DecidePermission {
@@ -262,6 +275,7 @@ pub enum Response {
     Remote(RemoteId),
     Listing(Listing),
     Transfer(TransferId),
+    Pairs(Vec<PairedClient>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -343,7 +357,7 @@ pub enum Event {
     /// The request was answered, timed out or was given up. Whatever shows it has to close.
     PermissionResolved {
         id: u64,
-        pane: PaneId,
+        pane: Option<PaneId>,
     },
     /// Sent a few times per second at most, and once when the transfer is over.
     TransferChanged(Transfer),
@@ -389,8 +403,8 @@ impl Event {
             | Self::Notify { pane, .. }
             | Self::CommandFinished { pane, .. }
             | Self::Exited { pane, .. } => Some(*pane),
-            Self::PermissionRequested(request) => Some(request.pane),
-            Self::PermissionResolved { pane, .. } => Some(*pane),
+            Self::PermissionRequested(request) => request.pane,
+            Self::PermissionResolved { pane, .. } => *pane,
             Self::LayoutChanged { .. } | Self::QuickToggled | Self::TransferChanged(_) => None,
         }
     }
@@ -537,15 +551,33 @@ pub enum Policy {
     Deny,
 }
 
+/// Who uses MCP, as its token proves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Subject {
+    /// Whatever runs in the pane.
+    Pane(PaneId),
+    /// An agent outside of null-term, by the name that it was paired with.
+    Client(String),
+}
+
+/// An agent outside of null-term that the user agreed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PairedClient {
+    pub name: String,
+    /// When it last connected, in seconds since 1970.
+    pub used: Option<i64>,
+}
+
 /// What an agent wants to do. An agreement covers this and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PermissionRequest {
     pub id: u64,
-    /// The pane it is about.
-    pub pane: PaneId,
-    /// The pane that the agent runs in.
-    pub from: PaneId,
+    /// The pane it is about, if there is one.
+    pub pane: Option<PaneId>,
+    pub from: Subject,
     pub tool: String,
     /// The arguments, for the user to read.
     pub detail: String,

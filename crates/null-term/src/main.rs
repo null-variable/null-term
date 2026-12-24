@@ -59,7 +59,10 @@ fn main() -> Result<()> {
         // The mux runs this in the replaced version when the new one does not come up.
         [update::ROLL_BACK, app, failed] => update::roll_back(Path::new(app), failed),
         ["quick", "toggle"] => toggle_quick(),
-        ["mcp"] => mcp::relay(),
+        ["mcp"] => mcp::relay(None),
+        ["mcp", "--client", name] => mcp::relay(Some(name)),
+        ["mcp", "clients"] => mcp::list_clients(),
+        ["mcp", "unpair", name] => mcp::unpair(name),
         ["mcp", "install", agent] => mcp::install(agent),
         ["theme", "import", file] => import_theme(Path::new(file)),
         ["theme", "export", name, format] => export_theme(name, format),
@@ -68,7 +71,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: null-term [mux | mcp | mcp install <claude | codex> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
+            "usage: null-term [mux | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
         ),
     }
 }

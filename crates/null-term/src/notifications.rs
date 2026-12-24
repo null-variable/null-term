@@ -18,9 +18,10 @@ const MAX_CHARS: usize = 200;
 pub fn init(cx: &mut App) {
     cx.set_app_identity(APP_ID, "null-term");
     cx.on_system_notification_response(|response, cx| {
-        if let Ok(pane) = response.tag.parse() {
+        match response.tag.parse() {
             // Not from within an update of a window.
-            cx.defer(move |cx| reveal(pane, cx));
+            Ok(pane) => cx.defer(move |cx| reveal(pane, cx)),
+            Err(_) => cx.activate(true),
         }
     });
 }
@@ -49,9 +50,10 @@ pub fn show(event: &Event, pane_title: &str, cx: &App) {
         return;
     }
     let text = describe(event, pane_title, &settings::notifications(cx));
-    if let (Some((title, body)), Some(pane)) = (text, event.pane()) {
+    if let Some((title, body)) = text {
+        let pane = event.pane().map(|pane| pane.to_string());
         cx.show_system_notification(SystemNotification {
-            tag: pane.to_string().into(),
+            tag: pane.unwrap_or_else(|| "mcp".into()).into(),
             title: shorten(&title).into(),
             body: shorten(&body).into(),
             actions: Vec::new(),

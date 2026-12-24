@@ -8,6 +8,7 @@ mod files;
 #[cfg(unix)]
 pub mod handoff;
 mod mcp;
+mod pairs;
 mod pane;
 mod permission;
 
@@ -15,7 +16,8 @@ use ipc::{Listener, Stream};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,
     McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, Request, Response,
-    SpawnTarget, SplitTree, Tab, TabId, WindowId, WindowState, read_message, write_message,
+    SpawnTarget, SplitTree, Subject, Tab, TabId, WindowId, WindowState, read_message,
+    write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -32,6 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 use term::TermEvent;
+use tokio_util::sync::CancellationToken;
 
 /// How long sessions survive without a GUI.
 pub const REATTACH_GRACE: Duration = Duration::from_secs(60);
@@ -46,6 +49,7 @@ struct Mux {
     /// Where the shells find their scripts, if those could be written.
     scripts: Option<PathBuf>,
     audit: audit::Log,
+    pairs: pairs::Pairs,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -62,6 +66,8 @@ struct State {
     clients: HashMap<u64, Client>,
     settings: Settings,
     pending: permission::Pending,
+    /// Cancelled once the user takes back what a client of this name was allowed.
+    paired: HashMap<String, CancellationToken>,
     files: files::Files,
     stopping: bool,
 }
@@ -150,7 +156,7 @@ impl State {
         self.broadcast(Event::Exited { pane: id, code });
         self.announce_layout();
         self.end_requests(&MuxError::NotFound { pane: id }, |request| {
-            request.pane == id || request.from == id
+            request.pane == Some(id) || request.from == Subject::Pane(id)
         });
         pane
     }
@@ -331,6 +337,7 @@ fn run_mux(
     let mux = Arc::new(Mux {
         listener,
         audit: audit::Log::new(socket.with_extension("audit.log")),
+        pairs: pairs::Pairs::new(socket.with_extension("pairs.json")),
         socket,
         scripts,
         state: Mutex::new(state),
@@ -444,13 +451,13 @@ impl Mux {
             let Ok(Envelope::Request { id, body }) = read_message(&mut reader) else {
                 return;
             };
-            let pane = self.mcp_pane(body);
-            let body = pane.as_ref().map(|_| Response::Ok).map_err(Clone::clone);
+            let opened = self.open_mcp(body);
+            let body = opened.as_ref().map(|_| Response::Ok).map_err(Clone::clone);
             let _ = outgoing.send(Envelope::Response { id, body });
             drop(outgoing);
             let _ = sending.join();
-            if let Ok(pane) = pane {
-                mcp::serve(self, pane, stream.clone());
+            if let Ok((subject, revoked)) = opened {
+                mcp::serve(self, subject, revoked, stream.clone());
             }
             return;
         }
@@ -479,6 +486,8 @@ impl Mux {
             body: Ok(hello),
         });
 
+        let left = CancellationToken::new();
+        let _guard = left.clone().drop_guard();
         while let Ok(Envelope::Request { id, body }) = read_message(&mut reader) {
             if body == Request::Detach {
                 break;
@@ -500,6 +509,24 @@ impl Mux {
                     });
                     continue;
                 }
+                Request::PairMcp { name, config } => {
+                    let runtime = self.state.lock().unwrap().files.runtime();
+                    match runtime {
+                        Ok(runtime) => {
+                            let (mux, outgoing) = (self.clone(), outgoing.clone());
+                            let left = left.clone();
+                            // Waits for the user, and for nobody once the client is gone.
+                            runtime.spawn(async move {
+                                let pairing = mux.pair_mcp(name, config);
+                                if let Some(body) = left.run_until_cancelled(pairing).await {
+                                    let _ = outgoing.send(Envelope::Response { id, body });
+                                }
+                            });
+                            continue;
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
                 body => self.handle(client, body),
             };
             if outgoing.send(Envelope::Response { id, body }).is_err() {
@@ -516,6 +543,9 @@ impl Mux {
 
     fn handle(self: &Arc<Self>, client: u64, request: Request) -> Result<Response, MuxError> {
         match request {
+            Request::UnpairMcp { name } => self.unpair_mcp(&name),
+            Request::GetPairs => self.get_pairs(),
+            Request::PairMcp { .. } => unreachable!("answered in `serve_client`"),
             Request::Hello { .. } | Request::Detach => Err(MuxError::InvalidArgument {
                 field: "request".into(),
                 reason: "only valid at the start or end of a connection".into(),
@@ -826,21 +856,27 @@ impl Mux {
         Ok(id)
     }
 
-    /// The pane that an MCP bridge proves to run in.
-    fn mcp_pane(&self, request: Request) -> Result<PaneId, MuxError> {
+    /// Who an MCP bridge proves to speak for, and what is cancelled when that ends.
+    fn open_mcp(&self, request: Request) -> Result<(Subject, CancellationToken), MuxError> {
         let Request::OpenMcp { token } = request else {
             return Err(MuxError::Denied {
                 reason: "MCP bridges can only open MCP".into(),
             });
         };
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if !state.settings.mcp.enabled {
             return Err(mcp::disabled());
         }
-        let pane = state.panes.values().find(|pane| pane.token == token);
-        pane.map(|pane| pane.id).ok_or_else(|| MuxError::Denied {
-            reason: "the token belongs to no open pane".into(),
-        })
+        if let Some(pane) = state.panes.values().find(|pane| pane.token == token) {
+            return Ok((Subject::Pane(pane.id), CancellationToken::new()));
+        }
+        // Under the state lock, so that it cannot be taken back in between.
+        let name = self.pairs.open(&token, jiff::Timestamp::now());
+        let name = name.map_err(io_error)?.ok_or_else(|| MuxError::Denied {
+            reason: "the token belongs to no open pane and no paired client".into(),
+        })?;
+        let revoked = state.paired.entry(name.clone()).or_default().clone();
+        Ok((Subject::Client(name), revoked))
     }
 
     fn pane(&self, id: PaneId) -> Result<Arc<Pane>, MuxError> {

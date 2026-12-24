@@ -55,7 +55,7 @@ impl Files {
             .retain(|_, connection| connection.client != client);
     }
 
-    fn runtime(&mut self) -> Result<Handle, MuxError> {
+    pub fn runtime(&mut self) -> Result<Handle, MuxError> {
         if let Some(runtime) = &self.runtime {
             return Ok(runtime.clone());
         }

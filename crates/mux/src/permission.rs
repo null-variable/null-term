@@ -1,14 +1,14 @@
 //! What agents want to do while the user has not answered yet.
 
 use crate::{Mux, State};
-use mux_protocol::{Decision, Event, MuxError, PaneId, PermissionRequest};
+use mux_protocol::{Decision, Event, MuxError, PaneId, PermissionRequest, Subject};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 
-/// For each pane that agents ask from, so that they cannot flood the user.
+/// For each subject, so that agents cannot flood the user.
 const MAX_PENDING: usize = 8;
 
 type Answer = Result<Decision, MuxError>;
@@ -34,8 +34,8 @@ impl Waiting {
 }
 
 pub struct Wanted {
-    pub pane: PaneId,
-    pub from: PaneId,
+    pub pane: Option<PaneId>,
+    pub from: Subject,
     pub tool: &'static str,
     pub detail: String,
     pub can_remember: bool,
@@ -103,7 +103,11 @@ impl Mux {
         sender: oneshot::Sender<Answer>,
     ) -> Result<(Asker<'_>, Instant), MuxError> {
         let mut state = self.state.lock().unwrap();
-        for pane in [wanted.pane, wanted.from] {
+        let own = match wanted.from {
+            Subject::Pane(pane) => Some(pane),
+            Subject::Client(_) => None,
+        };
+        for pane in wanted.pane.into_iter().chain(own) {
             if !state.panes.contains_key(&pane) {
                 return Err(MuxError::NotFound { pane });
             }
@@ -111,7 +115,8 @@ impl Mux {
         let asker = state.next_id();
         let same = state.pending.0.values_mut().find(|waiting| {
             let request = &waiting.request;
-            (request.pane, request.from) == (wanted.pane, wanted.from)
+            request.pane == wanted.pane
+                && request.from == wanted.from
                 && request.tool == wanted.tool
                 && request.detail == wanted.detail
         });

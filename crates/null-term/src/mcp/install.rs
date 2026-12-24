@@ -1,6 +1,7 @@
 //! `null-term mcp install`, which adds the MCP server to the settings of an agent.
 
 use anyhow::{Context, Result, bail};
+use serde_json::json;
 use std::{
     fs,
     io::ErrorKind,
@@ -21,7 +22,12 @@ pub fn install(agent: &str) -> Result<()> {
     match agent {
         "claude" => install_claude(program)?,
         "codex" => install_codex(program)?,
-        _ => bail!("\"{agent}\" is not supported, only claude and codex are"),
+        "cursor" => {
+            install_cursor(program)?;
+            println!("Added. It works while null-term runs, once {agent} is started anew.");
+            return Ok(());
+        }
+        _ => bail!("\"{agent}\" is not supported, only claude, codex and cursor are"),
     }
     println!("Added. It works for {agent} in the panes of null-term, once started anew.");
     Ok(())
@@ -84,6 +90,50 @@ fn install_codex(program: &str) -> Result<()> {
     fs::write(&file, text).with_context(|| format!("could not write {}", file.display()))
 }
 
+/// Cursor runs outside of null-term, so the user has to agree to it in the app.
+fn install_cursor(program: &str) -> Result<()> {
+    let home = std::env::home_dir().context("found no home directory")?;
+    let dir = home.join(".cursor");
+    if !dir.is_dir() {
+        bail!("found no settings of Cursor in {}", dir.display());
+    }
+    let file = dir.join("mcp.json");
+    let change = || {
+        let text = match fs::read_to_string(&file) {
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            text => text.with_context(|| format!("could not read {}", file.display()))?,
+        };
+        with_cursor_server(&text, program)
+            .with_context(|| format!("could not change {}", file.display()))
+    };
+    // Fails before the user is asked.
+    change()?;
+    super::pair("cursor", &file)?;
+    // The file may have changed while the user was thinking.
+    fs::write(&file, change()?).with_context(|| format!("could not write {}", file.display()))
+}
+
+fn with_cursor_server(text: &str, program: &str) -> Result<String> {
+    let mut file = match text.trim() {
+        "" => json!({}),
+        text => serde_json::from_str(text)?,
+    };
+    let server = file
+        .as_object_mut()
+        .context("the settings must be an object")?
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("\"mcpServers\" must be an object")?
+        .entry(NAME)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("the server must be an object")?;
+    server.insert("command".into(), program.into());
+    server.insert("args".into(), json!(["mcp", "--client", "cursor"]));
+    Ok(format!("{file:#}\n"))
+}
+
 /// Leaves everything else in the file as it is, with the comments.
 fn with_codex_server(text: &str, program: &str) -> Result<String> {
     let mut file: DocumentMut = text.parse()?;
@@ -117,6 +167,7 @@ fn with_codex_server(text: &str, program: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn codex_keeps_its_other_settings() {
@@ -135,6 +186,25 @@ mod tests {
         let server = &file["mcp_servers"][NAME];
         assert_eq!(server["command"].as_str(), Some("/new"));
         assert_eq!(server["enabled"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn cursor_keeps_its_other_settings() {
+        let old = r#"{ "z": 1, "mcpServers": { "other": { "url": "y" } }, "a": 2 }"#;
+        let new = with_cursor_server(old, "/app").unwrap();
+        let file: Value = serde_json::from_str(&new).unwrap();
+        let keys: Vec<_> = file.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["z", "mcpServers", "a"]);
+        assert_eq!(file["mcpServers"]["other"]["url"], "y");
+        let server = &file["mcpServers"][NAME];
+        assert_eq!(server["command"], "/app");
+        assert_eq!(server["args"], json!(["mcp", "--client", "cursor"]));
+        assert_eq!(with_cursor_server(&new, "/app").unwrap(), new);
+
+        assert!(with_cursor_server("", "/app").unwrap().contains("/app"));
+        for wrong in ["[]", "{", r#"{ "mcpServers": 1 }"#, "{} // mine"] {
+            with_cursor_server(wrong, "/app").unwrap_err();
+        }
     }
 
     #[test]

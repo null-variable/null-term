@@ -343,7 +343,11 @@ impl Workspace {
                 }
             }
             Some(Event::Notify { pane, .. }) => self.ask_attention(*pane, cx),
-            Some(Event::PermissionRequested(request)) => self.ask_attention(request.pane, cx),
+            Some(Event::PermissionRequested(request)) => {
+                if let Some(pane) = request.pane {
+                    self.ask_attention(pane, cx);
+                }
+            }
             // `Permissions` and `Transfers` have them.
             Some(Event::PermissionResolved { .. } | Event::TransferChanged(_)) => {}
             // Does not ask for attention, as every command would mark its tab.
@@ -1468,7 +1472,7 @@ impl Render for Workspace {
                 )
                 .children(border)
                 .children(permissions::request_card(
-                    id,
+                    Some(id),
                     &self.client,
                     &look.font.family.clone().into(),
                     &Shades::new(&look.colors),
@@ -1633,6 +1637,13 @@ impl Render for Workspace {
             .children(self.host_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
             .children(self.toast(&shades))
+            .children(permissions::request_card(
+                None,
+                &self.client,
+                &appearance.font.family.clone().into(),
+                &shades,
+                cx,
+            ))
     }
 }
 
@@ -3145,6 +3156,41 @@ mod tests {
             cx.run_until_parked();
             thread::sleep(Duration::from_millis(10));
         }
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        remove_window(&workspace, cx);
+    }
+
+    #[gpui::test]
+    fn a_click_pairs_an_agent_outside_of_null_term(cx: &mut TestAppContext) {
+        let (client, mux) = start("pair", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        let (sender, answer) = std::sync::mpsc::channel();
+        let request = Request::PairMcp {
+            name: "editor".into(),
+            config: "/some/mcp.json".into(),
+        };
+        client.request(request, move |result| {
+            let _ = sender.send(result);
+        });
+        let begin = Instant::now();
+        let allow = loop {
+            cx.run_until_parked();
+            if let Some(allow) = cx.debug_bounds("permission-once") {
+                break allow;
+            }
+            assert!(begin.elapsed() < PATIENCE, "no card");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(cx.debug_bounds("permission-session").is_none());
+        cx.simulate_click(allow.center(), gpui::Modifiers::default());
+        let answer = answer.recv_timeout(PATIENCE).unwrap();
+        assert!(matches!(answer, Ok(Response::Text(_))), "{answer:?}");
+
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         remove_window(&workspace, cx);

@@ -1,7 +1,7 @@
 //! Keeps a record of what agents did and who allowed it, one JSON object per line.
 
 use jiff::{SignedDuration, Timestamp};
-use mux_protocol::PaneId;
+use mux_protocol::{PaneId, Subject};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
@@ -29,8 +29,8 @@ impl Log {
     pub fn record(
         &self,
         tool: &'static str,
-        from: PaneId,
-        pane: PaneId,
+        from: Subject,
+        pane: Option<PaneId>,
         detail: String,
     ) -> Record<'_> {
         Record {
@@ -58,10 +58,9 @@ impl Log {
 pub struct Record<'a> {
     log: &'a Log,
     tool: &'static str,
-    /// Where the agent runs.
-    from: PaneId,
-    /// The pane it is about.
-    pane: PaneId,
+    from: Subject,
+    /// The pane it is about, if there is one.
+    pane: Option<PaneId>,
     detail: String,
     decision: &'static str,
     source: &'static str,
@@ -77,9 +76,13 @@ impl Record<'_> {
 impl Drop for Record<'_> {
     fn drop(&mut self) {
         let now = Timestamp::now();
+        let from = match &self.from {
+            Subject::Pane(pane) => json!(pane),
+            Subject::Client(name) => json!(name),
+        };
         let entry = json!({
             "time": now.to_string(),
-            "from": self.from,
+            "from": from,
             "tool": self.tool,
             "pane": self.pane,
             "detail": self.detail,

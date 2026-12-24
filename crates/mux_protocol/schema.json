@@ -1,5 +1,5 @@
 {
-  "protocol": 35,
+  "protocol": 36,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -736,7 +736,7 @@
                 "type": "object",
                 "properties": {
                   "token": {
-                    "description": "What the pane that the bridge runs in was given.",
+                    "description": "What the pane that the bridge runs in was given, or the answer to `PairMcp`.",
                     "type": "string"
                   }
                 },
@@ -749,6 +749,58 @@
               "OpenMcp"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Lets an agent outside of null-term use MCP, once the user agrees. Answered with its token as\n`Response::Text`. The token from before then no longer works.",
+            "type": "object",
+            "properties": {
+              "PairMcp": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "config": {
+                    "description": "The file that will name null-term as a server, for the user to read.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "config"
+                ]
+              }
+            },
+            "required": [
+              "PairMcp"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Ends what `PairMcp` allowed, also for agents that are connected.",
+            "type": "object",
+            "properties": {
+              "UnpairMcp": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "required": [
+              "UnpairMcp"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Answered with `Response::Pairs`.",
+            "type": "string",
+            "const": "GetPairs"
           },
           {
             "description": "Answers `Event::PermissionRequested`. Only a GUI may, and only the first answer counts:\nlater ones fail.",
@@ -1677,6 +1729,21 @@
               "Transfer"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Pairs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/PairedClient"
+                }
+              }
+            },
+            "required": [
+              "Pairs"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -1832,16 +1899,16 @@
             "minimum": 0
           },
           "pane": {
-            "description": "The pane it is about.",
-            "type": "integer",
+            "description": "The pane it is about, if there is one.",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "uint64",
             "minimum": 0
           },
           "from": {
-            "description": "The pane that the agent runs in.",
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
+            "$ref": "#/$defs/Subject"
           },
           "tool": {
             "type": "string"
@@ -1863,12 +1930,44 @@
         },
         "required": [
           "id",
-          "pane",
           "from",
           "tool",
           "detail",
           "can_remember",
           "remaining_ms"
+        ]
+      },
+      "Subject": {
+        "description": "Who uses MCP, as its token proves.",
+        "oneOf": [
+          {
+            "description": "Whatever runs in the pane.",
+            "type": "object",
+            "properties": {
+              "Pane": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Pane"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "An agent outside of null-term, by the name that it was paired with.",
+            "type": "object",
+            "properties": {
+              "Client": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Client"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "Transfer": {
@@ -2427,6 +2526,26 @@
           "is_dir",
           "is_link",
           "size"
+        ]
+      },
+      "PairedClient": {
+        "description": "An agent outside of null-term that the user agreed to.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "used": {
+            "description": "When it last connected, in seconds since 1970.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "required": [
+          "name"
         ]
       },
       "MuxError": {
@@ -3005,14 +3124,16 @@
                     "minimum": 0
                   },
                   "pane": {
-                    "type": "integer",
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
                     "format": "uint64",
                     "minimum": 0
                   }
                 },
                 "required": [
-                  "id",
-                  "pane"
+                  "id"
                 ]
               }
             },

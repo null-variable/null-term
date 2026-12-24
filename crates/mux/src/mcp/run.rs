@@ -77,25 +77,25 @@ impl Server {
                 .run_in_pane(id, &command, Duration::from_millis(limit))
                 .await;
         }
-        let own = self.mux.pane(self.pane)?;
-        let cwd = cwd.or_else(|| own.cwd.lock().unwrap().clone());
+        let cwd = match (cwd, self.own()) {
+            (None, Some(own)) => self.mux.pane(own)?.cwd.lock().unwrap().clone(),
+            (cwd, _) => cwd,
+        };
         let cwd = cwd.ok_or_else(|| {
-            let reason = "is needed, as the shell in your pane does not tell its directory";
+            let reason = "is needed, as no shell in a pane of your own tells its directory";
             invalid("cwd", reason)
         })?;
         check_cwd(&cwd)?;
-        drop(own);
 
         let detail = format!("In {}\n{command}", cwd.display());
         let is_risky = RISKY.is_match(&command);
-        self.permit("run_command", self.pane, detail, is_risky)
+        self.permit("run_command", self.own(), detail, is_risky)
             .await?;
 
         // Much can change while the user thinks. In a directory that is gone, the command would run
         // in the home directory instead.
         check_cwd(&cwd)?;
-        let own = self.mux.pane(self.pane)?;
-        let size = own.term.lock().size();
+        let size = self.size()?;
         let id = self.open(NewPane {
             target: SpawnTarget::NewTab {
                 window: self.window(),

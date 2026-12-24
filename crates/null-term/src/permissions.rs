@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use ipc::Client;
-use mux_protocol::{Decision, PaneId, PermissionRequest, Request};
+use mux_protocol::{Decision, PaneId, PermissionRequest, Request, Subject};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -58,15 +58,15 @@ pub fn count(cx: &App) -> usize {
     waiting(cx).len()
 }
 
-/// The pane that the oldest request is about.
+/// The pane that the oldest request with one is about. Every window shows the others.
 pub fn first_pane(cx: &App) -> Option<PaneId> {
-    waiting(cx).first().map(|(request, _)| request.pane)
+    waiting(cx).iter().find_map(|(request, _)| request.pane)
 }
 
-/// Asks about the oldest request for a pane, on top of it. Only the mouse answers, so that nobody
+/// Asks about the oldest request for a pane, on top of it, or about the oldest without one. Only the mouse answers, so that nobody
 /// allows something by typing on.
 pub fn request_card(
-    pane: PaneId,
+    pane: Option<PaneId>,
     client: &Arc<Client>,
     font: &SharedString,
     shades: &Shades,
@@ -132,10 +132,19 @@ pub fn request_card(
         .child(text(
             12.,
             shades.muted,
-            if request.from == request.pane {
-                "The agent in this pane wants to run this in a new tab.".into()
-            } else {
-                format!("The agent in pane {} wants to use this pane.", request.from)
+            match (&request.from, request.pane) {
+                (Subject::Pane(from), Some(pane)) if *from == pane => {
+                    "The agent in this pane wants to run this in a new tab.".into()
+                }
+                (Subject::Pane(from), _) => {
+                    format!("The agent in pane {from} wants to use this pane.")
+                }
+                (Subject::Client(name), Some(_)) => {
+                    format!("\"{name}\", which runs outside of null-term, wants to use this pane.")
+                }
+                (Subject::Client(name), None) => {
+                    format!("\"{name}\", which runs outside of null-term, asks for this.")
+                }
             },
         ))
         .child(

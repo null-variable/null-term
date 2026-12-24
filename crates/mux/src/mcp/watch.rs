@@ -52,9 +52,9 @@ enum Condition {
 
 impl Server {
     pub async fn get_command_blocks(&self, arguments: GetCommandBlocks) -> Result<Value, MuxError> {
-        let id = arguments.pane.unwrap_or(self.pane);
+        let id = self.target(arguments.pane)?;
         self.mux.pane(id)?;
-        if id != self.pane {
+        if Some(id) != self.own() {
             let detail = match arguments.command {
                 None => "List the last commands".into(),
                 Some(number) => format!("Read the output of command {number}"),
@@ -90,7 +90,7 @@ impl Server {
     }
 
     pub async fn wait_for(&self, arguments: WaitFor) -> Result<Value, MuxError> {
-        let id = arguments.pane.unwrap_or(self.pane);
+        let id = self.target(arguments.pane)?;
         let limit = arguments.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         if !(1..=MAX_TIMEOUT_MS).contains(&limit) {
             let reason = format!("must be from 1 to {MAX_TIMEOUT_MS}");
@@ -104,7 +104,7 @@ impl Server {
         self.mux.pane(id)?;
         // Many patterns together tell what the pane shows, so this is the same as reading it.
         if let Condition::Output(pattern) = &condition
-            && id != self.pane
+            && Some(id) != self.own()
         {
             let detail = format!("Watch the output for:\n{pattern}");
             self.permit("read_pane", id, detail, false).await?;
@@ -120,7 +120,7 @@ impl Server {
             if let Some(mut result) = check(&pane, &condition, &mut seen) {
                 result["pane"] = id.into();
                 // The user allows reading the commands of other panes in "get_command_blocks".
-                if id != self.pane
+                if Some(id) != self.own()
                     && let Some(result) = result.as_object_mut()
                 {
                     result.remove("text");
