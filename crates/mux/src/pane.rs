@@ -1,7 +1,4 @@
-use crate::{
-    Mux,
-    coding::{self, Coding},
-};
+use crate::{Mux, coding::Coding};
 use mux_protocol::{GridSize, PaneId, SpawnTarget};
 use pty::{Child, ChildKiller, MasterPty, Pty};
 #[cfg(unix)]
@@ -242,8 +239,8 @@ impl Pane {
         *pane.title.lock().unwrap() = saved.title;
         *pane.process.lock().unwrap() = saved.process;
         *pane.cwd.lock().unwrap() = saved.cwd;
-        let default = coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
-        let own = saved.encoding.as_deref().and_then(coding::find);
+        let default = crate::coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
+        let own = saved.encoding.as_deref().and_then(crate::coding::find);
         *pane.coding.lock().unwrap() = Coding::new(own, default);
         Ok((pane, run))
     }
