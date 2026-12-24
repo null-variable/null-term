@@ -298,6 +298,7 @@ fn add(hosts: &mut Vec<Host>, config: &SshConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::MAIN_SEPARATOR;
 
     fn host(text: &str) -> Host {
         toml::from_str(text).unwrap()
@@ -367,6 +368,7 @@ mod tests {
             ("ssh -- web", "", "web"),
         ] {
             let host = typed(line).expect(line);
+            let options = options.replace("/work/", &format!("/work{MAIN_SEPARATOR}"));
             let argv = format!("ssh {options}-o BatchMode=yes -s {target} sftp");
             assert_eq!(host.sftp_argv().join(" "), argv, "{line}");
         }
