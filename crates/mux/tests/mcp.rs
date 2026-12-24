@@ -838,6 +838,101 @@ fn calls_leave_a_record() {
 }
 
 #[test]
+fn commands_run_in_a_shell_without_integration() {
+    let (socket, client, events) = start("marker");
+    client
+        .call(Request::Configure {
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            shell_integration: false,
+            encoding: "UTF-8".into(),
+            mcp: McpSettings::default(),
+        })
+        .unwrap();
+    let request = Request::SpawnPane {
+        target: SpawnTarget::NewTab { window: None },
+        cmd: None,
+        cwd: None,
+        cwd_from: None,
+        host: None,
+        env: vec![],
+        size: GridSize {
+            cols: 80,
+            rows: 24,
+            cell_px: (8, 16),
+        },
+    };
+    let Response::Pane(shell) = client.call(request).unwrap() else {
+        panic!("expected a pane");
+    };
+    let (_, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let press = |keys: &str| {
+        let (pane, data) = (shell, keys.into());
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    // The prompt may still be to come.
+    let run = |agent: &mut Agent, command: &str, timeout: u64| {
+        let start = Instant::now();
+        loop {
+            let arguments = json!({ "command": command, "pane": shell, "timeout_ms": timeout });
+            match agent.call("run_command", arguments) {
+                Err(error) if error.contains("busy") && start.elapsed() < PATIENCE => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    };
+
+    let start = Instant::now();
+    let request = loop {
+        let arguments = json!({ "command": "echo hi; (exit 3)", "pane": shell });
+        agent.start("run_command", arguments);
+        thread::sleep(Duration::from_millis(50));
+        if let Some(request) = waiting(&client).pop() {
+            break request;
+        }
+        assert!(agent.result().unwrap_err().contains("busy"));
+        assert!(start.elapsed() < PATIENCE, "the prompt did not come");
+    };
+    // The user sees the command, and not what is typed around it.
+    assert!(request.detail.ends_with("\necho hi; (exit 3)"));
+    let (id, decision) = (request.id, Decision::AllowSession);
+    client
+        .call(Request::DecidePermission { id, decision })
+        .unwrap();
+    let result = agent.result().unwrap();
+    assert_eq!(result["completion"], "marker");
+    assert_eq!(result["exit_code"], 3);
+    assert_eq!(result["output"], "hi");
+
+    let result = run(&mut agent, "echo 'it''s' # done", 5000);
+    assert_eq!(
+        (&result["exit_code"], &result["output"]),
+        (&json!(0), &json!("its"))
+    );
+
+    // What the user runs in between is not taken for output.
+    press("echo mine\r");
+    let result = run(&mut agent, "echo again", 5000);
+    assert_eq!(result["completion"], "marker");
+    assert_eq!(result["output"], "again");
+
+    let result = run(&mut agent, "sleep 60", 500);
+    assert_eq!(result["completion"], "timeout");
+    assert_eq!(result["running"], true);
+    let arguments = json!({ "command": "true", "pane": shell });
+    let error = agent.call("run_command", arguments).unwrap_err();
+    assert!(error.contains("busy"), "{error}");
+    press("\x03");
+    let result = run(&mut agent, "echo after", 5000);
+    assert_eq!(result["completion"], "marker");
+    assert_eq!(result["output"], "after");
+    drop(events);
+}
+
+#[test]
 fn commands_run_in_a_tab_that_stays() {
     let (socket, client, events) = start("run");
     client

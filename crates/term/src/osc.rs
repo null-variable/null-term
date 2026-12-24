@@ -88,6 +88,9 @@ pub(crate) enum Mark {
     Output(Option<String>),
     /// The command ended, with this exit code if the shell tells.
     End(Option<i64>),
+    /// The same two for a command that `Terminal::begin_unmarked` announced, with its nonce.
+    UnmarkedOutput(String),
+    UnmarkedEnd(String, Option<i64>),
     Status(agent::Report),
     /// The program asks whether it can report its status.
     StatusQuery,
@@ -105,6 +108,17 @@ pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
     }
     if let Some(report) = agent::parse(osc) {
         return Some(Mark::Status(report));
+    }
+    if let Some(rest) = osc.strip_prefix(b"1337;NullTerm") {
+        let (kind, rest) = std::str::from_utf8(rest).ok()?.split_once('=')?;
+        return match kind {
+            "Run" => Some(Mark::UnmarkedOutput(rest.into())),
+            "Done" => {
+                let (nonce, code) = rest.split_once(';')?;
+                Some(Mark::UnmarkedEnd(nonce.into(), code.parse().ok()))
+            }
+            _ => None,
+        };
     }
     // Parameters may follow.
     let mut parts = osc.strip_prefix(b"133;")?.split(|byte| *byte == b';');

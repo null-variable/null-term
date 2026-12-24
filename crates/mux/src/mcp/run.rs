@@ -5,7 +5,7 @@ use super::{
     control::{check_open, encode},
     output,
 };
-use crate::{NewPane, Run, pane};
+use crate::{NewPane, Run, new_token, pane};
 use mux_protocol::{Event, MuxError, PaneId, SpawnTarget, TextPoint, TextRange};
 use regex::Regex;
 use serde::Deserialize;
@@ -145,7 +145,8 @@ impl Server {
         prompt.into()
     }
 
-    /// Types the command into a shell that marks its prompts, which tell when it ended.
+    /// Types the command into a shell. The marks of its prompts tell when it ended or, without
+    /// these, what is typed around the command.
     async fn run_in_pane(
         &self,
         id: PaneId,
@@ -164,7 +165,7 @@ impl Server {
         let is_remote = {
             let pane = self.mux.pane(id)?;
             check_open(&pane)?;
-            pane.term.lock().free_prompt().ok_or_else(not_free)?;
+            find_prompt(&pane)?;
             pane.host.is_some()
         };
         let detail = format!("In the shell of this pane\n{command}");
@@ -174,10 +175,20 @@ impl Server {
         // Much can change while the user thinks.
         let pane = self.mux.pane(id)?;
         check_open(&pane)?;
+        let nonce = new_token()?[..16].to_owned();
+        let (_, is_marked) = find_prompt(&pane)?;
         let (number, data) = {
             let mut term = pane.term.lock();
-            let number = term.free_prompt().ok_or_else(not_free)?;
-            let data = encode(command, &["enter".into()], term.modes())?;
+            let (number, line) = if is_marked {
+                (term.free_prompt(), command.to_owned())
+            } else {
+                (term.free_unmarked_prompt(), with_marks(command, &nonce))
+            };
+            let number = number.ok_or_else(not_free)?;
+            let data = encode(&line, &["enter".into()], term.modes())?;
+            if !is_marked {
+                term.begin_unmarked(nonce, command.into());
+            }
             // Keeps other calls from typing here too.
             term.note_input(&data);
             (number, data)
@@ -192,11 +203,19 @@ impl Server {
             if let Some(code) = *pane.ended.borrow() {
                 break ("process_exit", Some(i64::from(code)));
             }
+            if !is_marked {
+                pane.end_interrupted();
+            }
             {
                 let term = pane.term.lock();
-                if term.is_past(number) {
+                let has_ended = match is_marked {
+                    true => term.is_past(number),
+                    false => !term.is_pending(number),
+                };
+                if has_ended {
                     let ran = term.commands().find(|command| command.number == number);
-                    break ("osc133", ran.and_then(|command| command.exit_code));
+                    let completion = if is_marked { "osc133" } else { "marker" };
+                    break (completion, ran.and_then(|command| command.exit_code));
                 }
             }
             if pane.reads_secret() {
@@ -266,10 +285,32 @@ impl Server {
 
 fn not_free() -> MuxError {
     MuxError::Busy {
-        reason: "the pane has no shell that marks its prompts and waits at an empty one; run \
-                 the command without \"pane\""
+        reason: "the pane has no shell that waits at an empty prompt, or not one that tells when \
+                 a command ends; run the command without \"pane\""
             .into(),
     }
+}
+
+/// The number that the next command in the pane gets, and whether the shell marks its prompts.
+fn find_prompt(pane: &pane::Pane) -> Result<(u64, bool), MuxError> {
+    if let Some(number) = pane.term.lock().free_prompt() {
+        return Ok((number, true));
+    }
+    pane.end_interrupted();
+    // Any other program would take the marks for something else.
+    if !pane.has_posix_shell() {
+        return Err(not_free());
+    }
+    let number = pane.term.lock().free_unmarked_prompt();
+    Ok((number.ok_or_else(not_free)?, false))
+}
+
+/// With `eval`, the marks stay apart from whatever the command ends with, such as `&` or a comment.
+fn with_marks(command: &str, nonce: &str) -> String {
+    let command = command.replace('\'', r"'\''");
+    format!(
+        r#" printf '\033]1337;NullTermRun={nonce}\a'; eval '{command}'; printf '\033]1337;NullTermDone={nonce};%d\a' "$?""#
+    )
 }
 
 #[derive(Clone, Copy)]

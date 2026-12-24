@@ -14,7 +14,7 @@ use alacritty_terminal::{
     index::{Column, Line, Point},
     term::{
         Config, TermDamage, TermMode,
-        cell::{Cell, CellExtra, Flags},
+        cell::{Cell, CellExtra, Flags, Hyperlink},
         color::Colors,
     },
     vte::ansi::{
@@ -27,6 +27,7 @@ use mux_protocol::{
 };
 use packed::PackedRow;
 use search::SearchText;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -125,6 +126,23 @@ pub struct ShellCommand {
     pub duration: Option<Duration>,
 }
 
+/// For a shell that does not mark its prompts. Those where commands were typed with
+/// `begin_unmarked` are marked for it.
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Unmarked {
+    is_active: bool,
+    pending: Option<Pending>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Pending {
+    number: u64,
+    nonce: String,
+    text: String,
+    /// Ctrl+C also keeps the shell from telling the end.
+    is_interrupted: bool,
+}
+
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
@@ -133,6 +151,7 @@ pub struct Terminal {
     prompt: u64,
     /// The prompt whose command runs now.
     running: Option<u64>,
+    unmarked: Unmarked,
     /// Whether the line at the prompt may have text that someone typed.
     is_typed_into: bool,
     /// What the line had before someone began to type in it.
@@ -168,6 +187,7 @@ impl Terminal {
             osc: osc::Scanner::default(),
             prompt: 0,
             running: None,
+            unmarked: Unmarked::default(),
             is_typed_into: false,
             typed_after: None,
             entered_after: None,
@@ -346,6 +366,12 @@ impl Terminal {
 
     fn entered(&mut self) -> Option<TermEvent> {
         let prompt = self.entered_after.take()?;
+        let unmarked = &self.unmarked;
+        if unmarked.is_active && unmarked.pending.is_none() {
+            // The user's own command, whose output does not belong to the prompt.
+            self.set_link(None);
+            self.prompt += 1;
+        }
         let text = self.line_to_cursor().strip_prefix(&prompt)?.to_owned();
         Some(TermEvent::Entered { prompt, text })
     }
@@ -398,6 +424,7 @@ impl Terminal {
             // Shells repeat this when they draw the same prompt again.
             osc::Mark::Prompt => {
                 self.running = None;
+                self.unmarked = Unmarked::default();
                 link = Some(osc::prompt(self.prompt));
                 event = Some(TermEvent::Prompt);
             }
@@ -426,6 +453,16 @@ impl Terminal {
                 }
                 self.prompt += 1;
             }
+            osc::Mark::UnmarkedOutput(nonce) => {
+                let pending = self.unmarked.pending.as_ref();
+                let pending = pending.filter(|pending| pending.nonce == nonce)?;
+                return self.mark(osc::Mark::Output(Some(pending.text.clone())));
+            }
+            osc::Mark::UnmarkedEnd(nonce, code) => {
+                let pending = &mut self.unmarked.pending;
+                pending.take_if(|pending| pending.nonce == nonce)?;
+                return self.end_unmarked(code);
+            }
             osc::Mark::Status(report) => return Some(TermEvent::Status(report)),
             osc::Mark::StatusQuery => {
                 // Programs also ask something every terminal answers, and see which comes first.
@@ -434,14 +471,68 @@ impl Terminal {
                 return None;
             }
         }
-        let cursor = &mut self.term.grid_mut().cursor;
-        cursor.template.set_hyperlink(link);
+        self.set_link(link);
         event
+    }
+
+    fn set_link(&mut self, link: Option<Hyperlink>) {
+        self.term.grid_mut().cursor.template.set_hyperlink(link);
+    }
+
+    fn end_unmarked(&mut self, code: Option<i64>) -> Option<TermEvent> {
+        let event = self.mark(osc::Mark::End(code));
+        // What follows is the next prompt, and not output.
+        self.set_link(Some(osc::prompt(self.prompt)));
+        event
+    }
+
+    /// Like `free_prompt` for a shell that does not mark its prompts, as far as the screen tells.
+    /// The caller has to know that a shell has the terminal.
+    pub fn free_unmarked_prompt(&self) -> Option<u64> {
+        let is_free = (self.prompt == 0 || self.unmarked.is_active)
+            && self.running.is_none()
+            && self.unmarked.pending.is_none()
+            && !self.is_typed_into
+            && !self.line_to_cursor().trim().is_empty();
+        is_free.then_some(self.prompt + 1)
+    }
+
+    /// Has to be called right before the command is typed at a `free_unmarked_prompt`. The shell
+    /// has to print the OSC 1337 sequences `NullTermRun=<nonce>` before it runs the command and
+    /// `NullTermDone=<nonce>;<exit code>` after that.
+    pub fn begin_unmarked(&mut self, nonce: String, text: String) {
+        self.unmarked = Unmarked {
+            is_active: true,
+            pending: Some(Pending {
+                number: self.prompt + 1,
+                nonce,
+                text,
+                is_interrupted: false,
+            }),
+        };
+        self.set_link(Some(osc::prompt(self.prompt)));
+    }
+
+    /// Whether the end of the command from `begin_unmarked` is still to come.
+    pub fn is_pending(&self, number: u64) -> bool {
+        let pending = self.unmarked.pending.as_ref();
+        pending.is_some_and(|pending| pending.number == number)
+    }
+
+    /// Has to be called when the shell has the terminal, to end a command that Ctrl+C stopped.
+    pub fn end_interrupted(&mut self) {
+        let pending = &mut self.unmarked.pending;
+        if pending.take_if(|pending| pending.is_interrupted).is_some() {
+            self.end_unmarked(None);
+        }
     }
 
     fn is_at_prompt(&self) -> bool {
         let link = self.term.grid().cursor.template.hyperlink();
-        !self.is_alt_screen() && self.running.is_none() && link.as_ref().is_some_and(osc::is_prompt)
+        !self.is_alt_screen()
+            && self.running.is_none()
+            && !self.unmarked.is_active
+            && link.as_ref().is_some_and(osc::is_prompt)
     }
 
     /// Has to be called with all input for the program.
@@ -449,6 +540,9 @@ impl Terminal {
         // What a program does not read ends up at the next prompt, but not after these keys.
         let is_done = matches!(data.last(), Some(b'\r' | 0x03 | 0x04));
         self.is_typed_into = self.is_at_prompt() || !is_done;
+        if let Some(pending) = &mut self.unmarked.pending {
+            pending.is_interrupted |= data.ends_with(b"\x03");
+        }
         if self.typed_after.is_none() {
             self.typed_after = Some(self.line_to_cursor());
         }

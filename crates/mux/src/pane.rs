@@ -424,6 +424,19 @@ impl Pane {
         pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
     }
 
+    /// Ends a command that Ctrl+C stopped, if the shell cannot tell.
+    pub fn end_interrupted(&self) {
+        if !self.is_busy() {
+            self.term.lock().end_interrupted();
+        }
+    }
+
+    /// Whether a local shell with the syntax of POSIX waits for a command, or runs one of its own.
+    pub fn has_posix_shell(&self) -> bool {
+        let is_posix = |name: String| ["sh", "bash", "dash", "ksh", "zsh"].contains(&&*name);
+        self.host.is_none() && !self.is_busy() && self.foreground_name().is_some_and(is_posix)
+    }
+
     /// Whether a password is being typed, as far as known.
     pub fn reads_secret(&self) -> bool {
         pty::reads_secret(&**self.master.lock().unwrap())

@@ -3,7 +3,7 @@
 //! `alacritty_terminal` keeps some of its state to itself. That is found out by trying what the
 //! terminal does, on a grid that is put back afterwards.
 
-use crate::{Command, Terminal, options, osc::Scanner, packed::PackedRow};
+use crate::{Command, Terminal, Unmarked, options, osc::Scanner, packed::PackedRow};
 use alacritty_terminal::{
     Term,
     event::{Event as VtEvent, EventListener},
@@ -82,6 +82,7 @@ struct Saved {
     version: FrameVersion,
     prompt: u64,
     running: Option<u64>,
+    unmarked: Unmarked,
     commands: Vec<(u64, SavedCommand)>,
     osc: Scanner,
     unfinished: Vec<u8>,
@@ -205,6 +206,7 @@ impl Terminal {
             version: self.version,
             prompt: self.prompt,
             running: self.running,
+            unmarked: self.unmarked.clone(),
             commands: commands.collect(),
             osc: std::mem::take(&mut self.osc),
             unfinished: unfinished(&self.tail).to_vec(),
@@ -241,6 +243,7 @@ impl Terminal {
         terminal.version = saved.version;
         terminal.prompt = saved.prompt;
         terminal.running = saved.running;
+        terminal.unmarked = saved.unmarked;
         // Not known anymore.
         terminal.is_typed_into = true;
         terminal.osc = saved.osc;

@@ -183,6 +183,7 @@ fn check(pane: &Pane, condition: &Condition, seen: &mut Option<u32>) -> Option<V
             }
         }
         Condition::CommandAfter(number) => {
+            pane.end_interrupted();
             let term = pane.term.lock();
             let mut commands = term.commands();
             let command = commands.find(|command| command.number > *number && !command.is_running);
