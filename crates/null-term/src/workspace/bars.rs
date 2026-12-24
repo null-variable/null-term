@@ -1,8 +1,12 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
-use super::{Connect, PaneView, ToggleAgentPanel, ToggleFilePanel, TogglePalette, Workspace};
+use super::{
+    Connect, PaneView, Panel, ToggleAgentPanel, ToggleFilePanel, TogglePalette, Workspace,
+};
 use crate::{
+    agent_panel::agent_panel,
     chrome::{Shades, aside, badge, button, dot, not_ready, section, side_item, text},
+    file_panel::{file_panel, folder_panel},
     palette::shortcut,
     settings,
 };
@@ -21,23 +25,21 @@ pub const STATUS_BAR_HEIGHT: f32 = 26.;
 pub const SIDEBAR_WIDTH: f32 = 236.;
 
 impl Workspace {
-    /// The folder and branch of the focused pane, and the buttons for the panels.
+    /// The folder and branch of the focused pane, and the button for the sidebar on the right.
     pub(super) fn title_end(&self, shades: &Shades, cx: &App) -> Div {
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
         let folder = pane.map(folder);
         let danger = pane.is_some_and(|pane| settings::is_dangerous(&pane.program, cx));
         let danger = danger.then(|| text(12., shades.red, "⚠ Production"));
-        let toggle = |id: &'static str, label: &'static str, is_open, action: Box<dyn Action>| {
-            let (accent, raised) = (shades.accent, shades.raised);
-            text(11.5, if is_open { accent } else { shades.muted }, label)
-                .id(id)
-                .debug_selector(move || id.into())
-                .px(px(7.))
-                .py(px(3.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .hover(move |button| button.bg(raised))
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        // Closes the panel that is open.
+        let toggle: Box<dyn Action> = match self.panel {
+            Some(Panel::Agent) => Box::new(ToggleAgentPanel),
+            _ => Box::new(ToggleFilePanel),
+        };
+        let raised = shades.raised;
+        let color = match self.panel {
+            Some(_) => shades.accent,
+            None => shades.muted,
         };
         div()
             .flex()
@@ -48,18 +50,79 @@ impl Workspace {
             .children(danger)
             .children(folder)
             .children(self.branch.clone().map(|branch| format!("⎇ {branch}")))
-            .child(toggle(
-                "toggle-files",
-                "Files",
-                self.panel == Some(super::Panel::Files),
-                Box::new(ToggleFilePanel),
-            ))
-            .child(toggle(
-                "toggle-agent",
-                "Agent",
-                self.panel == Some(super::Panel::Agent),
-                Box::new(ToggleAgentPanel),
-            ))
+            .child(
+                text(14., color, "◨")
+                    .id("toggle-panel")
+                    .debug_selector(|| "toggle-panel".into())
+                    .px(px(7.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(raised))
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(toggle.boxed_clone(), cx);
+                    }),
+            )
+    }
+
+    /// The sidebar on the right, with a tab for each panel.
+    pub(super) fn right_sidebar(
+        &self,
+        shades: &Shades,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let open = self.panel?;
+        let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
+        let is_remote = pane.is_some_and(|pane| pane.program.host.is_some());
+        let panel = match open {
+            Panel::Files if is_remote => file_panel(shades).into_any_element(),
+            Panel::Files => folder_panel(self.folder.as_ref(), shades, cx).into_any_element(),
+            Panel::Agent => {
+                let font = terminal_view::appearance(cx).font.family.clone();
+                agent_panel(&font.into(), shades).into_any_element()
+            }
+        };
+        let tab = |id: &'static str, label: &'static str, panel| {
+            let is_open = open == panel;
+            let (accent, muted) = (shades.accent, shades.muted);
+            text(12., if is_open { shades.foreground } else { muted }, label)
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .items_center()
+                .h_full()
+                .px(px(10.))
+                .border_b_2()
+                .border_color(if is_open {
+                    accent
+                } else {
+                    gpui::transparent_black()
+                })
+                .cursor_pointer()
+                .hover(move |tab| tab.text_color(accent))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_panel(Some(panel), cx)))
+        };
+        Some(
+            div()
+                .debug_selector(|| "right-sidebar".into())
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .h(px(34.))
+                        .px(px(6.))
+                        .bg(shades.panel)
+                        .border_l_1()
+                        .border_b_1()
+                        .border_color(shades.border)
+                        .child(tab("panel-files", "Files", Panel::Files))
+                        .child(tab("panel-agent", "Agent", Panel::Agent)),
+                )
+                .child(panel),
+        )
     }
 
     fn pane_color(&self, pane: &PaneView, is_focused: bool, shades: &Shades, cx: &App) -> Hsla {
@@ -501,7 +564,7 @@ fn folder(pane: &PaneView) -> String {
 }
 
 /// With `~` for the home directory.
-fn short_path(path: &Path) -> String {
+pub fn short_path(path: &Path) -> String {
     let home = std::env::home_dir();
     match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),

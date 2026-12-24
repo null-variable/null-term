@@ -177,13 +177,14 @@ pub fn aside(label: impl Into<SharedString>, color: Hsla) -> Div {
     text(11., color, label).flex_none().ml_auto()
 }
 
+/// What is under the tabs of the sidebar on the right.
 pub fn right_panel(width: f32, shades: &Shades) -> Div {
     div()
         .flex()
         .flex_col()
-        .flex_none()
         .w(px(width))
-        .h_full()
+        .flex_1()
+        .min_h_0()
         .overflow_hidden()
         .bg(shades.panel)
         .border_l_1()

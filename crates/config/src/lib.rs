@@ -258,7 +258,7 @@ impl Default for Window {
             padding: [12., 14.],
             opacity: 1.,
             blur: false,
-            size: [960., 640.],
+            size: [1280., 800.],
             position: None,
             border: WindowBorder::default(),
             titlebar: Titlebar::Integrated,

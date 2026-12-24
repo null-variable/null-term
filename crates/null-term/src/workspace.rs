@@ -2,10 +2,11 @@
 
 mod bars;
 
+pub use bars::short_path;
+
 use crate::{
-    agent_panel::agent_panel,
     chrome::{NotReady, Shades, button, main_button, text},
-    file_panel::file_panel,
+    file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
     notifications,
     palette::{Palette, PaletteEvent},
@@ -32,7 +33,7 @@ use mux_protocol::{
     Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget, SplitDir, Tab,
     TabId, WindowId, WindowMode, WindowState,
 };
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use terminal_view::TerminalView;
 
 actions!(
@@ -90,6 +91,8 @@ const TOAST_TIME: Duration = Duration::from_secs(3);
 const MAC_BUTTONS_WIDTH: f32 = 80.;
 /// What always stays free in the title bar to drag the window with.
 const WINDOW_GRIP: f32 = 40.;
+/// Narrower windows open without the sidebar on the right, to leave room for the terminals.
+const ROOM_FOR_PANEL: f32 = 1100.;
 /// How far from the edges of a window without system decorations the mouse resizes it.
 const RESIZE_GRIP: f32 = 5.;
 /// Only until the first layout measures the pane.
@@ -142,13 +145,17 @@ pub struct Workspace {
     hosts: Vec<Host>,
     /// Of the repository that the focused pane is in.
     branch: Option<String>,
-    _branch_search: Task<()>,
+    /// For the File Panel.
+    folder: Option<Folder>,
+    /// The directory that the user went to in the File Panel, and the one of the pane at the time.
+    browsed: Option<(PathBuf, PathBuf)>,
+    _folder_search: Task<()>,
     /// The feature that the user tried although it is not there yet.
     not_ready: Option<SharedString>,
     _toast: Task<()>,
 }
 
-/// What is right of the terminals.
+/// What the sidebar on the right shows.
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Files,
@@ -216,6 +223,7 @@ impl Workspace {
             this.update(cx, |this, cx| this.should_close(window, cx))
                 .unwrap_or(true)
         });
+        let has_room = window.viewport_size().width >= px(ROOM_FOR_PANEL);
         let mut this = Self {
             client,
             id,
@@ -232,11 +240,13 @@ impl Workspace {
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
-            panel: None,
+            panel: (has_room && id != QUICK_WINDOW).then_some(Panel::Files),
             settings: None,
             hosts: settings::hosts(cx),
             branch: None,
-            _branch_search: Task::ready(()),
+            folder: None,
+            browsed: None,
+            _folder_search: Task::ready(()),
             not_ready: None,
             _toast: Task::ready(()),
         };
@@ -280,7 +290,7 @@ impl Workspace {
             Some(Event::CwdChanged { pane, cwd }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.cwd = Some(cwd.clone());
-                    self.find_branch(cx);
+                    self.find_folder(cx);
                     self.apply_looks(cx);
                     self.show_title(window, cx);
                     cx.notify();
@@ -305,7 +315,7 @@ impl Workspace {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.last_command = Some((*exit_code, *duration_ms));
                     // The command may have switched to another one.
-                    self.find_branch(cx);
+                    self.find_folder(cx);
                     cx.notify();
                 }
             }
@@ -415,7 +425,7 @@ impl Workspace {
         // Clicking a pane focuses it without going through `show_active`.
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, window, cx| {
             this.tabs.focus(pane);
-            this.find_branch(cx);
+            this.find_folder(cx);
             this.apply_looks(cx);
             this.show_title(window, cx);
             cx.notify();
@@ -466,33 +476,58 @@ impl Workspace {
         } else if !self.is_covered() {
             window.focus(&self.no_tabs, cx);
         }
-        self.find_branch(cx);
+        self.find_folder(cx);
         self.show_title(window, cx);
         cx.notify();
     }
 
     /// Call when the focused pane or its directory may have changed.
-    fn find_branch(&mut self, cx: &mut Context<Self>) {
+    fn find_folder(&mut self, cx: &mut Context<Self>) {
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
         // The directory of a host is not one of this computer.
         let program = pane.map(|pane| &pane.program);
         let program = program.filter(|program| program.host.is_none());
         let dir = program.and_then(|program| program.cwd.clone());
-        let search = async move { bars::git_branch(&dir?) };
+        let browsed = self.browsed.as_ref();
+        let browsed = browsed.filter(|(_, from)| Some(from) == dir.as_ref());
+        let browsed = browsed.map(|(to, _)| to.clone());
+        let has_files = self.panel == Some(Panel::Files);
+        let search = async move {
+            let dir = dir?;
+            let browsed = browsed.filter(|_| has_files);
+            let folder = browsed.and_then(|browsed| read_folder(&browsed));
+            let folder = folder.or_else(|| has_files.then(|| read_folder(&dir))?);
+            Some((bars::git_branch(&dir), folder))
+        };
         let search = cx.background_executor().spawn(search);
-        self._branch_search = cx.spawn(async move |this, cx| {
-            let branch = search.await;
+        self._folder_search = cx.spawn(async move |this, cx| {
+            let (branch, folder) = search.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                if this.branch != branch {
+                if this.branch != branch || this.folder != folder {
                     this.branch = branch;
+                    this.folder = folder;
                     cx.notify();
                 }
             });
         });
     }
 
+    /// Shows a directory in the File Panel, until the pane goes to another one.
+    pub fn browse(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+        let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
+        if let Some(from) = pane.and_then(|pane| pane.program.cwd.clone()) {
+            self.browsed = Some((to, from));
+            self.find_folder(cx);
+        }
+    }
+
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        self.panel = (self.panel != Some(panel)).then_some(panel);
+        self.show_panel((self.panel != Some(panel)).then_some(panel), cx);
+    }
+
+    fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        self.panel = panel;
+        self.find_folder(cx);
         cx.notify();
     }
 
@@ -1378,11 +1413,7 @@ impl Render for Workspace {
         // The Quick Terminal is small, and only needs it to choose between tabs.
         let has_sidebar = !is_quick || self.tabs.list().len() > 1;
         let sidebar = has_sidebar.then(|| self.sidebar(&shades, cx));
-        let font = SharedString::from(appearance.font.family.clone());
-        let panel = self.panel.map(|panel| match panel {
-            Panel::Files => file_panel(&shades).into_any_element(),
-            Panel::Agent => agent_panel(&font, &shades).into_any_element(),
-        });
+        let right_sidebar = self.right_sidebar(&shades, cx);
         let status_bar = (!is_quick).then(|| self.status_bar(&shades, window, cx));
         let settings_screen = self.settings_screen(&shades, window, cx);
         div()
@@ -1463,7 +1494,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .children(sidebar)
                     .child(panes)
-                    .children(panel),
+                    .children(right_sidebar),
             )
             .children(notices.into_iter().flatten().chain(problems).map(|notice| {
                 div()
@@ -1509,6 +1540,7 @@ mod tests {
     /// Where the first terminal starts.
     const TOP: f32 = TITLE_BAR_HEIGHT + PANE_TITLE_HEIGHT;
     const LEFT: f32 = bars::SIDEBAR_WIDTH;
+    const RIGHT: f32 = crate::file_panel::WIDTH;
 
     fn key(on_mac: &'static str, elsewhere: &'static str) -> &'static str {
         if cfg!(target_os = "macos") {
@@ -2533,16 +2565,15 @@ mod tests {
         };
         assert!(cx.debug_bounds("status-bar").is_some());
         assert!(cx.debug_bounds("sidebar").is_some());
-        for (button, part) in [
-            ("toggle-files", "file-panel"),
-            ("toggle-agent", "agent-panel"),
-        ] {
-            assert!(cx.debug_bounds(part).is_none(), "{part}");
-            click(button, cx);
-            assert!(cx.debug_bounds(part).is_some(), "{part}");
-        }
-        // Only one of them fits next to the terminals.
+        assert!(cx.debug_bounds("file-panel").is_some());
+        click("panel-agent", cx);
+        assert!(cx.debug_bounds("agent-panel").is_some());
         assert!(cx.debug_bounds("file-panel").is_none());
+        click("toggle-panel", cx);
+        assert!(cx.debug_bounds("right-sidebar").is_none());
+        click("toggle-panel", cx);
+        assert!(cx.debug_bounds("file-panel").is_some());
+        click("panel-agent", cx);
         assert!(cx.debug_bounds("preview-notice").is_some());
 
         assert!(cx.debug_bounds("not-ready").is_none());
@@ -2706,7 +2737,10 @@ mod tests {
         let viewport = cx.update(|window, _| window.viewport_size());
         let top = cx.debug_bounds("padding-top").unwrap();
         assert_eq!(top.origin, point(px(LEFT), px(TOP)));
-        assert_eq!(top.size, gpui::size(viewport.width - px(LEFT), px(10.)));
+        assert_eq!(
+            top.size,
+            gpui::size(viewport.width - px(LEFT + RIGHT), px(10.))
+        );
         let left = cx.debug_bounds("padding-left").unwrap();
         assert_eq!(left.origin, point(px(LEFT), px(TOP + 10.)));
         let height = viewport.height - px(TOP + bars::STATUS_BAR_HEIGHT + 20.);
@@ -2811,7 +2845,7 @@ mod tests {
 
         let size = cx.update(|window, _| window.viewport_size());
         let at = |share: f32| {
-            let x = px(LEFT) + (size.width - px(LEFT)) * share;
+            let x = px(LEFT) + (size.width - px(LEFT + RIGHT)) * share;
             point(x, size.height * 0.5)
         };
         cx.simulate_mouse_down(at(0.5), MouseButton::Left, Modifiers::none());
