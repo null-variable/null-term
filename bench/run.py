@@ -24,7 +24,7 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 # What null-term's initial window holds, so every terminal draws the same grid.
-COLS, ROWS = 119, 38
+COLS, ROWS = 88, 42
 TIMEOUT = 120
 LINES = {
     "ascii": "2026-01-01T00:00:00Z INFO request served path=/api/v1/items status=200 bytes=5123\n",
@@ -46,6 +46,18 @@ def command(name, binary):
     if name == "wezterm":
         size = ["--config", f"initial_cols={COLS}", "--config", f"initial_rows={ROWS}"]
         return lambda shell: [binary, "-n", *size, "start", "--always-new-process", "--", shell]
+    if name == "ghostty":
+        options = [
+            "--config-default-files=false",
+            f"--window-width={COLS}",
+            f"--window-height={ROWS}",
+            "--window-save-state=never",
+            "--quit-after-last-window-closed=true",
+            "--confirm-close-surface=false",
+            "--shell-integration=none",
+            "--auto-update=off",
+        ]
+        return lambda shell: [binary, *options, f"--command=direct:{shell}"]
     if name == "null-term":
         return lambda shell: [binary]
     sys.exit(f"unknown terminal: {name}")
@@ -147,7 +159,8 @@ def measure(make_command, mib):
                 for pid in processes or [terminal.pid]:
                     try:
                         os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    # Some terminals start shells through `login`, which belongs to root.
+                    except (ProcessLookupError, PermissionError):
                         pass
                 terminal.wait()
         return seen["ready"]["size"], {
