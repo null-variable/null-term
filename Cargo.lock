@@ -3851,6 +3851,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "terminal_view",
+ "toml_edit 0.25.22+spec-1.1.0",
  "updater",
  "windows-sys 0.61.2",
 ]

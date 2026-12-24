@@ -19,6 +19,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 - **macOS**: open null-term once and dismiss the warning, then choose **Open Anyway** in System Settings → Privacy & Security.
 - **Windows**: if SmartScreen appears, choose **More info** → **Run anyway**.
 
+## Agents
+
+`null-term mcp install claude` or `null-term mcp install codex` adds the MCP server to the settings of that agent. It works for agents that run in a pane of null-term. Reading other panes and running commands asks you first, unless `[mcp]` in `config.toml` says otherwise. `mux.audit.log` in `~/.local/state/null-term` (`%LOCALAPPDATA%\null-term` on Windows) lists what agents did in the last 30 days.
+
 ## Build
 
 `cargo run --release -p null-term` starts null-term. On macOS, `packaging/macos/bundle.sh` builds `null-term.app` and a `.dmg` in `target/macos`; system notifications work only from the app. On Linux, `packaging/linux/package.sh` builds a `.deb`, an `.rpm` and an AppImage in `target/linux`. On Windows, `packaging/windows/package.ps1` builds an `.msi`, and the `.exe` that updates download, in `target/windows`.

@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
+mod install;
+pub use install::install;
+
 pub fn relay() -> Result<()> {
     let opened = std::env::var(ipc::TOKEN_ENV)
         .context("not in a null-term pane")

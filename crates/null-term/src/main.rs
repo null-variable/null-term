@@ -58,6 +58,7 @@ fn main() -> Result<()> {
         [update::ROLL_BACK, app, failed] => update::roll_back(Path::new(app), failed),
         ["quick", "toggle"] => toggle_quick(),
         ["mcp"] => mcp::relay(),
+        ["mcp", "install", agent] => mcp::install(agent),
         ["theme", "import", file] => import_theme(Path::new(file)),
         ["theme", "export", name, format] => export_theme(name, format),
         ["config", "schema"] => {
@@ -65,7 +66,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: null-term [mux | mcp | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
+            "usage: null-term [mux | mcp | mcp install <claude | codex> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
         ),
     }
 }

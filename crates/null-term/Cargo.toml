@@ -24,6 +24,7 @@ pty.workspace = true
 rpassword = "7.5"
 serde_json.workspace = true
 terminal_view.workspace = true
+toml_edit.workspace = true
 updater.workspace = true
 
 [target.'cfg(unix)'.dependencies]
