@@ -16,7 +16,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 image.workspace = true
 ipc.workspace = true
-jiff.workspace = true
+# Windows has no time zone database of its own.
+jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 keyring = "4.2"
 mux.workspace = true
 mux_protocol.workspace = true

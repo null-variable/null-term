@@ -9,7 +9,7 @@ use crate::{
     chrome::{NotReady, Shades, button, main_button, text},
     file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
-    notifications,
+    mcp, notifications,
     palette::{Palette, PaletteEvent},
     password,
     permissions::{self, Permissions},
@@ -35,8 +35,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AgentState, Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget,
-    SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
+    AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, Request, Response,
+    SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use terminal_view::TerminalView;
@@ -65,7 +65,9 @@ actions!(
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
-        OpenSettingsFile
+        OpenSettingsFile,
+        OpenThemeEditor,
+        OpenMcpSettings
     ]
 );
 
@@ -73,6 +75,11 @@ actions!(
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct ActivateTab(pub usize);
+
+/// Ends the pairing with the agent of this name.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct Unpair(pub String);
 
 /// Opens a tab on the host.
 #[derive(Clone, PartialEq, Action)]
@@ -177,6 +184,8 @@ struct OpenSettingsScreen {
     previous: Option<FocusHandle>,
     /// The names of all themes, and of the one in use.
     themes: (Vec<String>, String),
+    /// The paired agents, while the page about MCP is open.
+    clients: Option<Vec<PairedClient>>,
 }
 
 struct Overlay<V> {
@@ -652,8 +661,52 @@ impl Workspace {
             focus,
             previous,
             themes: settings::themes(cx),
+            clients: None,
         });
         cx.notify();
+    }
+
+    /// Opens the page about MCP, or reads its list again.
+    fn show_clients(&mut self, cx: &mut Context<Self>) {
+        let (reply, response) = oneshot::channel();
+        self.client.request(Request::GetPairs, move |result| {
+            let _ = reply.send(result);
+        });
+        cx.spawn(async move |this, cx| match response.await {
+            Ok(Ok(Response::Pairs(clients))) => {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(screen) = &mut this.settings {
+                        screen.clients = Some(clients);
+                        cx.notify();
+                    }
+                });
+            }
+            Ok(Err(error)) => eprintln!("could not read the paired agents: {error}"),
+            // The connection is gone, which arrives as an event.
+            _ => {}
+        })
+        .detach();
+    }
+
+    fn unpair(&mut self, name: String, cx: &mut Context<Self>) {
+        let (reply, response) = oneshot::channel();
+        let request = Request::UnpairMcp { name: name.clone() };
+        self.client.request(request, move |result| {
+            let _ = reply.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            match response.await {
+                Ok(Ok(_)) => cx
+                    .background_executor()
+                    .spawn(async move { mcp::forget(&name) })
+                    .detach(),
+                // Also when it was removed elsewhere, so the list is read again.
+                Ok(Err(error)) => eprintln!("could not remove the agent: {error}"),
+                Err(_) => return,
+            }
+            let _ = this.update(cx, |this, cx| this.show_clients(cx));
+        })
+        .detach();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -672,6 +725,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let screen = self.settings.as_ref()?;
+        let title = match screen.clients {
+            Some(_) => "Settings · MCP",
+            None => "Settings · Appearance",
+        };
         let look = terminal_view::appearance(cx);
         let has_buttons = self.titlebar == Titlebar::Integrated
             && cfg!(target_os = "macos")
@@ -692,7 +749,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Settings · Appearance"),
+                    .child(title),
             )
             .child(
                 button("settings-file", "Open config.toml", shades)
@@ -716,7 +773,13 @@ impl Workspace {
                 .inset_0()
                 .track_focus(&screen.focus)
                 .on_key_down(keys)
-                .child(settings_screen(&look, shades, top, &screen.themes)),
+                .child(settings_screen(
+                    &look,
+                    shades,
+                    top,
+                    &screen.themes,
+                    screen.clients.as_deref(),
+                )),
         )
     }
 
@@ -1598,6 +1661,16 @@ impl Render for Workspace {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|_, _: &OpenSettingsFile, _, cx| settings::open(cx)))
+            .on_action(cx.listener(|this, _: &OpenMcpSettings, _, cx| this.show_clients(cx)))
+            .on_action(cx.listener(|this, _: &OpenThemeEditor, _, cx| {
+                if let Some(screen) = &mut this.settings {
+                    screen.clients = None;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, Unpair(name): &Unpair, _, cx| {
+                this.unpair(name.clone(), cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleFilePanel, _, cx| {
                 this.toggle_panel(Panel::Files, cx);
             }))
@@ -3190,6 +3263,34 @@ mod tests {
         cx.simulate_click(allow.center(), gpui::Modifiers::default());
         let answer = answer.recv_timeout(PATIENCE).unwrap();
         assert!(matches!(answer, Ok(Response::Text(_))), "{answer:?}");
+
+        // The settings list it, and a click there ends it.
+        cx.dispatch_action(OpenSettings);
+        cx.run_until_parked();
+        let page = cx.debug_bounds("page-mcp").unwrap();
+        cx.simulate_click(page.center(), gpui::Modifiers::default());
+        let begin = Instant::now();
+        let remove = loop {
+            cx.run_until_parked();
+            if let Some(remove) = cx.debug_bounds("unpair-0") {
+                break remove;
+            }
+            assert!(begin.elapsed() < PATIENCE, "not listed");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(cx.debug_bounds("preview-notice").is_none());
+        cx.simulate_click(remove.center(), gpui::Modifiers::default());
+        while cx.debug_bounds("unpair-0").is_some() {
+            assert!(begin.elapsed() < PATIENCE, "still listed");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("mcp-page").is_some());
+        let left = client.call(Request::GetPairs).unwrap();
+        assert!(
+            matches!(&left, Response::Pairs(pairs) if pairs.is_empty()),
+            "{left:?}"
+        );
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

@@ -7,6 +7,7 @@ use crate::{
         side_item, text,
     },
     settings,
+    workspace::{OpenMcpSettings, OpenThemeEditor, Unpair},
 };
 use config::Appearance;
 use gpui::{
@@ -14,12 +15,15 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder, px, relative, rgb,
 };
+use mux_protocol::PairedClient;
 
 const FEATURE: &str = "The theme editor";
+const THEME_EDITOR: &str = "Theme Editor";
+const MCP: &str = "MCP · Permissions";
 const PAGES: [(&str, bool); 11] = [
     ("General", false),
     ("Appearance", false),
-    ("Theme Editor", true),
+    (THEME_EDITOR, true),
     ("Font", true),
     ("Cursor · Window", true),
     ("Background", true),
@@ -27,16 +31,29 @@ const PAGES: [(&str, bool); 11] = [
     ("Keymap", false),
     ("Shell", false),
     ("Agents", false),
-    ("MCP · Permissions", false),
+    (MCP, false),
 ];
 
 /// `top` is the bar over it. `themes` has the names of all themes and of the one in use.
+/// With `clients`, the page about MCP is open instead of the theme editor.
 pub fn settings_screen(
     look: &Appearance,
     shades: &Shades,
     top: Div,
     themes: &(Vec<String>, String),
+    clients: Option<&[PairedClient]>,
 ) -> impl IntoElement + use<> {
+    let body = div()
+        .flex()
+        .flex_1()
+        .min_h_0()
+        .child(pages(shades, themes, clients.is_some()));
+    let body = match clients {
+        Some(clients) => body.child(mcp_page(clients, shades)),
+        None => body
+            .child(editor(look, shades, &themes.1))
+            .child(preview(look, shades)),
+    };
     div()
         .debug_selector(|| "settings-screen".into())
         .absolute()
@@ -48,27 +65,84 @@ pub fn settings_screen(
         .text_size(px(12.5))
         .text_color(shades.foreground)
         .child(top)
-        .child(preview_notice("Editing settings here", shades))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(pages(shades, themes))
-                .child(editor(look, shades, &themes.1))
-                .child(preview(look, shades)),
-        )
+        .when(clients.is_none(), |screen| {
+            screen.child(preview_notice("Editing settings here", shades))
+        })
+        .child(body)
 }
 
-fn pages(shades: &Shades, themes: &(Vec<String>, String)) -> impl IntoElement + use<> {
+/// The agents outside of null-term that may connect.
+fn mcp_page(clients: &[PairedClient], shades: &Shades) -> impl IntoElement + use<> {
+    let rows = clients.iter().enumerate().map(|(index, client)| {
+        let used = client
+            .used
+            .and_then(|used| jiff::Timestamp::from_second(used).ok());
+        let used = match used {
+            Some(used) => {
+                let used = used.to_zoned_datetime(jiff::tz::TimeZone::system());
+                format!("Last used {}", used.strftime("%b %-d, %Y %H:%M"))
+            }
+            None => "Never used".into(),
+        };
+        let name = client.name.clone();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .child(text(12.5, shades.foreground, name.clone()))
+            .child(aside(used, shades.muted))
+            .child(
+                button(("unpair", index), "Remove", shades)
+                    .debug_selector(move || format!("unpair-{index}"))
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(Unpair(name.clone())), cx);
+                    }),
+            )
+    });
+    let hint = if clients.is_empty() {
+        "None yet. `null-term mcp install cursor` in a terminal adds Cursor."
+    } else {
+        "Removing one also disconnects it. Agents in panes need no pairing."
+    };
+    div()
+        .id("mcp-page")
+        .debug_selector(|| "mcp-page".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(10.))
+        .p(px(20.))
+        .overflow_y_scroll()
+        .child(
+            text(14., shades.foreground, "Agents outside of null-term")
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(text(12., shades.muted, hint))
+        .children(rows)
+}
+
+fn pages(
+    shades: &Shades,
+    themes: &(Vec<String>, String),
+    on_mcp: bool,
+) -> impl IntoElement + use<> {
+    let open = if on_mcp { MCP } else { THEME_EDITOR };
     let pages = PAGES.iter().enumerate().map(|(index, (name, nested))| {
-        let is_open = *name == "Theme Editor";
+        let is_open = *name == open;
         let item = side_item(("page", index), is_open, *nested, shades).child(*name);
-        item.when(!is_open, |item| {
-            item.on_click(move |_, window, cx| {
+        item.when(!is_open, |item| match *name {
+            MCP => item
+                .debug_selector(|| "page-mcp".into())
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMcpSettings), cx)),
+            THEME_EDITOR => {
+                item.on_click(|_, window, cx| window.dispatch_action(Box::new(OpenThemeEditor), cx))
+            }
+            _ => item.on_click(move |_, window, cx| {
                 let feature = format!("The {name} page");
                 window.dispatch_action(Box::new(NotReady(feature.into())), cx);
-            })
+            }),
         })
     });
     let (names, current) = themes;

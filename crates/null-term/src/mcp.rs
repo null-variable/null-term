@@ -97,11 +97,19 @@ pub fn unpair(name: &str) -> Result<()> {
     let client = connect()?;
     client.call(Request::UnpairMcp { name: name.into() })?;
     println!("\"{name}\" can no longer use null-term.");
-    // Worth nothing any more.
+    forget(name);
+    Ok(())
+}
+
+/// Deletes the token of a client that is no longer paired. It is worth nothing any more.
+pub fn forget(name: &str) {
+    // Tests stay out of the keychain of the user.
+    if cfg!(test) {
+        return;
+    }
     if let Err(error) = entry(name).and_then(|entry| Ok(entry.delete_credential()?)) {
         eprintln!("could not delete the old token from the keychain: {error:#}");
     }
-    Ok(())
 }
 
 /// Answers the first request with why there is no server, for the agent to show.
