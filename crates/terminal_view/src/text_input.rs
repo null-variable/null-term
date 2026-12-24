@@ -22,6 +22,8 @@ pub struct TextInput {
     text: String,
     /// Shown while there is no text.
     placeholder: &'static str,
+    /// Shows dots in place of the text.
+    masked: bool,
     preedit: Option<String>,
     /// Where the caret was last painted.
     caret: Option<Bounds<Pixels>>,
@@ -35,9 +37,16 @@ impl TextInput {
             focus: cx.focus_handle(),
             text: String::new(),
             placeholder,
+            masked: false,
             preedit: None,
             caret: None,
         }
+    }
+
+    /// For passwords.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -101,12 +110,16 @@ impl TextInput {
                 window,
             )
         };
+        let shown = |text: &str| match self.masked {
+            true => "•".repeat(text.chars().count()),
+            false => text.to_owned(),
+        };
         let text = if empty {
             shape(self.placeholder.into(), colors.muted)
         } else {
-            shape(self.text.clone(), colors.foreground)
+            shape(shown(&self.text), colors.foreground)
         };
-        let composing = shape(preedit.to_owned(), colors.foreground);
+        let composing = shape(shown(preedit), colors.foreground);
         let typed = if empty { px(0.) } else { text.width };
         let caret_width = px(2.);
         // The end of a long text stays in view.

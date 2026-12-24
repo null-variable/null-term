@@ -365,6 +365,7 @@ mod tests {
             directory: None,
             command: None,
             danger: false,
+            save_password: false,
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
         };
         let entries = [host("web", &["prod", "eu"]), host("db", &[])].map(connect);

@@ -1189,6 +1189,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         directory,
         command,
         danger,
+        save_password,
         tags,
     } = host;
     let text = |text: &Option<String>| text.as_ref().map(toml_edit::Value::from);
@@ -1200,6 +1201,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         ("command", text(command)),
         ("port", port.map(|port| i64::from(port.get()).into())),
         ("danger", danger.then(|| true.into())),
+        ("save_password", save_password.then(|| true.into())),
         (
             "tags",
             (!tags.is_empty()).then(|| Array::from_iter(tags).into()),
@@ -1957,6 +1959,20 @@ mod tests {
         assert!(error.contains("two hosts"), "{error}");
         assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), added);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dangerous_hosts_use_no_saved_password() {
+        let mut host = Host::named("web".into());
+        host.port = std::num::NonZeroU16::new(2222);
+        host.save_password = true;
+        let text = with_host("", &host, None).unwrap();
+        assert_eq!(resolve(&text, Path::new("")).unwrap().hosts, [host.clone()]);
+        assert!(host.uses_saved_password());
+        assert_eq!(host.address(), "ssh://web:2222");
+        assert_eq!(host.query_argv(), ["ssh", "-p", "2222", "-G", "web"]);
+        host.danger = true;
+        assert!(!host.uses_saved_password());
     }
 
     #[test]

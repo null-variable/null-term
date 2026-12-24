@@ -11,7 +11,7 @@ use crate::{
     host_form::{HostForm, HostFormEvent},
     notifications,
     palette::{Palette, PaletteEvent},
-    picture,
+    password, picture,
     quick::{self, Order},
     settings::{self, Settings},
     settings_screen::settings_screen,
@@ -714,6 +714,15 @@ impl Workspace {
     }
 
     fn connect(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        let env = match to.uses_saved_password().then(|| password::environment(to)) {
+            Some(Ok(env)) => env,
+            Some(Err(error)) => {
+                // `ssh` asks in the terminal then.
+                eprintln!("could not offer the saved password: {error:#}");
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
         let target = SpawnTarget::NewTab {
             window: Some(self.id),
         };
@@ -723,7 +732,7 @@ impl Workspace {
             cwd: None,
             cwd_from: None,
             host: Some(to.name.clone()),
-            env: Vec::new(),
+            env,
             size: INITIAL_SIZE,
         };
         self.spawn(request, window, cx);
@@ -2413,6 +2422,84 @@ mod tests {
             left.contains("# mine") && !left.contains("nt-saved"),
             "{left}"
         );
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn passwords_go_to_the_keychain_and_not_to_the_file(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-password-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "").unwrap();
+        let (client, mux) = start("password", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, _| this.host_form.is_some())
+        };
+        let first = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, _| this.hosts[0].clone())
+        };
+
+        click("new-host", cx);
+        cx.simulate_input("me@nt-secret");
+        click("host-save-password", cx);
+        // There is no password yet.
+        click("host-save", cx);
+        assert!(is_open(cx));
+        cx.simulate_input(" hunter2");
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        let old = first(cx);
+        assert!(old.uses_saved_password());
+        assert_eq!(password::load(&old).unwrap(), " hunter2");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("save_password = true"), "{saved}");
+        assert!(!saved.contains("hunter2"), "{saved}");
+
+        // Another address does not get the password.
+        click("edit-host-0", cx);
+        cx.simulate_input("2");
+        click("host-save", cx);
+        assert!(is_open(cx));
+        cx.simulate_keystrokes("up");
+        cx.simulate_input("other");
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        let new = first(cx);
+        assert_eq!(password::load(&new).unwrap(), "other");
+        assert!(password::load(&old).is_err());
+
+        // Turning it off deletes the password, and so does deleting the host.
+        click("edit-host-0", cx);
+        click("host-save-password", cx);
+        click("host-save", cx);
+        assert!(!first(cx).uses_saved_password());
+        assert!(password::load(&new).is_err());
+        click("edit-host-0", cx);
+        click("host-save-password", cx);
+        cx.simulate_input("third");
+        click("host-save", cx);
+        assert_eq!(password::load(&new).unwrap(), "third");
+        click("edit-host-0", cx);
+        click("host-delete", cx);
+        click("host-delete", cx);
+        cx.run_until_parked();
+        assert!(password::load(&new).is_err());
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

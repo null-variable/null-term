@@ -16,10 +16,12 @@ gpui.workspace = true
 gpui_platform.workspace = true
 image.workspace = true
 ipc.workspace = true
+keyring = "4.2"
 mux.workspace = true
 mux_protocol.workspace = true
 notify.workspace = true
 pty.workspace = true
+rpassword = "7.5"
 terminal_view.workspace = true
 updater.workspace = true
 

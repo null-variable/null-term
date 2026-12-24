@@ -9,6 +9,7 @@ mod host_form;
 mod keymap;
 mod notifications;
 mod palette;
+mod password;
 mod picture;
 mod quick;
 mod settings;
@@ -31,6 +32,9 @@ fn main() -> Result<()> {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         // SAFETY: takes no pointers. Fails when there is no console to print to.
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    if let (Ok(host), [question]) = (std::env::var(password::HOST_ENV), &args[..]) {
+        return password::answer(&host, question);
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),

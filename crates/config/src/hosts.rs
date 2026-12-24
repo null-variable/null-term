@@ -26,6 +26,9 @@ pub struct Host {
     /// Asks before the first input, and refuses to paste.
     #[serde(default)]
     pub danger: bool,
+    /// Whether the password is in the keychain of the system. Not for dangerous hosts.
+    #[serde(default)]
+    pub save_password: bool,
     /// For the rules for the appearance, and to search for.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -50,6 +53,7 @@ impl Host {
             directory: None,
             command: None,
             danger: false,
+            save_password: false,
             tags: Vec::new(),
         }
     }
@@ -58,8 +62,26 @@ impl Host {
         self.target.as_deref().unwrap_or(&self.name)
     }
 
-    /// The program that connects, with its arguments.
-    pub fn argv(&self) -> Vec<String> {
+    pub fn uses_saved_password(&self) -> bool {
+        self.save_password && !self.danger
+    }
+
+    /// Where the host leads, as written in the settings.
+    pub fn address(&self) -> String {
+        match self.port {
+            Some(port) => format!("ssh://{}:{port}", self.target()),
+            None => format!("ssh://{}", self.target()),
+        }
+    }
+
+    /// The program that tells what `ssh` would connect to, with its arguments.
+    pub fn query_argv(&self) -> Vec<String> {
+        let mut argv = self.options();
+        argv.extend(["-G".into(), self.target().into()]);
+        argv
+    }
+
+    fn options(&self) -> Vec<String> {
         let mut argv = vec!["ssh".to_owned()];
         if let Some(port) = self.port {
             argv.extend(["-p".into(), port.to_string()]);
@@ -67,6 +89,12 @@ impl Host {
         if let Some(file) = &self.identity_file {
             argv.extend(["-i".into(), file.clone()]);
         }
+        argv
+    }
+
+    /// The program that connects, with its arguments.
+    pub fn argv(&self) -> Vec<String> {
+        let mut argv = self.options();
         let directory = self.directory.as_deref().map(quote);
         let command = match (directory, &self.command) {
             (None, None) => None,

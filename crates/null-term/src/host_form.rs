@@ -2,7 +2,7 @@
 
 use crate::{
     chrome::{Shades, button, main_button, text},
-    settings,
+    password, settings,
 };
 use config::Host;
 use gpui::{
@@ -26,9 +26,22 @@ const HINTS: [&str; 4] = [
     "~/.ssh/id_ed25519",
 ];
 
+const SAVE_PASSWORD: &str = if cfg!(target_os = "macos") {
+    "Save password in Keychain"
+} else if cfg!(windows) {
+    "Save password in Credential Manager"
+} else {
+    "Save password in the system keyring"
+};
+
 pub struct HostForm {
     /// In the order of `LABELS`.
     inputs: [Entity<TextInput>; 4],
+    /// Only there while `save_password` is on.
+    password: Entity<TextInput>,
+    save_password: bool,
+    /// While the keychain is at work.
+    saving: bool,
     /// The host to change, as it was. Without one, this makes a new one.
     old: Option<Host>,
     /// Whether the next click on the button deletes the host.
@@ -52,8 +65,17 @@ impl HostForm {
         for (input, text) in inputs.iter().zip(texts) {
             input.update(cx, |input, cx| input.set_text(text, cx));
         }
+        let save_password = old.as_ref().is_some_and(Host::uses_saved_password);
+        let hint = if save_password {
+            "Saved. Type to replace it"
+        } else {
+            "Password"
+        };
         Self {
             inputs,
+            password: cx.new(|cx| TextInput::new(hint, cx).masked()),
+            save_password,
+            saving: false,
             old,
             deleting: false,
             problem: None,
@@ -89,23 +111,80 @@ impl HostForm {
         host.target = (host.name != target).then_some(target);
         host.port = port;
         host.identity_file = (!key.is_empty()).then_some(key);
+        host.save_password = self.save_password && !host.danger;
+        let is_kept = (self.old.as_ref())
+            .is_some_and(|old| old.uses_saved_password() && old.address() == host.address());
+        if host.save_password && !is_kept && self.password.read(cx).text().is_empty() {
+            return Err("Enter the password to save".into());
+        }
         Ok(host)
     }
 
     fn save(&mut self, connect: bool, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         let saved = self.host(cx).and_then(|host| {
             let replaced = self.old.as_ref().map(|host| host.name.as_str());
             settings::save_host(&host, replaced, cx)?;
             Ok(host)
         });
-        match saved {
-            Ok(host) if connect => cx.emit(HostFormEvent::Connect(host)),
-            Ok(_) => cx.emit(HostFormEvent::Close),
+        let host = match saved {
+            Ok(host) => host,
             Err(problem) => {
                 self.problem = Some(problem.into());
                 cx.notify();
+                return;
             }
+        };
+        if let Some(old) = self.old.replace(host.clone()) {
+            forget_password(old, cx);
         }
+        let password = self.password.read(cx).text().to_owned();
+        if !host.save_password || password.is_empty() {
+            self.finish(host, connect, cx);
+            return;
+        }
+        self.saving = true;
+        self.problem = None;
+        cx.notify();
+        let to = host.clone();
+        let saving = cx
+            .background_executor()
+            .spawn(async move { password::save(&to, &password) });
+        cx.spawn(async move |this, cx| {
+            let result = saving.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => this.finish(host, connect, cx),
+                    Err(error) => this.password_failed(host, &error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish(&mut self, host: Host, connect: bool, cx: &mut Context<Self>) {
+        cx.emit(if connect {
+            HostFormEvent::Connect(host)
+        } else {
+            HostFormEvent::Close
+        });
+    }
+
+    /// The host stays saved, but without a password.
+    fn password_failed(&mut self, mut host: Host, error: &anyhow::Error, cx: &mut Context<Self>) {
+        host.save_password = false;
+        let name = host.name.clone();
+        let result = settings::save_host(&host, Some(&name), cx);
+        self.old = Some(host);
+        let problem = match result {
+            Ok(()) => format!("Could not save the password: {error:#}"),
+            Err(problem) => problem,
+        };
+        self.problem = Some(problem.into());
+        cx.notify();
     }
 
     /// Asks once more before it does.
@@ -117,7 +196,10 @@ impl HostForm {
             self.deleting = true;
         } else {
             match settings::remove_host(&host.name, cx) {
-                Ok(()) => cx.emit(HostFormEvent::Close),
+                Ok(()) => {
+                    forget_password(host.clone(), cx);
+                    cx.emit(HostFormEvent::Close);
+                }
                 Err(problem) => self.problem = Some(problem.into()),
             }
         }
@@ -126,11 +208,14 @@ impl HostForm {
 
     /// Wraps around at both ends.
     fn step(&self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut inputs = self.inputs.iter();
-        let current = inputs.position(|input| input.focus_handle(cx).is_focused(window));
+        let password = self.save_password.then_some(&self.password);
+        let inputs: Vec<_> = self.inputs.iter().chain(password).collect();
+        let current = inputs
+            .iter()
+            .position(|input| input.focus_handle(cx).is_focused(window));
         let next = current.unwrap_or(0) as isize + step;
-        let next = next.rem_euclid(self.inputs.len() as isize) as usize;
-        window.focus(&self.inputs[next].focus_handle(cx), cx);
+        let next = next.rem_euclid(inputs.len() as isize) as usize;
+        window.focus(&inputs[next].focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -147,6 +232,20 @@ impl HostForm {
     }
 }
 
+/// Removes the password from the keychain, unless a host in the settings still uses it.
+fn forget_password(host: Host, cx: &mut Context<HostForm>) {
+    let is_used = |other: &Host| other.uses_saved_password() && other.address() == host.address();
+    if !host.uses_saved_password() || settings::hosts(cx).iter().any(is_used) {
+        return;
+    }
+    let deleting = async move {
+        if let Err(error) = password::delete(&host) {
+            eprintln!("could not delete the password of {}: {error:#}", host.name);
+        }
+    };
+    cx.background_executor().spawn(deleting).detach();
+}
+
 impl Focusable for HostForm {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.inputs[0].focus_handle(cx)
@@ -156,7 +255,9 @@ impl Focusable for HostForm {
 impl Render for HostForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shades = Shades::new(&terminal_view::appearance(cx).colors);
-        let fields = LABELS.iter().zip(&self.inputs).map(|(label, input)| {
+        let password = self.save_password.then_some((&"Password", &self.password));
+        let fields = LABELS.iter().zip(&self.inputs).chain(password);
+        let fields = fields.map(|(label, input)| {
             div()
                 .flex()
                 .items_center()
@@ -175,6 +276,49 @@ impl Render for HostForm {
                         .child(div().h(px(20.)).child(input.clone())),
                 )
         });
+        let is_dangerous = self.old.as_ref().is_some_and(|host| host.danger);
+        let mark = if self.save_password { "✓" } else { "" };
+        let save_password = (!is_dangerous).then(|| {
+            div()
+                .id("host-save-password")
+                .debug_selector(|| "host-save-password".into())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(
+                    text(11., shades.accent, mark)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(16.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(shades.border)
+                        .bg(shades.background),
+                )
+                .child(text(12.5, shades.foreground, SAVE_PASSWORD))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.save_password = !this.save_password;
+                    let input = if this.save_password {
+                        &this.password
+                    } else {
+                        &this.inputs[0]
+                    };
+                    window.focus(&input.focus_handle(cx), cx);
+                    cx.notify();
+                }))
+        });
+        let note = if is_dangerous {
+            "Passwords of dangerous hosts are not saved. An SSH key is safer."
+        } else if self.saving {
+            "Saving the password…"
+        } else if self.save_password {
+            "Only ssh gets it, when this host asks. An SSH key is safer."
+        } else {
+            "A password is asked for in the terminal and not saved."
+        };
         let title = match self.old {
             Some(_) => "Edit SSH Connection",
             None => "New SSH Connection",
@@ -213,11 +357,8 @@ impl Render for HostForm {
             .on_key_down(cx.listener(Self::on_key_down))
             .child(text(14., shades.foreground, title))
             .children(fields)
-            .child(text(
-                11.5,
-                shades.muted,
-                "A password is asked for in the terminal and never saved.",
-            ))
+            .children(save_password)
+            .child(text(11.5, shades.muted, note))
             .children(problem)
             .child(
                 div()
