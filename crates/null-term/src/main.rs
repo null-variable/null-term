@@ -5,6 +5,7 @@ mod agent_panel;
 mod chrome;
 mod file_panel;
 mod gui;
+mod host_form;
 mod keymap;
 mod notifications;
 mod palette;

@@ -196,8 +196,16 @@ impl Workspace {
                     window.dispatch_action(connect.boxed_clone(), cx);
                 })
         });
+        let new_host = text(14., shades.muted, "+")
+            .id("new-host")
+            .debug_selector(|| "new-host".into())
+            .ml_auto()
+            .px(px(4.))
+            .cursor_pointer()
+            .hover(move |button| button.text_color(accent))
+            .on_click(cx.listener(|this, _, window, cx| this.add_host(window, cx)));
         let no_hosts = self.hosts.is_empty().then(|| {
-            text(12., shades.muted, "None in ~/.ssh/config")
+            text(12., shades.muted, "No saved connections")
                 .px(px(16.))
                 .py(px(4.))
         });
@@ -229,7 +237,12 @@ impl Workspace {
                     .child(new_tab),
             )
             .children(items)
-            .child(section("Hosts", shades))
+            .child(
+                section("Hosts", shades)
+                    .flex()
+                    .items_center()
+                    .child(new_host),
+            )
             .children(hosts)
             .children(no_hosts)
             .child(section("Agents", shades))

@@ -23,7 +23,7 @@ use std::{
 };
 pub use theme::{Colors, contrast, desaturate, mix, themes};
 use toml::{Table, Value};
-use toml_edit::{DocumentMut, InlineTable, Item, TomlError};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, TomlError};
 
 /// The name of the file with the settings.
 pub const FILE: &str = "config.toml";
@@ -1038,10 +1038,70 @@ pub fn preview_theme(dir: &Path, name: &str, dark: bool) -> Result<Config, Strin
 
 /// Like `preview_theme`, but also changes the file, unless the settings would have a mistake.
 pub fn save_theme(dir: &Path, name: &str, dark: bool) -> Result<Config, String> {
-    let text = with_theme(&read(dir)?, name, dark)?;
+    save(dir, with_theme(&read(dir)?, name, dark)?)
+}
+
+/// Adds a host to the file, unless the settings would have a mistake.
+pub fn save_host(dir: &Path, host: &Host) -> Result<Config, String> {
+    save(dir, with_host(&read(dir)?, host)?)
+}
+
+fn save(dir: &Path, text: String) -> Result<Config, String> {
     let config = resolve(&text, dir)?;
     fs::write(dir.join(FILE), text).map_err(|error| format!("{FILE}: {error}"))?;
     Ok(config)
+}
+
+fn document(text: &str) -> Result<DocumentMut, String> {
+    text.parse()
+        .map_err(|error: TomlError| format!("{FILE}: {}", error.message().replace('\n', " ")))
+}
+
+/// Leaves everything else in the file as it is, with the comments.
+fn with_host(text: &str, host: &Host) -> Result<String, String> {
+    let Host {
+        name,
+        kind: HostKind::Ssh,
+        target,
+        port,
+        identity_file,
+        directory,
+        command,
+        danger,
+        tags,
+    } = host;
+    let mut table = toml_edit::Table::new();
+    table.insert("name", toml_edit::value(name));
+    let texts = [
+        ("target", target),
+        ("identity_file", identity_file),
+        ("directory", directory),
+        ("command", command),
+    ];
+    for (key, text) in texts {
+        if let Some(text) = text {
+            table.insert(key, toml_edit::value(text));
+        }
+    }
+    if let Some(port) = port {
+        table.insert("port", toml_edit::value(i64::from(port.get())));
+    }
+    if *danger {
+        table.insert("danger", toml_edit::value(true));
+    }
+    if !tags.is_empty() {
+        table.insert("tags", toml_edit::value(Array::from_iter(tags)));
+    }
+    let mut file = document(text)?;
+    let hosts = file
+        .entry("hosts")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+    match hosts {
+        Item::ArrayOfTables(hosts) => hosts.push(table),
+        Item::Value(toml_edit::Value::Array(hosts)) => hosts.push(table.into_inline_table()),
+        _ => return Err(format!("{FILE}: the hosts must be a list")),
+    }
+    Ok(file.to_string())
 }
 
 /// Leaves everything else in the file as it is, with the comments.
@@ -1053,9 +1113,7 @@ fn with_theme(text: &str, name: &str, dark: bool) -> Result<String, String> {
         }
         *item = Item::Value(value);
     }
-    let mut file: DocumentMut = text
-        .parse()
-        .map_err(|error: TomlError| format!("{FILE}: {}", error.message().replace('\n', " ")))?;
+    let mut file = document(text)?;
     let appearance = file.entry("appearance").or_insert_with(toml_edit::table);
     let appearance = appearance
         .as_table_like_mut()
@@ -1742,6 +1800,41 @@ mod tests {
             (5, 20.)
         );
         assert!(with_theme("appearance = 3", "new", true).is_err());
+    }
+
+    #[test]
+    fn saved_hosts_leave_the_rest_of_the_file() {
+        let mut host = Host::named("web".into());
+        host.target = Some("me@10.0.0.1".into());
+        host.port = std::num::NonZeroU16::new(2222);
+        host.tags = vec!["prod".into()];
+        let added = "[[hosts]]\nname = \"web\"\ntarget = \"me@10.0.0.1\"\nport = 2222\n\
+                     tags = [\"prod\"]\n";
+        assert_eq!(with_host("", &host).unwrap(), added);
+        for before in [
+            "# mine\nterminal.scrollback = 5 # few\n",
+            "[terminal]\nscrollback = 5\n",
+            "[[hosts]]\nname = \"db\" # old\n\n[terminal]\nscrollback = 5\n",
+            "hosts = [{ name = \"db\" }] # all\nterminal.scrollback = 5\n",
+        ] {
+            let after = with_host(before, &host).unwrap();
+            let config = resolve(&after, Path::new("")).unwrap();
+            assert_eq!(config.hosts.last(), Some(&host), "{after}");
+            assert_eq!(config.terminal.scrollback, 5, "{after}");
+            for comment in before.lines().filter_map(|line| line.split_once('#')) {
+                assert!(after.contains(comment.1), "{after}");
+            }
+        }
+        assert!(with_host("hosts = 3", &host).is_err());
+
+        let dir = env::temp_dir().join(format!("nt-config-host-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let saved = save_host(&dir, &host).unwrap();
+        assert_eq!(load(&dir), Ok(saved));
+        let error = save_host(&dir, &host).unwrap_err();
+        assert!(error.contains("two hosts"), "{error}");
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), added);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -153,6 +153,16 @@ pub fn save_theme(name: &str, cx: &mut App) -> bool {
     is_saved
 }
 
+/// The error is for whoever asked, as the settings in use stay as they are.
+pub fn save_host(host: &Host, cx: &mut App) -> Result<(), String> {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return Err("The settings are not available".into());
+    };
+    let config = config::save_host(&settings.dir, host)?;
+    update(Ok(config), cx);
+    Ok(())
+}
+
 /// Saves the theme that is `step` places after the one in use, passing over any with a mistake.
 pub fn cycle_theme(step: isize, cx: &mut App) {
     let (names, current) = themes(cx);

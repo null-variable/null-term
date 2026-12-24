@@ -39,7 +39,8 @@ pub enum HostKind {
 }
 
 impl Host {
-    fn named(name: String) -> Self {
+    /// One that `ssh` finds by its name.
+    pub fn named(name: String) -> Self {
         Self {
             name,
             kind: HostKind::Ssh,

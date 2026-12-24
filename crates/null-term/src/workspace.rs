@@ -6,6 +6,7 @@ use crate::{
     agent_panel::agent_panel,
     chrome::{NotReady, Shades, button, main_button, text},
     file_panel::file_panel,
+    host_form::{HostForm, HostFormEvent},
     notifications,
     palette::{Palette, PaletteEvent},
     picture,
@@ -54,6 +55,7 @@ actions!(
         SelectTheme,
         NextTheme,
         PreviousTheme,
+        AddHost,
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
@@ -126,7 +128,8 @@ pub struct Workspace {
     closing: bool,
     /// Has the keyboard while there are no tabs, so that shortcuts still work.
     no_tabs: FocusHandle,
-    palette: Option<OpenPalette>,
+    palette: Option<Overlay<Palette>>,
+    host_form: Option<Overlay<HostForm>>,
     /// Whether the update's badge shows its details.
     update_open: bool,
     /// Makes the badge of an update smaller, after the user put it off.
@@ -160,8 +163,8 @@ struct OpenSettingsScreen {
     themes: (Vec<String>, String),
 }
 
-struct OpenPalette {
-    view: Entity<Palette>,
+struct Overlay<V> {
+    view: Entity<V>,
     /// What had the keyboard before.
     previous: Option<FocusHandle>,
     _events: Subscription,
@@ -225,6 +228,7 @@ impl Workspace {
             closing: false,
             no_tabs: cx.focus_handle(),
             palette: None,
+            host_form: None,
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
@@ -455,12 +459,11 @@ impl Workspace {
             if let Some(pane) = self.panes.get(&tab.focused) {
                 let focus = pane.view.focus_handle(cx);
                 // The palette, the settings or the pane's find bar may have the keyboard.
-                let is_covered = self.palette.is_some() || self.settings.is_some();
-                if !is_covered && !focus.contains_focused(window, cx) {
+                if !self.is_covered() && !focus.contains_focused(window, cx) {
                     window.focus(&focus, cx);
                 }
             }
-        } else if self.palette.is_none() && self.settings.is_none() {
+        } else if !self.is_covered() {
             window.focus(&self.no_tabs, cx);
         }
         self.find_branch(cx);
@@ -646,6 +649,11 @@ impl Workspace {
             pane.view
                 .update(cx, |view, cx| view.fetch_frame(window, cx));
         }
+    }
+
+    /// Whether something in front of the panes takes the keyboard.
+    fn is_covered(&self) -> bool {
+        self.palette.is_some() || self.host_form.is_some() || self.settings.is_some()
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
@@ -901,7 +909,7 @@ impl Workspace {
             }
         });
         window.focus(&view.focus_handle(cx), cx);
-        self.palette = Some(OpenPalette {
+        self.palette = Some(Overlay {
             view,
             previous,
             _events: events,
@@ -916,6 +924,31 @@ impl Workspace {
         }
         // The pane that had the keyboard may be gone or hidden by now.
         self.show_active(window, cx);
+    }
+
+    fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host_form.is_some() {
+            return;
+        }
+        let previous = window.focused(cx);
+        let view = cx.new(HostForm::new);
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            let previous = this.host_form.take().and_then(|form| form.previous);
+            if let Some(previous) = previous {
+                window.focus(&previous, cx);
+            }
+            this.show_active(window, cx);
+            if let HostFormEvent::Connect(host) = event {
+                this.connect(host, window, cx);
+            }
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        self.host_form = Some(Overlay {
+            view,
+            previous,
+            _events: events,
+        });
+        cx.notify();
     }
 
     /// In place of the one of the system.
@@ -1402,6 +1435,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 this.toggle_palette(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &AddHost, window, cx| this.add_host(window, cx)))
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.select_theme(window, cx);
             }))
@@ -1446,6 +1480,7 @@ impl Render for Workspace {
             .children(settings_screen)
             .children(window_border)
             .children(resize_grips(window))
+            .children(self.host_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
             .children(self.toast(&shades))
     }
@@ -2170,6 +2205,68 @@ mod tests {
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn a_new_connection_is_saved_for_later(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-new-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "# mine\n").unwrap();
+        let (client, mux) = start("new-host", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, _| this.host_form.is_some())
+        };
+
+        click("new-host", cx);
+        // Nothing to connect to yet.
+        cx.simulate_keystrokes("enter");
+        assert!(is_open(cx));
+        cx.simulate_input("me@nt-web");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("99999");
+        click("host-save", cx);
+        assert!(is_open(cx));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+
+        cx.simulate_keystrokes("backspace tab");
+        cx.simulate_input("nt-saved");
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("# mine"), "{saved}");
+        let host = workspace.read_with(cx, |this, _| {
+            let mut hosts = this.hosts.iter();
+            hosts.find(|host| host.name == "nt-saved").cloned()
+        });
+        let host = host.expect("the sidebar has the new host");
+        assert_eq!(host.argv(), ["ssh", "-p", "9999", "me@nt-web"]);
+
+        // The same name again is refused, and the terminal gets the keyboard back.
+        cx.dispatch_action(AddHost);
+        cx.simulate_input("nt-saved");
+        click("host-save", cx);
+        assert!(is_open(cx));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]
