@@ -1,6 +1,7 @@
 //! The window's content: the active tab's panes, with the bars and panels around them.
 
 mod bars;
+mod repos;
 mod status_menu;
 
 pub use bars::short_path;
@@ -159,6 +160,8 @@ pub struct Workspace {
     hosts: Vec<Host>,
     /// Of the repository that the focused pane is in.
     branch: Option<String>,
+    /// For the sidebar.
+    repos: Vec<repos::Repo>,
     /// For the File Panel.
     folder: Option<Folder>,
     /// The directory that the user went to in the File Panel, and the one of the pane at the time.
@@ -267,6 +270,7 @@ impl Workspace {
             settings: None,
             hosts: settings::hosts(cx),
             branch: None,
+            repos: Vec::new(),
             folder: None,
             browsed: None,
             _folder_search: Task::ready(()),
@@ -535,7 +539,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Call when the focused pane or its directory may have changed.
+    /// Call when the focused pane or the directory of any pane may have changed.
     fn find_folder(&mut self, cx: &mut Context<Self>) {
         self.find_remote_files(cx);
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
@@ -547,18 +551,27 @@ impl Workspace {
         let browsed = browsed.filter(|(_, from)| Some(from) == dir.as_ref());
         let browsed = browsed.map(|(to, _)| to.clone());
         let has_files = self.panel == Some(Panel::Files);
-        let search = async move {
+        let panes = self.tabs.list().iter().flat_map(|tab| tab.layout.panes());
+        let dirs = panes.filter_map(|id| {
+            let program = &self.panes.get(&id)?.program;
+            let is_local = program.host.is_none() && program.ssh.is_empty();
+            Some((id, program.cwd.clone().filter(|_| is_local)?))
+        });
+        let dirs = dirs.collect();
+        let focused = move || {
             let dir = dir?;
             let browsed = browsed.filter(|_| has_files);
             let folder = browsed.and_then(|browsed| read_folder(&browsed));
             let folder = folder.or_else(|| has_files.then(|| read_folder(&dir))?);
             Some((agent::worktree::branch(&dir), folder))
         };
+        let search = async move { (repos::find(dirs), focused().unwrap_or_default()) };
         let search = cx.background_executor().spawn(search);
         self._folder_search = cx.spawn(async move |this, cx| {
-            let (branch, folder) = search.await.unwrap_or_default();
+            let (repos, (branch, folder)) = search.await;
             let _ = this.update(cx, |this, cx| {
-                if this.branch != branch || this.folder != folder {
+                if this.branch != branch || this.folder != folder || this.repos != repos {
+                    this.repos = repos;
                     this.branch = branch;
                     this.folder = folder;
                     cx.notify();
@@ -3385,6 +3398,25 @@ mod tests {
         click("new-tab", cx);
         wait_for(&workspace, cx, &[1, 1, 1], (2, 0));
 
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = format!(
+            "printf '\\033]7;file://{}\\007'; exec cat\r",
+            repo.display()
+        );
+        let data = data.into_bytes();
+        client.call(Request::Input { pane, data }).unwrap();
+        let start = Instant::now();
+        while cx.debug_bounds("workspace-repo").is_none() {
+            assert!(start.elapsed() < PATIENCE, "the repository is not listed");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        click("tab-0", cx);
+        wait_for(&workspace, cx, &[1, 1, 1], (0, 0));
+        click("workspace-repo", cx);
+        wait_for(&workspace, cx, &[1, 1, 1], (2, 0));
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

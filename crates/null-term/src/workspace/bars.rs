@@ -218,6 +218,35 @@ impl Workspace {
                 );
             }
         }
+        let in_focus = self.focused_pane();
+        let repos = self.repos.iter().enumerate().map(|(index, repo)| {
+            let is_active = in_focus.is_some_and(|pane| repo.panes.contains(&pane));
+            let name = repo.root.file_name().unwrap_or(repo.root.as_os_str());
+            let name = name.to_string_lossy().into_owned();
+            let selector = format!("workspace-{name}");
+            let branch = repo.branch.clone();
+            let first = repo.panes[0];
+            side_item(("workspace", index), is_active, false, shades)
+                .debug_selector(move || selector)
+                .child(
+                    text(12.5, shades.foreground, name)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .children(branch.map(|branch| {
+                    aside(format!("⎇ {branch}"), shades.muted)
+                        .max_w(px(110.))
+                        .truncate()
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // Another of its panes may already have the focus.
+                    if !is_active {
+                        this.reveal(first, window, cx);
+                    }
+                }))
+        });
+        let repos: Vec<_> = repos.collect();
         let accent = shades.accent;
         let new_tab = text(14., shades.muted, "+")
             .id("new-tab")
@@ -335,6 +364,8 @@ impl Workspace {
             .border_r_1()
             .border_color(shades.border)
             .overflow_y_scroll()
+            .children((!repos.is_empty()).then(|| section("Workspaces", shades)))
+            .children(repos)
             .child(
                 section("Sessions", shades)
                     .flex()
