@@ -97,6 +97,35 @@ action = "terminal::paste"
 key = "cmd-f"
 action = "terminal::find"
 
+# What shells and most prompts know for moving and deleting on a line.
+[[keybindings]]
+key = "cmd-left"
+send_text = "\u0001"
+
+[[keybindings]]
+key = "cmd-right"
+send_text = "\u0005"
+
+[[keybindings]]
+key = "cmd-backspace"
+send_text = "\u0015"
+
+[[keybindings]]
+key = "cmd-delete"
+send_text = "\u000b"
+
+[[keybindings]]
+key = "alt-left"
+send_text = "\u001bb"
+
+[[keybindings]]
+key = "alt-right"
+send_text = "\u001bf"
+
+[[keybindings]]
+key = "alt-backspace"
+send_text = "\u001b\u007f"
+
 [[keybindings]]
 key = "cmd-up"
 action = "terminal::previous_command"
