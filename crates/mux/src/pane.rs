@@ -424,6 +424,11 @@ impl Pane {
         pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
     }
 
+    /// Whether input goes to another machine, as far as known.
+    pub fn is_remote(&self) -> bool {
+        self.host.is_some() || !self.ssh.lock().unwrap().all().is_empty()
+    }
+
     /// Ends a command that Ctrl+C stopped, if the shell cannot tell.
     pub fn end_interrupted(&self) {
         if !self.is_busy() {

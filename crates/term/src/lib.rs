@@ -152,6 +152,7 @@ pub struct Terminal {
     /// The prompt whose command runs now.
     running: Option<u64>,
     unmarked: Unmarked,
+    last_output: Instant,
     /// Whether the line at the prompt may have text that someone typed.
     is_typed_into: bool,
     /// What the line had before someone began to type in it.
@@ -188,6 +189,7 @@ impl Terminal {
             prompt: 0,
             running: None,
             unmarked: Unmarked::default(),
+            last_output: Instant::now(),
             is_typed_into: false,
             typed_after: None,
             entered_after: None,
@@ -317,6 +319,7 @@ impl Terminal {
     }
 
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
+        self.last_output = Instant::now();
         let (mut cwd, mut marks, mut notifications) = (None, Vec::new(), Vec::new());
         self.osc.scan(bytes, |osc, end| {
             cwd = osc::cwd(osc).or(cwd.take());
@@ -525,6 +528,56 @@ impl Terminal {
         if pending.take_if(|pending| pending.is_interrupted).is_some() {
             self.end_unmarked(None);
         }
+    }
+
+    pub fn last_output(&self) -> Instant {
+        self.last_output
+    }
+
+    /// Whether the program seems to wait for a line: it has been quiet for that long, with the
+    /// cursor behind some text at the end of the screen. Only a guess.
+    pub fn seems_to_wait(&self, quiet: Duration) -> bool {
+        let grid = self.term.grid();
+        let below = grid.cursor.point.line.0 + 1..self.size.rows as i32;
+        let is_blank = |line| grid[Line(line)][..].iter().all(|cell| cell.c == ' ');
+        !self.is_alt_screen()
+            && !self.is_typed_into
+            && self.last_output.elapsed() >= quiet
+            && !self.line_to_cursor().trim().is_empty()
+            && below.into_iter().all(is_blank)
+    }
+
+    /// The line with the cursor, counted like those of a `TextPoint`.
+    pub fn cursor_line(&self) -> usize {
+        self.history() + self.term.grid().cursor.point.line.0 as usize
+    }
+
+    /// What is between a line with a command and the one with the cursor. `None` once lines may
+    /// have moved, as the scrollback is full.
+    /// shortcut: a new width moves lines too, and then some are missing or too many.
+    pub fn output_after(&mut self, line: usize) -> Option<String> {
+        if self.is_alt_screen() || self.history() >= self.scrollback {
+            return None;
+        }
+        let end = self.cursor_line();
+        if line >= end {
+            return Some(String::new());
+        }
+        let text = self.text(TextRange {
+            start: TextPoint {
+                line: line as u32,
+                col: 0,
+            },
+            end: TextPoint {
+                line: end as u32,
+                col: u16::MAX,
+            },
+            block: false,
+        });
+        // Wrapped lines are joined, so the command and the prompt are one line each.
+        let mut lines: Vec<_> = text.split('\n').skip(1).collect();
+        lines.pop();
+        Some(lines.join("\n").trim_end().into())
     }
 
     fn is_at_prompt(&self) -> bool {

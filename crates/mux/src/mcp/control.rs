@@ -110,7 +110,7 @@ impl Server {
         let is_remote = {
             let pane = self.mux.pane(id)?;
             check_open(&pane)?;
-            pane.host.is_some()
+            pane.is_remote()
         };
         // The text comes last, so that it cannot pass for something else.
         let pressed = keys.join(", ");
@@ -124,6 +124,11 @@ impl Server {
 
         let pane = self.mux.pane(id)?;
         check_open(&pane)?;
+        if pane.is_remote() && !is_remote {
+            return Err(MuxError::Busy {
+                reason: "the pane went to another machine in the meantime".into(),
+            });
+        }
         let (modes, last) = {
             let term = pane.term.lock();
             (term.modes(), term.commands().last())

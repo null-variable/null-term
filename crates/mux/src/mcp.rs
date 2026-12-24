@@ -623,7 +623,10 @@ fn tools() -> Vec<Tool> {
              with \"pane\", in a shell that waits at its prompt. The \
              user may have to allow it, which can take minutes. \"completion\" tells why the call \
              returned: with \"process_exit\", \"osc133\" and \"marker\" the command ended, and \"exit_code\" is \
-             null if the shell did not tell it. With \
+             null if the shell did not tell it. \
+             \"idle\" is only an estimate, for hosts and programs that do not tell when a command \
+             ends: there was no output for \"idle_ms\", the exit code is unknown, and the command \
+             may still run or ask something; \"prompt\" is the last line. With \
              \"timeout\" it still runs, and with \"needs_input\" it waits for a password that only \
              the user can type; go on with \"wait_for\" and \"read_pane\". The tab stays open. \
              Secrets in the output are masked, and the middle of long output is left out.",
@@ -635,7 +638,7 @@ fn tools() -> Vec<Tool> {
                 "pane": {
                     "type": "integer",
                     "description": "An open pane to run a single line in, instead of a new \
-                                    tab. Without shell integration, only a local shell such as bash or zsh works.",
+                                    tab. Something has to wait there at an empty prompt.",
                 },
                 "cwd": {
                     "type": "string",
@@ -648,6 +651,14 @@ fn tools() -> Vec<Tool> {
                     "maximum": run::MAX_TIMEOUT_MS,
                     "default": run::DEFAULT_TIMEOUT_MS,
                     "description": "How long to wait for the end once the command runs.",
+                },
+                "idle_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": run::MAX_IDLE_MS,
+                    "default": run::DEFAULT_IDLE_MS,
+                    "description": "How long without output counts as the end, where nothing \
+                                    else tells it.",
                 },
             }),
             &["command"],

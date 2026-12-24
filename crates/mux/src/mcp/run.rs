@@ -24,6 +24,17 @@ pub const MAX_TIMEOUT_MS: u64 = 3_600_000;
 /// How often to look whether a password is asked for.
 const INPUT_CHECK: Duration = Duration::from_millis(200);
 
+pub const DEFAULT_IDLE_MS: u64 = 2000;
+pub const MAX_IDLE_MS: u64 = 60_000;
+/// How long a program has to be quiet before a command is typed into it.
+const QUIET: Duration = Duration::from_millis(500);
+
+/// Hosts do not tell that they hide what is typed.
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    let rule = r"(?i)(password|passphrase|passcode|verification code|암호|비밀번호)[^:]*:\s*$";
+    Regex::new(rule).expect("the rule is valid")
+});
+
 /// What the user has to allow every time. A command can hide from this, so it only guards against
 /// accidents after the user allowed commands for the session.
 pub static RISKY: LazyLock<Regex> = LazyLock::new(|| {
@@ -53,6 +64,7 @@ pub struct RunCommand {
     pane: Option<PaneId>,
     cwd: Option<PathBuf>,
     timeout_ms: Option<u64>,
+    idle_ms: Option<u64>,
 }
 
 impl Server {
@@ -62,11 +74,17 @@ impl Server {
             pane,
             cwd,
             timeout_ms,
+            idle_ms,
         } = arguments;
         let limit = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         if !(1..=MAX_TIMEOUT_MS).contains(&limit) {
             let reason = format!("must be from 1 to {MAX_TIMEOUT_MS}");
             return Err(invalid("timeout_ms", reason));
+        }
+        let idle = idle_ms.unwrap_or(DEFAULT_IDLE_MS);
+        if !(1..=MAX_IDLE_MS).contains(&idle) {
+            let reason = format!("must be from 1 to {MAX_IDLE_MS}");
+            return Err(invalid("idle_ms", reason));
         }
         check_command(&command)?;
         if let Some(id) = pane {
@@ -74,7 +92,12 @@ impl Server {
                 return Err(invalid("cwd", "is up to the shell in the pane"));
             }
             return self
-                .run_in_pane(id, &command, Duration::from_millis(limit))
+                .run_in_pane(
+                    id,
+                    &command,
+                    Duration::from_millis(limit),
+                    Duration::from_millis(idle),
+                )
                 .await;
         }
         let cwd = match (cwd, self.own()) {
@@ -146,12 +169,13 @@ impl Server {
     }
 
     /// Types the command into a shell. The marks of its prompts tell when it ended or, without
-    /// these, what is typed around the command.
+    /// these, what is typed around the command. For anything else, silence has to do.
     async fn run_in_pane(
         &self,
         id: PaneId,
         command: &str,
         limit: Duration,
+        idle: Duration,
     ) -> Result<Value, MuxError> {
         if command.contains(['\n', '\t']) {
             let reason = "must be a single line without tabs to run in an open pane";
@@ -162,21 +186,40 @@ impl Server {
             let reason = "has a \"!\" or \"^\" that the shell may replace; run it without \"pane\"";
             return Err(invalid("command", reason));
         }
-        let is_remote = {
+        // Whether it is known what the command does, and where.
+        let is_known = |pane: &pane::Pane, prompt: &Prompt| {
+            !pane.is_remote() && !matches!(prompt, Prompt::Guessed)
+        };
+        let (was_known, place) = {
             let pane = self.mux.pane(id)?;
             check_open(&pane)?;
-            find_prompt(&pane)?;
-            pane.host.is_some()
+            let prompt = find_prompt(&pane)?;
+            let place = match prompt {
+                Prompt::Guessed => "program that has",
+                _ => "shell of",
+            };
+            (is_known(&pane, &prompt), place)
         };
-        let detail = format!("In the shell of this pane\n{command}");
-        let is_risky = is_remote || RISKY.is_match(command);
+        let detail = format!("In the {place} this pane\n{command}");
+        let is_risky = !was_known || RISKY.is_match(command);
         self.permit("run_command", id, detail, is_risky).await?;
 
         // Much can change while the user thinks.
         let pane = self.mux.pane(id)?;
         check_open(&pane)?;
         let nonce = new_token()?[..16].to_owned();
-        let (_, is_marked) = find_prompt(&pane)?;
+        let prompt = find_prompt(&pane)?;
+        if was_known && !is_known(&pane, &prompt) {
+            return Err(not_free());
+        }
+        let is_marked = match prompt {
+            Prompt::Marked => true,
+            Prompt::Unmarked => false,
+            Prompt::Guessed => {
+                drop(pane);
+                return self.run_until_idle(id, command, limit, idle).await;
+            }
+        };
         let (number, data) = {
             let mut term = pane.term.lock();
             let (number, line) = if is_marked {
@@ -246,6 +289,78 @@ impl Server {
         Ok(result)
     }
 
+    /// Types the command as it is, as nothing is known about the program that reads it.
+    async fn run_until_idle(
+        &self,
+        id: PaneId,
+        command: &str,
+        limit: Duration,
+        idle: Duration,
+    ) -> Result<Value, MuxError> {
+        let pane = self.mux.pane(id)?;
+        let (line, typed, data) = {
+            let mut term = pane.term.lock();
+            if !term.seems_to_wait(QUIET) {
+                return Err(not_free());
+            }
+            let data = encode(command, &["enter".into()], term.modes())?;
+            term.note_input(&data);
+            (term.cursor_line(), term.last_output(), data)
+        };
+        pane.write(data);
+        drop(pane);
+
+        let deadline = Instant::now() + limit;
+        let (completion, exit_code) = loop {
+            // Not held while sleeping, so that this ends when the user closes the pane.
+            let pane = self.mux.pane(id)?;
+            if let Some(code) = *pane.ended.borrow() {
+                break ("process_exit", Some(code));
+            }
+            let is_secret = pane.reads_secret();
+            {
+                let term = pane.term.lock();
+                let has_answered = term.last_output() > typed;
+                let asks = || SECRET.is_match(&term.line_to_cursor());
+                if is_secret || has_answered && term.cursor_line() != line && asks() {
+                    break ("needs_input", None);
+                }
+                if has_answered && term.seems_to_wait(idle) {
+                    break ("idle", None);
+                }
+            }
+            drop(pane);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break ("timeout", None);
+            }
+            sleep(left.min(INPUT_CHECK)).await;
+        };
+        let (text, last) = {
+            let pane = self.mux.pane(id)?;
+            let mut term = pane.term.lock();
+            (term.output_after(line), term.line_to_cursor())
+        };
+        let last = output::mask(last.trim());
+        let mut result = json!({
+            "pane": id,
+            "completion": completion,
+            // Null if only guessed.
+            "running": match completion {
+                "idle" => None,
+                "process_exit" => Some(false),
+                _ => Some(true),
+            },
+            "exit_code": exit_code,
+            "output": text.map(|text| output::shorten(&output::mask(&text))),
+            "prompt": output::shorten(&last),
+        });
+        if completion == "needs_input" {
+            result["prompt"] = self.ask_for_input(id, &last).into();
+        }
+        Ok(result)
+    }
+
     async fn wait_for_end(&self, id: PaneId, limit: Duration) -> Result<End, MuxError> {
         let deadline = Instant::now() + limit;
         // Holds no pane, so that this ends when the user closes it.
@@ -285,24 +400,42 @@ impl Server {
 
 fn not_free() -> MuxError {
     MuxError::Busy {
-        reason: "the pane has no shell that waits at an empty prompt, or not one that tells when \
-                 a command ends; run the command without \"pane\""
+        reason: "nothing in the pane seems to wait for a command at an empty prompt; try again \
+                 later, or run the command without \"pane\""
             .into(),
     }
 }
 
-/// The number that the next command in the pane gets, and whether the shell marks its prompts.
-fn find_prompt(pane: &pane::Pane) -> Result<(u64, bool), MuxError> {
-    if let Some(number) = pane.term.lock().free_prompt() {
-        return Ok((number, true));
+enum Prompt {
+    /// The shell marks it.
+    Marked,
+    /// That of a local shell, which can run what tells the end.
+    Unmarked,
+    /// Of a host or an unknown program, and maybe none at all.
+    Guessed,
+}
+
+fn find_prompt(pane: &pane::Pane) -> Result<Prompt, MuxError> {
+    if pane.term.lock().free_prompt().is_some() {
+        return Ok(Prompt::Marked);
     }
     pane.end_interrupted();
     // Any other program would take the marks for something else.
-    if !pane.has_posix_shell() {
+    let is_shell = pane.has_posix_shell();
+    let term = pane.term.lock();
+    if is_shell {
+        let number = term.free_unmarked_prompt();
+        return number.map(|_| Prompt::Unmarked).ok_or_else(not_free);
+    }
+    if !term.seems_to_wait(QUIET) {
         return Err(not_free());
     }
-    let number = pane.term.lock().free_unmarked_prompt();
-    Ok((number.ok_or_else(not_free)?, false))
+    if SECRET.is_match(&term.line_to_cursor()) {
+        return Err(MuxError::Denied {
+            reason: "the pane asks for a password".into(),
+        });
+    }
+    Ok(Prompt::Guessed)
 }
 
 /// With `eval`, the marks stay apart from whatever the command ends with, such as `&` or a comment.

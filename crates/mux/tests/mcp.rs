@@ -933,6 +933,58 @@ fn commands_run_in_a_shell_without_integration() {
 }
 
 #[test]
+fn silence_ends_commands_of_unknown_programs() {
+    let (socket, client, events) = start("idle");
+    // Like a host: nothing tells what reads the lines.
+    let script = r#"while :; do printf 'db> '; IFS= read -r line || exit; eval "$line"; done"#;
+    let (shell, _) = spawn(&client, &socket, script);
+    let (_, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let run = |agent: &mut Agent, command: &str| {
+        let start = Instant::now();
+        let request = loop {
+            let arguments = json!({ "command": command, "pane": shell, "idle_ms": 700 });
+            agent.start("run_command", arguments);
+            thread::sleep(Duration::from_millis(50));
+            if let Some(request) = waiting(&client).pop() {
+                break request;
+            }
+            assert!(agent.result().unwrap_err().contains("busy"));
+            assert!(start.elapsed() < PATIENCE, "the prompt did not come");
+        };
+        // The user has to allow each one.
+        assert!(!request.can_remember);
+        assert!(request.detail.ends_with(&format!("\n{command}")));
+        let (id, decision) = (request.id, Decision::AllowOnce);
+        client
+            .call(Request::DecidePermission { id, decision })
+            .unwrap();
+        agent.result().unwrap()
+    };
+
+    let result = run(&mut agent, "echo one; echo two; false");
+    assert_eq!(result["completion"], "idle");
+    assert_eq!(result["exit_code"], json!(null));
+    assert_eq!(result["running"], json!(null));
+    assert_eq!(result["output"], "one\ntwo");
+    assert_eq!(result["prompt"], "db>");
+
+    // Nothing is behind the cursor while it sleeps, so this is not the end.
+    let result = run(&mut agent, "echo a; sleep 2; echo b");
+    assert_eq!(result["completion"], "idle");
+    assert_eq!(result["output"], "a\nb");
+
+    let result = run(&mut agent, "printf 'Password: '; read -r x");
+    assert_eq!(result["completion"], "needs_input");
+    assert_eq!(result["prompt"], "Password:");
+    thread::sleep(Duration::from_millis(700));
+    let arguments = json!({ "command": "true", "pane": shell });
+    let error = agent.call("run_command", arguments).unwrap_err();
+    assert!(error.contains("password"), "{error}");
+    drop(events);
+}
+
+#[test]
 fn commands_run_in_a_tab_that_stays() {
     let (socket, client, events) = start("run");
     client
