@@ -1,0 +1,3 @@
+name = "aider"
+approval = ['\(Y\)es/\(N\)o.*:\s*$']
+input = ['^(\w+ )?> *$']

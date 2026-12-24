@@ -1,0 +1,3 @@
+name = "gemini"
+working = ['(?i)\besc to cancel\b']
+approval = ['^\W*(Allow execution|Apply this change|Do you want to proceed)\b.*\?']

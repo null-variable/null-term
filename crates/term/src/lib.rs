@@ -741,6 +741,22 @@ impl Terminal {
         lines.join("\n")
     }
 
+    /// The text on the screen, wherever the user has scrolled to.
+    pub fn screen(&mut self) -> String {
+        let start = self.history() as u32;
+        self.text(TextRange {
+            start: TextPoint {
+                line: start,
+                col: 0,
+            },
+            end: TextPoint {
+                line: start + u32::from(self.size.rows) - 1,
+                col: u16::MAX,
+            },
+            block: false,
+        })
+    }
+
     /// `since` 0 returns every row.
     pub fn frame(&self, since: FrameVersion) -> Frame {
         // A version from the future belongs to another terminal, so resend everything.

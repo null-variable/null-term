@@ -193,7 +193,7 @@ fn check(pane: &Pane, condition: &Condition, seen: &mut Option<u32>) -> Option<V
             }
         }
         Condition::AgentStates(states) => {
-            let status = agent_status(&pane.records.lock().unwrap());
+            let status = agent_status(&pane.activity.lock().unwrap());
             let state = status.map(|status| state_name(status.state));
             if let Some(state) = state.filter(|state| states.iter().any(|wanted| wanted == state)) {
                 return Some(json!({ "reason": "agent_state", "state": state }));

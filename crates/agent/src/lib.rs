@@ -1,5 +1,9 @@
 //! What the programs in a pane, such as coding agents, are doing.
 
+mod guess;
 mod report;
+mod rules;
 
+pub use guess::{Guess, Sign};
 pub use report::{Blocked, QUERY_REPLY, Records, Report, State, Status, is_query, parse, visible};
+pub use rules::Rules;

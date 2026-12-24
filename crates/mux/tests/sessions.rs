@@ -533,6 +533,43 @@ fn programs_report_their_status() {
 }
 
 #[test]
+fn agents_without_reports_are_judged_by_their_screen() {
+    let (socket, _mux) = start("guess", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let dir = std::env::temp_dir().join(format!("nt-guess-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Stands in for the agent: only the name of the program counts.
+    let agent = dir.join("claude");
+    let _ = std::fs::remove_file(&agent);
+    std::os::unix::fs::symlink("/bin/sh", &agent).unwrap();
+    let script = "stty -echo; echo 'Do you want to proceed?'; read x; \
+                  printf '\\033[2J\\033[Hesc to interrupt\\n'; read x; \
+                  printf '\\033]7501;state=done:app=demo\\007'; read x";
+    let pane = spawn(&client, &[agent.to_str().unwrap(), "-c", script]);
+    let next = || loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if let Event::AgentChanged { pane: from, agent } = event {
+            assert_eq!(from, pane);
+            let agent = agent.unwrap();
+            return (agent.state, agent.app.unwrap());
+        }
+    };
+    let enter = || {
+        let data = b"\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    assert_eq!(next(), (AgentState::Running, "claude".into()));
+    assert_eq!(next(), (AgentState::WaitingApproval, "claude".into()));
+    enter();
+    assert_eq!(next(), (AgentState::Running, "claude".into()));
+    wait_for_text(&client, pane, "interrupt");
+    enter();
+    // Its own report wins.
+    assert_eq!(next(), (AgentState::Done, "demo".into()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn new_shells_start_where_another_one_is() {
     let (socket, _mux) = start("cwd", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

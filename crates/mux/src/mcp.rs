@@ -238,7 +238,7 @@ impl Server {
                 let tab = tabs
                     .iter()
                     .find(|tab| tab.layout.panes().contains(&pane.id));
-                let agent = agent_status(&pane.records.lock().unwrap()).map(|status| {
+                let agent = agent_status(&pane.activity.lock().unwrap()).map(|status| {
                     json!({
                         "state": state_name(status.state),
                         "app": status.app,

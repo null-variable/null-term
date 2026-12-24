@@ -1,0 +1,3 @@
+name = "opencode"
+working = ['(?i)\besc (to )?interrupt\b']
+approval = ['(?i)\bpermission required\b']

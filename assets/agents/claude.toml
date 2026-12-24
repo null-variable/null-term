@@ -1,0 +1,3 @@
+name = "claude"
+working = ['(?i)\besc to interrupt\b']
+approval = ['^\W*(Do you want to|Would you like to) .*\?']

@@ -29,7 +29,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use term::TermEvent;
 
@@ -565,7 +565,7 @@ impl Mux {
                             host: pane.host.clone(),
                             ssh: pane.ssh.lock().unwrap().all(),
                             encoding: pane.encoding(),
-                            agent: agent_status(&pane.records.lock().unwrap()),
+                            agent: agent_status(&pane.activity.lock().unwrap()),
                             size: pane.term.lock().size(),
                         })
                         .collect(),
@@ -679,7 +679,18 @@ impl Mux {
             }
             Request::Input { pane, data } => {
                 let pane = self.pane(pane)?;
-                self.update_records(&pane, agent::Records::seen);
+                let is_busy = pane.is_busy();
+                self.update_activity(&pane, |activity| {
+                    if is_busy {
+                        activity.records.seen();
+                    } else {
+                        // Otherwise the results of the last program would hide the next one.
+                        activity.records = agent::Records::default();
+                    }
+                    if let Some(agent) = activity.guessed() {
+                        agent.guess.input(&data, Instant::now());
+                    }
+                });
                 pane.term.lock().note_input(&data);
                 pane.write(data);
                 Ok(Response::Ok)
@@ -846,10 +857,22 @@ impl Mux {
     }
 
     /// Publishes which program has a pane's terminal, if that is another one than before.
-    fn check_process(&self, pane: &Pane) {
+    /// `known` is the program that the last call has seen.
+    fn check_process(&self, pane: &Pane, known: &mut Option<(u32, String)>) {
         let Some(name) = pane.foreground_name() else {
             return;
         };
+        // The name changes too when a shell becomes the program that it starts.
+        let program = pane.foreground().map(|pid| (pid, name.clone()));
+        if *known != program {
+            *known = program;
+            let args = pane.foreground_args().unwrap_or_default();
+            let agent = agent::Rules::find(&args).map(|rules| pane::Agent {
+                rules,
+                guess: agent::Guess::new(Instant::now()),
+            });
+            self.update_activity(pane, |activity| activity.agent = agent);
+        }
         // One `ssh` may directly follow another.
         let ssh = (name == "ssh").then(|| pane.foreground_args()).flatten();
         let has_hops = pane.ssh.lock().unwrap().has_hops();
@@ -885,13 +908,31 @@ impl Mux {
         }
     }
 
-    /// Publishes what the agent in a pane does, if `change` makes a difference to that.
+    /// Looks at the screen of the agent in a pane. Returns when to do so again without output.
+    fn check_agent(&self, pane: &Pane, now: Instant) -> Option<Instant> {
+        let rules = pane.activity.lock().unwrap().guessed()?.rules;
+        let sign = rules.sign(&pane.term.lock().screen());
+        let mut next = None;
+        self.update_activity(pane, |activity| {
+            if let Some(agent) = activity.guessed() {
+                agent.guess.check(sign, now);
+                next = agent.guess.check_at();
+            }
+        });
+        next
+    }
+
     fn update_records(&self, pane: &Pane, change: impl FnOnce(&mut agent::Records)) {
+        self.update_activity(pane, |activity| change(&mut activity.records));
+    }
+
+    /// Publishes what the agent in a pane does, if `change` makes a difference to that.
+    fn update_activity(&self, pane: &Pane, change: impl FnOnce(&mut pane::Activity)) {
         // Held until the event is out, so that events come in the order of the changes.
-        let mut records = pane.records.lock().unwrap();
-        let old = agent_status(&records);
-        change(&mut records);
-        let agent = agent_status(&records);
+        let mut activity = pane.activity.lock().unwrap();
+        let old = agent_status(&activity);
+        change(&mut activity);
+        let agent = agent_status(&activity);
         if old != agent {
             let pane = pane.id;
             self.broadcast(Event::AgentChanged { pane, agent });
@@ -947,8 +988,8 @@ impl Mux {
     }
 }
 
-fn agent_status(records: &agent::Records) -> Option<AgentStatus> {
-    let status = records.most_urgent()?;
+fn agent_status(activity: &pane::Activity) -> Option<AgentStatus> {
+    let status = activity.status()?;
     let state = match status.state {
         agent::State::Idle => AgentState::Idle,
         agent::State::Working => AgentState::Running,

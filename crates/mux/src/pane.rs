@@ -28,6 +28,8 @@ const PACK_INTERVAL: Duration = Duration::from_secs(1);
 const PROCESS_CHECK: Duration = Duration::from_millis(100);
 /// Finds programs that take the terminal without printing anything.
 const QUIET_PROCESS_CHECK: Duration = Duration::from_secs(1);
+/// How often to look at the screen of an agent at most.
+const AGENT_CHECK: Duration = Duration::from_millis(250);
 /// Long enough for a program to save its work before it is told to end again.
 const CLOSE_RETRY: Duration = Duration::from_millis(500);
 const CLOSE_RETRIES: usize = 5;
@@ -74,8 +76,7 @@ pub struct Pane {
     pub ssh: Mutex<Ssh>,
     /// As last reported by the shell.
     pub cwd: Mutex<Option<PathBuf>>,
-    /// What the programs report about themselves.
-    pub records: Mutex<agent::Records>,
+    pub activity: Mutex<Activity>,
     /// The host the pane was opened for.
     pub host: Option<String>,
     /// See `Origin::stays`.
@@ -97,6 +98,40 @@ pub struct Pane {
     shell: Option<u32>,
     #[cfg(unix)]
     pid: Option<u32>,
+}
+
+/// What the programs in a pane do.
+#[derive(Default)]
+pub struct Activity {
+    /// What they report about themselves.
+    pub records: agent::Records,
+    /// The agent that has the terminal. Its screen only counts while there are no reports.
+    pub agent: Option<Agent>,
+}
+
+pub struct Agent {
+    pub rules: &'static agent::Rules,
+    pub guess: agent::Guess,
+}
+
+impl Activity {
+    pub fn status(&self) -> Option<agent::Status> {
+        let guessed = || {
+            let agent = self.agent.as_ref()?;
+            Some(agent::Status {
+                state: agent.guess.state(),
+                app: Some(agent.rules.name.clone()),
+                message: String::new(),
+            })
+        };
+        self.records.most_urgent().or_else(guessed)
+    }
+
+    /// The agent, if its screen counts.
+    pub fn guessed(&mut self) -> Option<&mut Agent> {
+        let has_reports = self.records.most_urgent().is_some();
+        self.agent.as_mut().filter(|_| !has_reports)
+    }
 }
 
 /// Where `ssh` leads from a pane.
@@ -231,7 +266,7 @@ impl Pane {
             process: Mutex::default(),
             ssh: Mutex::default(),
             cwd: Mutex::default(),
-            records: Mutex::default(),
+            activity: Mutex::default(),
             host,
             stays,
             ended: watch::Sender::new(ended),
@@ -322,7 +357,7 @@ impl Pane {
             process: self.process.lock().unwrap().clone(),
             ssh: self.ssh.lock().unwrap().clone(),
             cwd: self.cwd.lock().unwrap().clone(),
-            records: self.records.lock().unwrap().clone(),
+            records: self.activity.lock().unwrap().records.clone(),
             host: self.host.clone(),
             encoding: self.encoding(),
             default_encoding,
@@ -351,7 +386,7 @@ impl Pane {
         *pane.process.lock().unwrap() = saved.process;
         *pane.ssh.lock().unwrap() = saved.ssh;
         *pane.cwd.lock().unwrap() = saved.cwd;
-        *pane.records.lock().unwrap() = saved.records;
+        pane.activity.lock().unwrap().records = saved.records;
         let default = crate::coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
         let own = saved.encoding.as_deref().and_then(crate::coding::find);
         *pane.coding.lock().unwrap() = Coding::new(own, default);
@@ -392,6 +427,10 @@ impl Pane {
     /// Whether a password is being typed, as far as known.
     pub fn reads_secret(&self) -> bool {
         pty::reads_secret(&**self.master.lock().unwrap())
+    }
+
+    pub fn foreground(&self) -> Option<u32> {
+        pty::foreground(&**self.master.lock().unwrap())
     }
 
     pub fn foreground_name(&self) -> Option<String> {
@@ -564,10 +603,17 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
     let mut pack_at: Option<Instant> = None;
     let mut last_output = Instant::now();
     let mut check_at = last_output + QUIET_PROCESS_CHECK;
-    while output.take(
-        &mut bytes,
-        Some(pack_at.map_or(check_at, |at| at.min(check_at))),
-    ) {
+    let mut foreground = None;
+    let mut agent_at: Option<Instant> = None;
+    let mut agent_checked = last_output;
+    loop {
+        let deadline = [pack_at, agent_at]
+            .into_iter()
+            .flatten()
+            .fold(check_at, Instant::min);
+        if !output.take(&mut bytes, Some(deadline)) {
+            break;
+        }
         let Some(pane) = pane.upgrade() else { break };
         let now = Instant::now();
         if pack_at.is_some_and(|at| at <= now) {
@@ -575,7 +621,16 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
             pack_at = None;
         }
         if check_at <= now {
-            mux.check_process(&pane);
+            mux.check_process(&pane, &mut foreground);
+            // Input or a new agent may have changed when to look.
+            let next = pane
+                .activity
+                .lock()
+                .unwrap()
+                .guessed()
+                .and_then(|agent| agent.guess.check_at());
+            let next = next.map(|at| at.max(agent_checked + AGENT_CHECK));
+            agent_at = agent_at.into_iter().chain(next).min();
             // The latest output may be the echo of a command that has yet to start.
             let soon = last_output + PROCESS_CHECK;
             check_at = if soon > now {
@@ -584,10 +639,20 @@ fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
                 now + QUIET_PROCESS_CHECK
             };
         }
+        if agent_at.is_some_and(|at| at <= now) {
+            agent_checked = now;
+            let next = mux.check_agent(&pane, now);
+            agent_at = next.map(|at| at.max(now + AGENT_CHECK));
+        }
         if bytes.is_empty() {
             continue;
         }
         last_output = now;
+        if let Some(agent) = pane.activity.lock().unwrap().guessed() {
+            agent.guess.output(now);
+            let next = now.max(agent_checked + AGENT_CHECK);
+            agent_at = Some(agent_at.map_or(next, |at| at.min(next)));
+        }
         pack_at.get_or_insert(now + PACK_INTERVAL);
         check_at = check_at.min(now + PROCESS_CHECK);
         let text = pane.coding.lock().unwrap().decode(&bytes);
