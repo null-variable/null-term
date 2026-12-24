@@ -234,7 +234,7 @@ pub struct Window {
 pub enum Titlebar {
     /// The one of the system.
     Native,
-    /// The tab bar takes its place, always shown and at the top.
+    /// A bar of the app takes its place.
     Integrated,
     /// None, not even the window buttons.
     Hidden,
@@ -324,10 +324,6 @@ impl Pane {
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TabBar {
-    /// The same for all panes.
-    pub position: TabBarPosition,
-    /// The same for all panes.
-    pub width: TabWidth,
     /// Marks the tab whose focused pane has this setting. `auto` picks one of the theme's colors
     /// for each directory.
     #[schemars(schema_with = "tab_color_schema")]
@@ -341,29 +337,10 @@ pub struct TabBar {
 impl Default for TabBar {
     fn default() -> Self {
         Self {
-            position: TabBarPosition::Top,
-            width: TabWidth::Content,
             color: None,
             title: "{title}".into(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum TabBarPosition {
-    Top,
-    Bottom,
-    Hidden,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum TabWidth {
-    /// As wide as the title needs, up to a limit.
-    Content,
-    /// The tabs share the whole bar.
-    Full,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -1383,7 +1360,7 @@ mod tests {
             cursor = { shape = "bar", inactive_shape = "underline", thickness = 3, blink = true, blink_interval = 600, smooth = true }
             window = { padding = [0, 4.5], opacity = 0.9, blur = true, size = [800, 600], position = [10, 20], border = { width = 2, color = "#0a0b0c" }, titlebar = "integrated", padding_color = "#0b0c0d" }
             pane = { inactive_dim = 0.25, inactive_saturation = 0.5, divider = 3, divider_color = "#010203", focused_border = 2, focused_border_color = "#040506", title = "in {process}" }
-            tab_bar = { position = "bottom", width = "full", color = "#070809", title = "{process}: {title}" }
+            tab_bar = { color = "#070809", title = "{process}: {title}" }
             text = { minimum_contrast = 4.5, bold = "both", dim_opacity = 0.4 }
             background = { gradient_color = "#101112", gradient_angle = 45, image = "~/p.png", opacity = 0.5, fit = "tile", blur = 3, cell_opacity = 0.7 }
             command_blocks = { separator = 1.5, separator_color = "#0a0b0c", failed_color = "#0d0e0f", marker = "dot" }
@@ -1477,8 +1454,6 @@ mod tests {
                 marker: Marker::Dot,
             }
         );
-        assert_eq!(config.dark.tab_bar.position, TabBarPosition::Bottom);
-        assert_eq!(config.dark.tab_bar.width, TabWidth::Full);
         assert_eq!(config.dark.tab_bar.color, Some(TabColor::Fixed(0x070809)));
         // What a program puts in its title is not a template.
         let title = config.dark.tab_bar.title("{process} }{", "vim", None, None);

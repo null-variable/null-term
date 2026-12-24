@@ -5,7 +5,7 @@ use crate::{
     notifications,
     quick::{self, Order, Quick},
     update,
-    workspace::{DEFAULT_TITLE, TAB_BAR_HEIGHT, Workspace, spawn_shell},
+    workspace::{DEFAULT_TITLE, TITLE_BAR_HEIGHT, Workspace, spawn_shell},
 };
 use config::Titlebar;
 use futures::{
@@ -414,8 +414,8 @@ impl Windows {
 fn window_options(first: bool, cx: &App) -> (WindowOptions, Titlebar) {
     let titlebar = terminal_view::appearance(cx).window.titlebar;
     let is_native = titlebar == Titlebar::Native;
-    // In the middle of the tab bar.
-    let buttons = point(px(12.), px((TAB_BAR_HEIGHT - 14.) / 2.));
+    // In the middle of the title bar.
+    let buttons = point(px(12.), px((TITLE_BAR_HEIGHT - 14.) / 2.));
     let options = WindowOptions {
         window_bounds: first.then(|| WindowBounds::Windowed(first_bounds(cx))),
         titlebar: Some(TitlebarOptions {

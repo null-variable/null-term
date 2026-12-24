@@ -31,7 +31,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 42] = [
+const COMMANDS: [(&str, &str); 41] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -79,7 +79,6 @@ const COMMANDS: [(&str, &str); 42] = [
     ("theme::select", "Theme: Select"),
     ("theme::next", "Theme: Next"),
     ("theme::previous", "Theme: Previous"),
-    ("sidebar::toggle", "Sidebar: Toggle"),
     ("files::toggle", "File Panel: Toggle"),
     ("agent::toggle", "Agent Panel: Toggle"),
     ("settings::open", "Settings: Open"),
@@ -164,7 +163,6 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "theme::select" => Box::new(SelectTheme),
         "theme::next" => Box::new(NextTheme),
         "theme::previous" => Box::new(PreviousTheme),
-        "sidebar::toggle" => Box::new(ToggleSidebar),
         "files::toggle" => Box::new(ToggleFilePanel),
         "agent::toggle" => Box::new(ToggleAgentPanel),
         "settings::open" => Box::new(OpenSettings),

@@ -1,15 +1,13 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
-use super::{
-    Connect, PaneView, ToggleAgentPanel, ToggleFilePanel, TogglePalette, ToggleSidebar, Workspace,
-};
+use super::{Connect, PaneView, ToggleAgentPanel, ToggleFilePanel, TogglePalette, Workspace};
 use crate::{
     chrome::{Shades, aside, badge, button, dot, not_ready, section, side_item, text},
     palette::shortcut,
     settings,
 };
 use gpui::{
-    Action, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Action, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use mux_protocol::PaneId;
@@ -20,7 +18,7 @@ use std::{
 use terminal_view::{CopyCommandOutput, InsertCommand};
 
 pub const STATUS_BAR_HEIGHT: f32 = 26.;
-const SIDEBAR_WIDTH: f32 = 236.;
+pub const SIDEBAR_WIDTH: f32 = 236.;
 
 impl Workspace {
     /// The folder and branch of the focused pane, and the buttons for the panels.
@@ -51,12 +49,6 @@ impl Workspace {
             .children(folder)
             .children(self.branch.clone().map(|branch| format!("⎇ {branch}")))
             .child(toggle(
-                "toggle-sidebar",
-                "Sidebar",
-                self.sidebar,
-                Box::new(ToggleSidebar),
-            ))
-            .child(toggle(
                 "toggle-files",
                 "Files",
                 self.panel == Some(super::Panel::Files),
@@ -70,55 +62,108 @@ impl Workspace {
             ))
     }
 
+    fn pane_color(&self, pane: &PaneView, is_focused: bool, shades: &Shades, cx: &App) -> Hsla {
+        match pane.last_command {
+            _ if pane.attention => shades.yellow,
+            _ if settings::is_dangerous(&pane.program, cx) => shades.red,
+            Some((Some(code), _)) if code != 0 => shades.red,
+            _ if pane.program.host.is_some() => shades.green,
+            _ if is_focused => shades.accent,
+            _ => shades.dim,
+        }
+    }
+
+    /// The sessions of the window, and where new ones can go.
     pub(super) fn sidebar(
         &self,
         shades: &Shades,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let focused = self.focused_pane();
-        // In the order of the tabs, with the panes of one folder together.
-        let mut folders: Vec<(String, Vec<PaneId>)> = Vec::new();
-        for id in self.tabs.list().iter().flat_map(|tab| tab.layout.panes()) {
-            let Some(pane) = self.panes.get(&id) else {
-                continue;
-            };
-            let name = folder(pane);
-            match folders.iter_mut().find(|(known, _)| *known == name) {
-                Some((_, panes)) => panes.push(id),
-                None => folders.push((name, vec![id])),
-            }
-        }
         let mut items = Vec::new();
-        for (index, (name, panes)) in folders.into_iter().enumerate() {
-            let is_current = focused.is_some_and(|pane| panes.contains(&pane));
-            let first = panes[0];
+        let active = self.tabs.active().map(|tab| tab.id);
+        for (index, tab) in self.tabs.list().iter().enumerate() {
+            let is_active = Some(tab.id) == active;
+            let panes = tab.layout.panes();
+            let focused = self.panes.get(&tab.focused);
+            let danger = focused.is_some_and(|pane| settings::is_dangerous(&pane.program, cx));
+            let color = focused.and_then(|pane| {
+                let look = pane.view.read(cx).look();
+                let color = look.tab_bar.color?;
+                color.resolve(pane.program.cwd.as_deref(), &look.colors)
+            });
+            let line = color.map(|color| {
+                let line = div().absolute().left_0().top_0().bottom_0().w(px(2.));
+                line.bg(gpui::rgb(color))
+            });
+            let wants_attention = |id: &PaneId| self.panes.get(id).is_some_and(|p| p.attention);
+            let state = match focused {
+                _ if panes.iter().any(wants_attention) => shades.yellow,
+                Some(pane) => self.pane_color(pane, is_active, shades, cx),
+                None => shades.dim,
+            };
+            let (accent, all) = (shades.accent, panes.clone());
+            let close = text(12.5, shades.muted, "×")
+                .id(("close-tab", tab.id))
+                .debug_selector(move || format!("close-tab-{index}"))
+                .flex_none()
+                .hover(move |close| close.text_color(accent))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close(all.clone(), window, cx);
+                    cx.stop_propagation();
+                }));
             items.push(
-                side_item(("folder", index), is_current, false, shades)
-                    .child(text(12.5, shades.foreground, name).min_w_0().truncate())
-                    .child(aside(panes.len().to_string(), shades.muted))
+                side_item(("tab", tab.id), is_active, false, shades)
+                    .debug_selector(move || format!("tab-{index}"))
+                    .children(line)
+                    .child(dot(state))
+                    .child(
+                        text(12.5, shades.foreground, self.title(tab, cx))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .children(danger.then(|| badge("PROD", shades.red)))
+                    .children(
+                        focused.map(|pane| {
+                            aside(folder(pane), shades.muted).max_w(px(80.)).truncate()
+                        }),
+                    )
+                    .child(close)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.reveal(first, window, cx);
+                        this.activate(index, window, cx);
                     })),
             );
+            if panes.len() < 2 {
+                continue;
+            }
             for id in panes {
-                let pane = &self.panes[&id];
-                let color = match pane.last_command {
-                    _ if pane.attention => shades.yellow,
-                    Some((Some(code), _)) if code != 0 => shades.red,
-                    _ if Some(id) == focused => shades.accent,
-                    _ => shades.dim,
+                let Some(pane) = self.panes.get(&id) else {
+                    continue;
                 };
-                let label = pane_name(pane);
+                let color = self.pane_color(pane, is_active && id == tab.focused, shades, cx);
                 items.push(
                     side_item(("pane", id), false, true, shades)
                         .child(dot(color))
-                        .child(text(12.5, shades.foreground, label).min_w_0().truncate())
+                        .child(
+                            text(12.5, shades.foreground, pane_name(pane))
+                                .min_w_0()
+                                .truncate(),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.reveal(id, window, cx);
                         })),
                 );
             }
         }
+        let accent = shades.accent;
+        let new_tab = text(14., shades.muted, "+")
+            .id("new-tab")
+            .debug_selector(|| "new-tab".into())
+            .ml_auto()
+            .px(px(4.))
+            .cursor_pointer()
+            .hover(move |button| button.text_color(accent))
+            .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)));
         let hosts = self.hosts.iter().enumerate().map(|(index, host)| {
             let open = self
                 .panes
@@ -177,7 +222,12 @@ impl Workspace {
             .border_r_1()
             .border_color(shades.border)
             .overflow_y_scroll()
-            .child(section("Workspaces", shades))
+            .child(
+                section("Sessions", shades)
+                    .flex()
+                    .items_center()
+                    .child(new_tab),
+            )
             .children(items)
             .child(section("Hosts", shades))
             .children(hosts)
@@ -378,7 +428,8 @@ pub(super) fn pane_header(
         })
 }
 
-fn pane_name(pane: &PaneView) -> String {
+/// The name of its program, or else its title.
+pub(super) fn pane_name(pane: &PaneView) -> String {
     let program = &pane.program;
     [&program.name, &program.title]
         .into_iter()
