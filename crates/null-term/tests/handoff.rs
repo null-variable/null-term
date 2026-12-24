@@ -149,7 +149,8 @@ fn sessions_go_on_in_another_program() {
 
     // Still the same process, and it still ends when asked to.
     assert!(mux.0.try_wait().unwrap().is_none());
-    client.call(Request::Shutdown).unwrap();
+    // It may be gone before it has answered.
+    let _ = client.call(Request::Shutdown);
     let start = Instant::now();
     while mux.0.try_wait().unwrap().is_none() {
         assert!(start.elapsed() < PATIENCE, "the mux did not end");

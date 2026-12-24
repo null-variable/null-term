@@ -138,7 +138,7 @@ fn wait_for_end(mux: JoinHandle<()>) {
 #[test]
 fn session_survives_a_lost_gui_and_ends_on_shutdown() {
     let (socket, mux) = start("reattach", Duration::from_secs(60));
-    let (client, _) = attach(&socket);
+    let (client, events) = attach(&socket);
     let pane = spawn(&client, &["/bin/cat"]);
     client
         .call(Request::Input {
@@ -160,6 +160,8 @@ fn session_survives_a_lost_gui_and_ends_on_shutdown() {
         })
         .unwrap();
     drop(client);
+    // The mux ends only for its last GUI, so it has to know that this one is gone.
+    while events.recv_timeout(PATIENCE).unwrap().is_some() {}
 
     let (client, events) = attach(&socket);
     let Response::State { panes, windows, .. } = client.call(Request::GetState).unwrap() else {
