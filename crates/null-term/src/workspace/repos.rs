@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub(super) struct Repo {
     pub root: PathBuf,
     pub branch: Option<String>,
+    /// Whether it is a worktree that can be removed.
+    pub is_linked: bool,
     pub panes: Vec<PaneId>,
 }
 
@@ -23,6 +25,7 @@ pub(super) fn find(dirs: Vec<(PaneId, PathBuf)>) -> Vec<Repo> {
             None => repos.push(Repo {
                 root: root.into(),
                 branch: worktree::branch(root),
+                is_linked: worktree::is_linked(root),
                 panes: vec![pane],
             }),
         }
@@ -53,6 +56,7 @@ mod tests {
         let repo = |root, branch: &str, panes| Repo {
             root,
             branch: Some(branch.into()),
+            is_linked: false,
             panes,
         };
         let expected = [repo(two, "feat/x", vec![1, 3]), repo(one, "main", vec![2])];

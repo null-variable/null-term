@@ -102,6 +102,8 @@ pub const TITLE_BAR_HEIGHT: f32 = 40.;
 const QUICK_HEADER_HEIGHT: f32 = 28.;
 /// How long the window tells that a feature is not there yet.
 const TOAST_TIME: Duration = Duration::from_secs(3);
+/// How long the programs in a worktree have to end before it is removed.
+const END_TIME: Duration = Duration::from_secs(5);
 /// What the window buttons of macOS take of the title bar.
 const MAC_BUTTONS_WIDTH: f32 = 80.;
 /// What always stays free in the title bar to drag the window with.
@@ -1232,6 +1234,74 @@ impl Workspace {
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Asks first, then closes the panes of this window that are in the worktree and deletes it.
+    fn remove_worktree(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let dir = root.clone();
+            let check = async move { agent::worktree::has_changes(&dir) };
+            let result = match cx.background_executor().spawn(check).await {
+                Ok(has_changes) => {
+                    let detail = if has_changes {
+                        "It has changes that are not committed, which will be lost. Its tabs close, \
+                         and files that Git ignores are deleted too."
+                    } else {
+                        "Its tabs close, and files that Git ignores are deleted too. Its branch \
+                         stays."
+                    };
+                    let answer = this.update_in(cx, |this, window, cx| {
+                        this.asking = true;
+                        let title = format!("Remove the worktree {}?", short_path(&root));
+                        let answers = ["Remove", "Cancel"];
+                        window.prompt(PromptLevel::Warning, &title, Some(detail), &answers, cx)
+                    });
+                    let Ok(answer) = answer else { return };
+                    let answer = answer.await;
+                    let panes = this.update(cx, |this, _| {
+                        this.asking = false;
+                        let repo = this.repos.iter().find(|repo| repo.root == root);
+                        repo.map(|repo| repo.panes.clone()).unwrap_or_default()
+                    });
+                    let (Ok(0), Ok(panes)) = (answer, panes) else {
+                        return;
+                    };
+                    let request = Request::ClosePanes {
+                        panes: panes.clone(),
+                        force: true,
+                    };
+                    let _ = this.update(cx, |this, _| this.client.request(request, |_| {}));
+                    // They could still write there, and Windows deletes no folder in use.
+                    let step = Duration::from_millis(50);
+                    let mut waited = Duration::ZERO;
+                    let is_open = |this: &mut Self, _: &mut Context<Self>| {
+                        panes.iter().any(|pane| this.panes.contains_key(pane))
+                    };
+                    while waited < END_TIME && this.update(cx, is_open).unwrap_or(false) {
+                        cx.background_executor().timer(step).await;
+                        waited += step;
+                    }
+                    if this.update(cx, is_open).unwrap_or(false) {
+                        Err(std::io::Error::other("A program in it does not end."))
+                    } else {
+                        // Without `has_changes`, git refuses if there are some by now.
+                        let remove =
+                            async move { agent::worktree::remove(&root, has_changes) };
+                        cx.background_executor().spawn(remove).await
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    let title = "Could not remove the worktree";
+                    let detail = error.to_string();
+                    // There is nothing to decide, so nobody waits for the answer.
+                    drop(window.prompt(PromptLevel::Warning, title, Some(&detail), &["OK"], cx));
+                });
+            }
+        })
+        .detach();
     }
 
     /// In place of the one of the system.
@@ -3559,13 +3629,41 @@ mod tests {
         cx.simulate_keystrokes("backspace backspace backspace backspace");
         cx.simulate_input("feat/x");
         cx.simulate_keystrokes("tab");
-        cx.simulate_input("git branch --show-current; exec cat");
+        cx.simulate_input(
+            r#"git branch --show-current; printf '\033]7;file://%s\007' "$PWD"; exec cat"#,
+        );
         cx.simulate_keystrokes("enter");
         wait_for(&workspace, cx, &[1, 1], (1, 0));
         assert!(!is_open(cx));
         assert!(dir.join("repo-worktrees/feat-x/.git").exists());
         let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
         wait_for_text(&client, pane, "feat/x", cx);
+
+        let tree = dir.join("repo-worktrees/feat-x");
+        std::fs::write(tree.join("new"), "text").unwrap();
+        for answer in ["Cancel", "Remove"] {
+            let remove = wait_for_part("remove-workspace-feat-x", cx);
+            assert!(cx.debug_bounds("remove-workspace-repo").is_none());
+            cx.simulate_click(remove.center(), Modifiers::none());
+            let start = Instant::now();
+            while !cx.has_pending_prompt() {
+                assert!(start.elapsed() < PATIENCE, "removing did not ask");
+                cx.run_until_parked();
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(tree.join("new").exists());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        }
+        let start = Instant::now();
+        while tree.exists() {
+            assert!(start.elapsed() < PATIENCE, "the worktree is still there");
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!cx.has_pending_prompt());
+        wait_for(&workspace, cx, &[1], (0, 0));
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

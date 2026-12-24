@@ -12,6 +12,18 @@ pub fn root(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|dir| dir.join(".git").exists())
 }
 
+/// Whether `root` is a worktree next to a repository, and not a repository or a submodule.
+pub fn is_linked(root: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(root.join(".git")) else {
+        return false;
+    };
+    let git = text
+        .strip_prefix("gitdir:")
+        .map(|dir| Path::new(dir.trim()));
+    git.and_then(Path::parent)
+        .is_some_and(|dir| dir.ends_with("worktrees"))
+}
+
 /// The branch that is checked out around `dir`, or the start of the commit.
 pub fn branch(dir: &Path) -> Option<String> {
     let root = root(dir)?;
@@ -125,6 +137,8 @@ mod tests {
         let head = dir.join("repo/.git/worktrees/tree/HEAD");
         fs::write(head, "0123456789abcdef\n").unwrap();
         assert_eq!(root(&tree), Some(&*tree));
+        assert!(is_linked(&tree));
+        assert!(!is_linked(&dir.join("repo")));
         assert_eq!(branch(&tree).as_deref(), Some("0123456"));
         fs::remove_dir_all(&dir).unwrap();
     }

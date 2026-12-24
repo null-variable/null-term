@@ -226,6 +226,21 @@ impl Workspace {
             let selector = format!("workspace-{name}");
             let branch = repo.branch.clone();
             let first = repo.panes[0];
+            let red = shades.red;
+            let remove = repo.is_linked.then(|| {
+                let root = repo.root.clone();
+                let selector = format!("remove-{selector}");
+                text(11., shades.dim, "Remove")
+                    .id(("remove-workspace", index))
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .hover(move |button| button.text_color(red))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // The row would go to its pane.
+                        cx.stop_propagation();
+                        this.remove_worktree(root.clone(), window, cx);
+                    }))
+            });
             side_item(("workspace", index), is_active, false, shades)
                 .debug_selector(move || selector)
                 .child(
@@ -239,6 +254,7 @@ impl Workspace {
                         .max_w(px(110.))
                         .truncate()
                 }))
+                .children(remove)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // Another of its panes may already have the focus.
                     if !is_active {
