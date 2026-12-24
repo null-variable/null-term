@@ -3660,6 +3660,7 @@ dependencies = [
  "encoding_rs",
  "getrandom 0.4.4",
  "ipc",
+ "jiff 1.1.1",
  "mux_protocol",
  "postcard",
  "pty",

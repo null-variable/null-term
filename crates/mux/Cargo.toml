@@ -10,6 +10,7 @@ agent.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true
 ipc.workspace = true
+jiff.workspace = true
 mux_protocol.workspace = true
 pty.workspace = true
 regex.workspace = true

@@ -2,6 +2,7 @@
 //!
 //! Lock order: never take the state lock while holding a pane's terminal lock.
 
+mod audit;
 mod coding;
 #[cfg(unix)]
 pub mod handoff;
@@ -43,6 +44,7 @@ struct Mux {
     socket: PathBuf,
     /// Where the shells find their scripts, if those could be written.
     scripts: Option<PathBuf>,
+    audit: audit::Log,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -326,6 +328,7 @@ fn run_mux(
         .ok();
     let mux = Arc::new(Mux {
         listener,
+        audit: audit::Log::new(socket.with_extension("audit.log")),
         socket,
         scripts,
         state: Mutex::new(state),

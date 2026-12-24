@@ -31,6 +31,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 interprocess = "2.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"
 memchr = "2"
 notify = "9"

@@ -5,7 +5,7 @@ mod output;
 mod run;
 mod watch;
 
-use crate::{Mux, NewPane, agent_status, pane::Pane, permission::Wanted};
+use crate::{Mux, NewPane, agent_status, audit::Record, pane::Pane, permission::Wanted};
 use ipc::Stream;
 use mux_protocol::{
     AgentState, Decision, Event, MuxError, PaneId, Policy, TextPoint, TextRange, WindowId,
@@ -194,6 +194,7 @@ impl Server {
         match tool {
             "list_panes" => {
                 let NoArguments {} = parse(arguments)?;
+                self.record_unasked("list_panes", self.pane);
                 Ok(self.list_panes())
             }
             "read_pane" => self.read_pane(parse(arguments)?).await,
@@ -205,10 +206,12 @@ impl Server {
             "close_pane" => self.close_pane(parse(arguments)?).await,
             "set_status" => {
                 self.set_status(&own, parse(arguments)?);
+                self.record_unasked("set_status", self.pane);
                 Ok(json!({}))
             }
             "notify" => {
                 let Notify { title, body } = parse(arguments)?;
+                self.record_unasked("notify", self.pane);
                 self.mux.broadcast(Event::Notify {
                     pane: self.pane,
                     title: line(&title),
@@ -272,6 +275,16 @@ impl Server {
         Ok(id)
     }
 
+    fn record(&self, tool: &'static str, pane: PaneId, detail: &str) -> Record<'_> {
+        let detail = output::mask(detail);
+        self.mux.audit.record(tool, self.pane, pane, detail)
+    }
+
+    /// For what agents may always do.
+    fn record_unasked(&self, tool: &'static str, pane: PaneId) {
+        self.record(tool, pane, "").end("allow", "default");
+    }
+
     /// Asks the user, unless the settings or an earlier answer decide. If it `is_risky`, only the
     /// settings can decide, and only against it.
     async fn permit(
@@ -281,16 +294,24 @@ impl Server {
         detail: String,
         is_risky: bool,
     ) -> Result<(), MuxError> {
+        let record = self.record(tool, pane, &detail);
         let policy = self.mux.state.lock().unwrap().settings.mcp.default_policy;
         let is_allowed = self.allowed.lock().unwrap().contains(&(tool, pane));
         match policy {
             Policy::Deny => {
+                record.end("deny", "settings");
                 return Err(MuxError::Denied {
                     reason: "the settings of null-term do not allow it".into(),
                 });
             }
-            Policy::Allow if !is_risky => return Ok(()),
-            Policy::Ask if is_allowed && !is_risky => return Ok(()),
+            Policy::Allow if !is_risky => {
+                record.end("allow", "settings");
+                return Ok(());
+            }
+            Policy::Ask if is_allowed && !is_risky => {
+                record.end("allow", "session");
+                return Ok(());
+            }
             Policy::Allow | Policy::Ask => {}
         }
         let wanted = Wanted {
@@ -306,6 +327,14 @@ impl Server {
                 reason: "the bridge disconnected".into(),
             })
         });
+        match &answer {
+            Ok(Decision::Deny) => record.end("deny", "user"),
+            Ok(Decision::AllowOnce) => record.end("allow_once", "user"),
+            Ok(Decision::AllowSession) => record.end("allow_session", "user"),
+            Err(MuxError::Timeout) => record.end("deny", "timeout"),
+            Err(MuxError::Busy { .. }) => record.end("deny", "too_many_requests"),
+            Err(_) => drop(record),
+        }
         match answer? {
             Decision::Deny => Err(MuxError::Denied {
                 reason: "the user did not allow it".into(),
@@ -335,6 +364,8 @@ impl Server {
                 (Some(start), Some(count)) => format!("Read {count} lines from line {start}"),
             };
             self.permit("read_pane", id, detail, false).await?;
+        } else {
+            self.record_unasked("read_pane", id);
         }
         if pane.reads_secret() {
             return Err(MuxError::Denied {

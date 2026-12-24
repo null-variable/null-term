@@ -60,6 +60,8 @@ impl Server {
                 Some(number) => format!("Read the output of command {number}"),
             };
             self.permit("get_command_blocks", id, detail, false).await?;
+        } else {
+            self.record_unasked("get_command_blocks", id);
         }
         let pane = self.mux.pane(id)?;
         if pane.reads_secret() {
@@ -106,6 +108,8 @@ impl Server {
         {
             let detail = format!("Watch the output for:\n{pattern}");
             self.permit("read_pane", id, detail, false).await?;
+        } else {
+            self.record_unasked("wait_for", id);
         }
 
         let deadline = Instant::now() + Duration::from_millis(limit);
@@ -115,6 +119,12 @@ impl Server {
             let pane = self.mux.pane(id)?;
             if let Some(mut result) = check(&pane, &condition, &mut seen) {
                 result["pane"] = id.into();
+                // The user allows reading the commands of other panes in "get_command_blocks".
+                if id != self.pane
+                    && let Some(result) = result.as_object_mut()
+                {
+                    result.remove("text");
+                }
                 return Ok(result);
             }
             drop(pane);

@@ -628,7 +628,9 @@ fn agents_follow_what_happens_in_panes() {
     let script = r"printf '\033]133;A\007$ make\n\033]133;C;cmdline_url=make\007API_TOKEN=hunter2\n'; \
         read x; printf '\033]133;D;2\007\033]133;A\007$ '; exec cat";
     let (own, token) = spawn(&client, &socket, script);
-    let (other, _) = spawn(&client, &socket, "echo ready; exec cat");
+    let script = r"printf '\033]133;A\007$ x\n\033]133;C;cmdline_url=private\007ready\n\033]133;D;5\007'; \
+        exec cat";
+    let (other, _) = spawn(&client, &socket, script);
     let mut agent = Agent::connect(&socket, &token);
     agent.wait_for_text("API_TOKEN");
 
@@ -682,6 +684,13 @@ fn agents_follow_what_happens_in_panes() {
     assert_eq!(agent.call("wait_for", done).unwrap()["state"], "done");
     assert!(waiting(&client).is_empty());
 
+    // Tells that a command of another pane ended, but not which.
+    let ended = json!({ "pane": other, "command_after": 0 });
+    let result = agent.call("wait_for", ended).unwrap();
+    assert_eq!(result["exit_code"], 5);
+    assert!(!result.to_string().contains("private"), "{result}");
+    assert!(waiting(&client).is_empty());
+
     // Other panes are up to the user.
     for (tool, arguments) in [
         ("get_command_blocks", json!({ "pane": other })),
@@ -696,6 +705,57 @@ fn agents_follow_what_happens_in_panes() {
             .unwrap();
         assert!(agent.result().unwrap_err().contains("denied"), "{tool}");
     }
+}
+
+#[test]
+fn calls_leave_a_record() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (socket, client, events) = start("audit");
+    let log = socket.with_extension("audit.log");
+    let _ = std::fs::remove_file(&log);
+    let (own, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    agent.call("list_panes", json!({})).unwrap();
+    let command = json!({ "command": "API_TOKEN=hunter2 true", "cwd": "/" });
+    agent.start("run_command", command.clone());
+    let (id, decision) = (next_request(&events).id, Decision::Deny);
+    client
+        .call(Request::DecidePermission { id, decision })
+        .unwrap();
+    agent.result().unwrap_err();
+    agent.start("run_command", command);
+    next_request(&events);
+    drop(agent);
+
+    let start = Instant::now();
+    let text = loop {
+        let text = std::fs::read_to_string(&log).unwrap();
+        if text.lines().count() == 3 {
+            break text;
+        }
+        assert!(start.elapsed() < PATIENCE, "{text}");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(!text.contains("hunter2"), "{text}");
+    let entries: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let expected = [
+        ("list_panes", "allow", "default"),
+        ("run_command", "deny", "user"),
+        ("run_command", "deny", "cancelled"),
+    ];
+    for (entry, (tool, decision, source)) in entries.iter().zip(expected) {
+        assert_eq!(entry["from"], own);
+        assert_eq!(entry["tool"], tool);
+        assert_eq!(entry["decision"], decision);
+        assert_eq!(entry["source"], source);
+    }
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::remove_file(log).unwrap();
 }
 
 #[test]
