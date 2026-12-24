@@ -975,12 +975,13 @@ impl Workspace {
         self.show_active(window, cx);
     }
 
-    fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Changes `host`, or makes a new one.
+    fn edit_host(&mut self, host: Option<Host>, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_form.is_some() {
             return;
         }
         let previous = window.focused(cx);
-        let view = cx.new(HostForm::new);
+        let view = cx.new(|cx| HostForm::new(host, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             let previous = this.host_form.take().and_then(|form| form.previous);
             if let Some(previous) = previous {
@@ -1481,7 +1482,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 this.toggle_palette(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &AddHost, window, cx| this.add_host(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &AddHost, window, cx| this.edit_host(None, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.select_theme(window, cx);
             }))
@@ -2388,6 +2391,28 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(!is_open(cx));
         wait_for(&workspace, cx, &[1], (0, 0));
+
+        // Those in the settings come first. The click does not connect as well.
+        click("edit-host-0", cx);
+        assert!(is_open(cx));
+        cx.simulate_input("2");
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        let host = workspace.read_with(cx, |this, _| this.hosts[0].clone());
+        assert_eq!(host.name, "nt-saved");
+        assert_eq!(host.argv(), ["ssh", "-p", "9999", "me@nt-web2"]);
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        click("edit-host-0", cx);
+        click("host-delete", cx);
+        assert!(is_open(cx));
+        click("host-delete", cx);
+        assert!(!is_open(cx));
+        let left = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            left.contains("# mine") && !left.contains("nt-saved"),
+            "{left}"
+        );
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

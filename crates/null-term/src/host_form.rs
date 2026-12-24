@@ -29,15 +29,33 @@ const HINTS: [&str; 4] = [
 pub struct HostForm {
     /// In the order of `LABELS`.
     inputs: [Entity<TextInput>; 4],
+    /// The host to change, as it was. Without one, this makes a new one.
+    old: Option<Host>,
+    /// Whether the next click on the button deletes the host.
+    deleting: bool,
     problem: Option<SharedString>,
 }
 
 impl EventEmitter<HostFormEvent> for HostForm {}
 
 impl HostForm {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(old: Option<Host>, cx: &mut Context<Self>) -> Self {
+        let texts = old.as_ref().map_or_else(Default::default, |host| {
+            [
+                host.target.clone().unwrap_or_else(|| host.name.clone()),
+                host.port.map(|port| port.to_string()).unwrap_or_default(),
+                host.name.clone(),
+                host.identity_file.clone().unwrap_or_default(),
+            ]
+        });
+        let inputs = HINTS.map(|hint| cx.new(|cx| TextInput::new(hint, cx)));
+        for (input, text) in inputs.iter().zip(texts) {
+            input.update(cx, |input, cx| input.set_text(text, cx));
+        }
         Self {
-            inputs: HINTS.map(|hint| cx.new(|cx| TextInput::new(hint, cx))),
+            inputs,
+            old,
+            deleting: false,
             problem: None,
         }
     }
@@ -57,11 +75,17 @@ impl HostForm {
                     .map_err(|_| "The port must be a number from 1 to 65535")?,
             ),
         };
-        let mut host = Host::named(if name.is_empty() {
+        let name = if name.is_empty() {
             target.clone()
         } else {
             name
-        });
+        };
+        // Keeps what the form does not show.
+        let mut host = self
+            .old
+            .clone()
+            .unwrap_or_else(|| Host::named(name.clone()));
+        host.name = name;
         host.target = (host.name != target).then_some(target);
         host.port = port;
         host.identity_file = (!key.is_empty()).then_some(key);
@@ -70,7 +94,8 @@ impl HostForm {
 
     fn save(&mut self, connect: bool, cx: &mut Context<Self>) {
         let saved = self.host(cx).and_then(|host| {
-            settings::save_host(&host, cx)?;
+            let replaced = self.old.as_ref().map(|host| host.name.as_str());
+            settings::save_host(&host, replaced, cx)?;
             Ok(host)
         });
         match saved {
@@ -81,6 +106,22 @@ impl HostForm {
                 cx.notify();
             }
         }
+    }
+
+    /// Asks once more before it does.
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = &self.old else {
+            return;
+        };
+        if !self.deleting {
+            self.deleting = true;
+        } else {
+            match settings::remove_host(&host.name, cx) {
+                Ok(()) => cx.emit(HostFormEvent::Close),
+                Err(problem) => self.problem = Some(problem.into()),
+            }
+        }
+        cx.notify();
     }
 
     /// Wraps around at both ends.
@@ -134,6 +175,24 @@ impl Render for HostForm {
                         .child(div().h(px(20.)).child(input.clone())),
                 )
         });
+        let title = match self.old {
+            Some(_) => "Edit SSH Connection",
+            None => "New SSH Connection",
+        };
+        // One in `~/.ssh/config` is not for null-term to delete.
+        let is_saved = (self.old.as_ref()).is_some_and(|host| settings::has_host(&host.name, cx));
+        let delete = is_saved.then(|| {
+            let label = if self.deleting {
+                "Really Delete"
+            } else {
+                "Delete"
+            };
+            button("host-delete", label, &shades)
+                .debug_selector(|| "host-delete".into())
+                .text_color(shades.red)
+                .mr_auto()
+                .on_click(cx.listener(|this, _, _, cx| this.delete(cx)))
+        });
         let problem = self.problem.clone();
         let problem = problem.map(|problem| text(12., shades.red, problem));
         let form = div()
@@ -152,7 +211,7 @@ impl Render for HostForm {
             .text_color(shades.foreground)
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(Self::on_key_down))
-            .child(text(14., shades.foreground, "New SSH Connection"))
+            .child(text(14., shades.foreground, title))
             .children(fields)
             .child(text(
                 11.5,
@@ -165,6 +224,7 @@ impl Render for HostForm {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
+                    .children(delete)
                     .child(
                         button("host-cancel", "Cancel", &shades)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(HostFormEvent::Close))),

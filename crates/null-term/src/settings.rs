@@ -181,14 +181,32 @@ fn save(change: impl FnOnce(&Path) -> Result<Config, String>, cx: &mut App) -> b
     is_saved
 }
 
+/// Puts the host in the place of the one named `replaced`, if the settings have that.
+pub fn save_host(host: &Host, replaced: Option<&str>, cx: &mut App) -> Result<(), String> {
+    change_hosts(|dir| config::save_host(dir, host, replaced), cx)
+}
+
+pub fn remove_host(name: &str, cx: &mut App) -> Result<(), String> {
+    change_hosts(|dir| config::remove_host(dir, name), cx)
+}
+
 /// The error is for whoever asked, as the settings in use stay as they are.
-pub fn save_host(host: &Host, cx: &mut App) -> Result<(), String> {
+fn change_hosts(
+    change: impl FnOnce(&Path) -> Result<Config, String>,
+    cx: &mut App,
+) -> Result<(), String> {
     let Some(settings) = cx.try_global::<Settings>() else {
         return Err("The settings are not available".into());
     };
-    let config = config::save_host(&settings.dir, host)?;
+    let config = change(&settings.dir)?;
     update(Ok(config), cx);
     Ok(())
+}
+
+/// Whether the settings have the host, and not only `~/.ssh/config`.
+pub fn has_host(name: &str, cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_some_and(|settings| settings.config.hosts.iter().any(|host| host.name == name))
 }
 
 /// Saves the theme that is `step` places after the one in use, passing over any with a mistake.

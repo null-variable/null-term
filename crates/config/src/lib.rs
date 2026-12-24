@@ -24,7 +24,7 @@ use std::{
 };
 pub use theme::{Colors, contrast, desaturate, mix, themes};
 use toml::{Table, Value};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, TomlError};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, TableLike, TomlError};
 
 /// The name of the file with the settings.
 pub const FILE: &str = "config.toml";
@@ -1048,9 +1048,14 @@ pub fn save_theme(dir: &Path, name: &str, dark: bool) -> Result<Config, String> 
     save(dir, with_theme(&read(dir)?, name, dark)?)
 }
 
-/// Adds a host to the file, unless the settings would have a mistake.
-pub fn save_host(dir: &Path, host: &Host) -> Result<Config, String> {
-    save(dir, with_host(&read(dir)?, host)?)
+/// Puts a host in the file, unless the settings would have a mistake. It takes the place of the
+/// one named `replaced`, if the file has that.
+pub fn save_host(dir: &Path, host: &Host, replaced: Option<&str>) -> Result<Config, String> {
+    save(dir, with_host(&read(dir)?, host, replaced)?)
+}
+
+pub fn remove_host(dir: &Path, name: &str) -> Result<Config, String> {
+    save(dir, without_host(&read(dir)?, name)?)
 }
 
 /// Changes what programs write and read in the file, unless the settings would have a mistake.
@@ -1116,7 +1121,65 @@ fn document(text: &str) -> Result<DocumentMut, String> {
 }
 
 /// Leaves everything else in the file as it is, with the comments.
-fn with_host(text: &str, host: &Host) -> Result<String, String> {
+fn with_host(text: &str, host: &Host, replaced: Option<&str>) -> Result<String, String> {
+    let mut file = document(text)?;
+    let hosts = file
+        .entry("hosts")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+    let is_replaced = |table: &dyn TableLike| replaced.is_some() && host_name(table) == replaced;
+    match hosts {
+        Item::ArrayOfTables(hosts) => {
+            let index = hosts.iter().position(|table| is_replaced(table));
+            match index.and_then(|index| hosts.get_mut(index)) {
+                Some(table) => fill_host(table, host),
+                None => {
+                    let mut table = toml_edit::Table::new();
+                    fill_host(&mut table, host);
+                    hosts.push(table);
+                }
+            }
+        }
+        Item::Value(toml_edit::Value::Array(hosts)) => {
+            let index = hosts.iter().position(|host| {
+                host.as_inline_table()
+                    .is_some_and(|table| is_replaced(table))
+            });
+            let old = index.and_then(|index| hosts.get_mut(index));
+            match old.and_then(|host| host.as_inline_table_mut()) {
+                Some(table) => fill_host(table, host),
+                None => {
+                    let mut table = InlineTable::new();
+                    fill_host(&mut table, host);
+                    hosts.push(table);
+                }
+            }
+        }
+        _ => return Err(format!("{FILE}: the hosts must be a list")),
+    }
+    Ok(file.to_string())
+}
+
+/// Leaves everything else in the file as it is, with the comments.
+fn without_host(text: &str, name: &str) -> Result<String, String> {
+    let mut file = document(text)?;
+    match file.get_mut("hosts") {
+        Some(Item::ArrayOfTables(hosts)) => {
+            hosts.retain(|table| host_name(table) != Some(name));
+        }
+        Some(Item::Value(toml_edit::Value::Array(hosts))) => hosts.retain(|host| {
+            host.as_inline_table()
+                .is_none_or(|table| host_name(table) != Some(name))
+        }),
+        _ => {}
+    }
+    Ok(file.to_string())
+}
+
+fn host_name(table: &dyn TableLike) -> Option<&str> {
+    table.get("name")?.as_str()
+}
+
+fn fill_host(table: &mut dyn TableLike, host: &Host) {
     let Host {
         name,
         kind: HostKind::Ssh,
@@ -1128,38 +1191,30 @@ fn with_host(text: &str, host: &Host) -> Result<String, String> {
         danger,
         tags,
     } = host;
-    let mut table = toml_edit::Table::new();
-    table.insert("name", toml_edit::value(name));
-    let texts = [
-        ("target", target),
-        ("identity_file", identity_file),
-        ("directory", directory),
-        ("command", command),
+    let text = |text: &Option<String>| text.as_ref().map(toml_edit::Value::from);
+    let values = [
+        ("name", Some(name.into())),
+        ("target", text(target)),
+        ("identity_file", text(identity_file)),
+        ("directory", text(directory)),
+        ("command", text(command)),
+        ("port", port.map(|port| i64::from(port.get()).into())),
+        ("danger", danger.then(|| true.into())),
+        (
+            "tags",
+            (!tags.is_empty()).then(|| Array::from_iter(tags).into()),
+        ),
     ];
-    for (key, text) in texts {
-        if let Some(text) = text {
-            table.insert(key, toml_edit::value(text));
+    for (key, value) in values {
+        let Some(mut value) = value else {
+            table.remove(key);
+            continue;
+        };
+        if let Some(old) = table.get(key).and_then(Item::as_value) {
+            *value.decor_mut() = old.decor().clone();
         }
+        table.insert(key, Item::Value(value));
     }
-    if let Some(port) = port {
-        table.insert("port", toml_edit::value(i64::from(port.get())));
-    }
-    if *danger {
-        table.insert("danger", toml_edit::value(true));
-    }
-    if !tags.is_empty() {
-        table.insert("tags", toml_edit::value(Array::from_iter(tags)));
-    }
-    let mut file = document(text)?;
-    let hosts = file
-        .entry("hosts")
-        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
-    match hosts {
-        Item::ArrayOfTables(hosts) => hosts.push(table),
-        Item::Value(toml_edit::Value::Array(hosts)) => hosts.push(table.into_inline_table()),
-        _ => return Err(format!("{FILE}: the hosts must be a list")),
-    }
-    Ok(file.to_string())
 }
 
 /// Leaves everything else in the file as it is, with the comments.
@@ -1877,14 +1932,14 @@ mod tests {
         host.tags = vec!["prod".into()];
         let added = "[[hosts]]\nname = \"web\"\ntarget = \"me@10.0.0.1\"\nport = 2222\n\
                      tags = [\"prod\"]\n";
-        assert_eq!(with_host("", &host).unwrap(), added);
+        assert_eq!(with_host("", &host, None).unwrap(), added);
         for before in [
             "# mine\nterminal.scrollback = 5 # few\n",
             "[terminal]\nscrollback = 5\n",
             "[[hosts]]\nname = \"db\" # old\n\n[terminal]\nscrollback = 5\n",
             "hosts = [{ name = \"db\" }] # all\nterminal.scrollback = 5\n",
         ] {
-            let after = with_host(before, &host).unwrap();
+            let after = with_host(before, &host, None).unwrap();
             let config = resolve(&after, Path::new("")).unwrap();
             assert_eq!(config.hosts.last(), Some(&host), "{after}");
             assert_eq!(config.terminal.scrollback, 5, "{after}");
@@ -1892,16 +1947,45 @@ mod tests {
                 assert!(after.contains(comment.1), "{after}");
             }
         }
-        assert!(with_host("hosts = 3", &host).is_err());
+        assert!(with_host("hosts = 3", &host, None).is_err());
 
         let dir = env::temp_dir().join(format!("nt-config-host-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let saved = save_host(&dir, &host).unwrap();
+        let saved = save_host(&dir, &host, None).unwrap();
         assert_eq!(load(&dir), Ok(saved));
-        let error = save_host(&dir, &host).unwrap_err();
+        let error = save_host(&dir, &host, None).unwrap_err();
         assert!(error.contains("two hosts"), "{error}");
         assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), added);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hosts_are_changed_and_removed_in_place() {
+        let mut host = Host::named("web".into());
+        host.target = Some("me@new".into());
+        for (before, changed, removed) in [
+            (
+                "[[hosts]]\nname = \"old\" # mine\nport = 22\n\n[[hosts]]\nname = \"db\" # keep\n",
+                "[[hosts]]\nname = \"web\" # mine\ntarget = \"me@new\"\n\n[[hosts]]\nname = \"db\" # keep\n",
+                "\n[[hosts]]\nname = \"db\" # keep\n",
+            ),
+            (
+                "hosts = [{ name = \"old\", port = 22 }, { name = \"db\" }] # all\n",
+                "hosts = [{ name = \"web\", target = \"me@new\" }, { name = \"db\" }] # all\n",
+                "hosts = [ { name = \"db\" }] # all\n",
+            ),
+        ] {
+            assert_eq!(with_host(before, &host, Some("old")).unwrap(), changed);
+            assert_eq!(without_host(before, "old").unwrap(), removed);
+            assert_eq!(without_host(before, "none").unwrap(), before);
+            // One that only `~/.ssh/config` has is added.
+            let added = with_host(before, &host, Some("none")).unwrap();
+            assert_eq!(resolve(&added, Path::new("")).unwrap().hosts.len(), 3);
+            // The name of another host is refused.
+            let taken = with_host(before, &Host::named("db".into()), Some("old")).unwrap();
+            assert!(resolve(&taken, Path::new("")).is_err());
+        }
+        assert_eq!(without_host("# mine\n", "old").unwrap(), "# mine\n");
     }
 
     #[test]

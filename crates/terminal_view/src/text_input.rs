@@ -44,6 +44,11 @@ impl TextInput {
         &self.text
     }
 
+    pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.text = text;
+        self.changed(cx);
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(TextChanged);
         cx.notify();

@@ -248,6 +248,17 @@ impl Workspace {
                 shades.muted
             };
             let connect = Connect(host.clone());
+            let edited = host.clone();
+            let edit = text(11., shades.dim, "Edit")
+                .id(("edit-host", index))
+                .debug_selector(move || format!("edit-host-{index}"))
+                .flex_none()
+                .hover(move |button| button.text_color(accent))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The row would connect.
+                    cx.stop_propagation();
+                    this.edit_host(Some(edited.clone()), window, cx);
+                }));
             side_item(("host", index), false, false, shades)
                 .child(dot(color))
                 .child(
@@ -256,6 +267,7 @@ impl Workspace {
                         .truncate(),
                 )
                 .child(aside(kind, kind_color))
+                .child(edit)
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(connect.boxed_clone(), cx);
                 })
@@ -267,7 +279,7 @@ impl Workspace {
             .px(px(4.))
             .cursor_pointer()
             .hover(move |button| button.text_color(accent))
-            .on_click(cx.listener(|this, _, window, cx| this.add_host(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.edit_host(None, window, cx)));
         let no_hosts = self.hosts.is_empty().then(|| {
             text(12., shades.muted, "No saved connections")
                 .px(px(16.))
