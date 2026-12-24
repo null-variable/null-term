@@ -2,6 +2,7 @@
 
 mod control;
 mod output;
+mod resources;
 mod run;
 mod watch;
 
@@ -15,10 +16,12 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-        Tool, ToolAnnotations,
+        JsonObject, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
+        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
+        ServerCapabilities, ServerConfig, SubscribeRequestParams, SubscriptionFilter, Tool,
+        ToolAnnotations, UnsubscribeRequestParams,
     },
-    service::RequestContext,
+    service::{RequestContext, SubscriptionContext},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -75,15 +78,19 @@ pub fn serve(mux: Arc<Mux>, subject: Subject, revoked: CancellationToken, stream
     });
     runtime.block_on(async {
         let allowed = Mutex::default();
-        let service = Server {
+        let service = Arc::new(Server {
             mux,
             subject,
             revoked,
             allowed,
             opened: Mutex::default(),
             hung_up,
-        };
-        if let Ok(running) = service.serve(server).await {
+            watched: Mutex::default(),
+        });
+        if let Ok(running) = service.clone().serve(server).await {
+            let peer = running.peer().clone();
+            // Ends with the runtime.
+            tokio::spawn(async move { service.tell_changes(peer).await });
             let _ = running.waiting().await;
         }
     });
@@ -101,6 +108,8 @@ struct Server {
     opened: Mutex<HashSet<PaneId>>,
     /// Cancelled once the bridge is gone. The library lets calls go on for some seconds more.
     hung_up: CancellationToken,
+    /// See `tell_changes`.
+    watched: Mutex<Vec<resources::Watched>>,
 }
 
 pub fn disabled() -> MuxError {
@@ -111,18 +120,22 @@ pub fn disabled() -> MuxError {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("null-term", env!("CARGO_PKG_VERSION")))
-            .with_instructions(match &self.subject {
-                Subject::Pane(pane) => {
-                    format!("Tools for the terminal that you run in. Your own pane is {pane}.")
-                }
-                Subject::Client(_) => {
-                    "Tools for the terminal null-term. You run outside of it and \
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build(),
+        )
+        .with_server_info(Implementation::new("null-term", env!("CARGO_PKG_VERSION")))
+        .with_instructions(match &self.subject {
+            Subject::Pane(pane) => {
+                format!("Tools for the terminal that you run in. Your own pane is {pane}.")
+            }
+            Subject::Client(_) => "Tools for the terminal null-term. You run outside of it and \
                                        have no pane of your own, so always name one."
-                        .into()
-                }
-            })
+                .into(),
+        })
     }
 
     async fn list_tools(
@@ -139,23 +152,81 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let arguments = request.arguments.unwrap_or_default();
-        let call = self.call(&request.name, arguments);
-        let call = self.revoked.run_until_cancelled(call);
-        let denied = |reason: &str| {
-            Err(MuxError::Denied {
-                reason: reason.into(),
-            })
-        };
-        let result = match context.ct.run_until_cancelled(call).await {
-            Some(Some(result)) => result,
-            Some(None) => denied("the user no longer allows you to use null-term"),
-            None => denied("the call was cancelled"),
-        };
+        let result = self.call_until(&request.name, arguments, &context.ct).await;
         let result = match result {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
         Ok(result.into())
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(self.resources()))
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        let templates = resources::templates();
+        Ok(ListResourceTemplatesResult::with_all_items(templates))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        Ok(self.read(request.uri, &context.ct).await?.into())
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        let uris = requested.resource_subscriptions.iter().flatten();
+        let uris = uris.filter(|uri| self.watch(uri).is_some());
+        let uris = uris.take(resources::MAX_WATCHED).cloned();
+        let filter = SubscriptionFilter::builder();
+        Some(filter.resource_subscriptions(uris).build())
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let changes = self.stream_changes(&context);
+        let ct = &context.request_context().ct;
+        ct.run_until_cancelled(changes).await;
+        Ok(())
+    }
+
+    async fn subscribe(
+        &self,
+        request: SubscribeRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        let resource = self.watch(&request.uri);
+        let resource = resource.ok_or_else(|| resources::unknown(&request.uri))?;
+        let mut watched = self.watched.lock().unwrap();
+        watched.retain(|other| other.uri != request.uri);
+        if watched.len() >= resources::MAX_WATCHED {
+            return Err(ErrorData::invalid_request("too many subscriptions", None));
+        }
+        watched.push(resource);
+        Ok(())
+    }
+
+    async fn unsubscribe(
+        &self,
+        request: UnsubscribeRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        let mut watched = self.watched.lock().unwrap();
+        watched.retain(|other| other.uri != request.uri);
+        Ok(())
     }
 }
 
@@ -200,6 +271,27 @@ struct Notify {
 }
 
 impl Server {
+    /// Also ends once the user takes the token back.
+    async fn call_until(
+        &self,
+        tool: &str,
+        arguments: JsonObject,
+        cancelled: &CancellationToken,
+    ) -> Result<Value, MuxError> {
+        let call = self.call(tool, arguments);
+        let call = self.revoked.run_until_cancelled(call);
+        let denied = |reason: &str| {
+            Err(MuxError::Denied {
+                reason: reason.into(),
+            })
+        };
+        match cancelled.run_until_cancelled(call).await {
+            Some(Some(result)) => result,
+            Some(None) => denied("the user no longer allows you to use null-term"),
+            None => denied("the call was cancelled"),
+        }
+    }
+
     async fn call(&self, tool: &str, arguments: JsonObject) -> Result<Value, MuxError> {
         // The token is worth nothing once its pane has closed.
         let own = self.own().map(|pane| self.mux.pane(pane)).transpose()?;

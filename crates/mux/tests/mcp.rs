@@ -244,6 +244,73 @@ fn agents_read_their_own_pane_unasked() {
 }
 
 #[test]
+fn resources_are_read_like_with_the_tools() {
+    let (socket, client, events) = start("resources");
+    let script = r#"printf '\033]133;A\007$ x\n\033]133;C\007API_TOKEN=hunter2\n\033]133;D;3\007'; exec cat"#;
+    let (own, token) = spawn(&client, &socket, script);
+    let (other, _) = spawn(&client, &socket, "echo other; exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    agent.wait_for_text("API_TOKEN");
+    let screen = |pane| format!("null-term://pane/{pane}/screen");
+
+    let list = agent.request("resources/list", json!({}));
+    let uris: Vec<_> = list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(uris, [screen(own), screen(other)]);
+
+    let read = agent.request("resources/read", json!({ "uri": screen(own) }));
+    let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("API_TOKEN=[masked]"), "{text}");
+    let block = format!("null-term://pane/{own}/blocks/1");
+    let read = agent.request("resources/read", json!({ "uri": block }));
+    let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    let block: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(block["exit_code"], 3);
+    assert_eq!(block["output"], "API_TOKEN=[masked]");
+
+    for wrong in [
+        screen(999),
+        format!("null-term://pane/{own}/blocks/99"),
+        format!("null-term://pane/{own}/other"),
+        "file:///etc/passwd".into(),
+    ] {
+        let read = agent.request("resources/read", json!({ "uri": wrong }));
+        assert!(read["error"].is_object(), "{wrong}");
+        let watch = agent.request("resources/subscribe", json!({ "uri": wrong }));
+        assert!(wrong.contains("/blocks/") || watch["error"].is_object());
+    }
+
+    // The user is asked for other panes.
+    agent.next_id += 1;
+    let (id, params) = (agent.next_id, json!({ "uri": screen(other) }));
+    let read = json!({ "jsonrpc": "2.0", "id": id, "method": "resources/read", "params": params });
+    agent.send(read);
+    let request = next_request(&events);
+    assert_eq!(request.pane, Some(other));
+    let (id, decision) = (request.id, Decision::Deny);
+    client
+        .call(Request::DecidePermission { id, decision })
+        .unwrap();
+    let mut line = String::new();
+    agent.stream.read_line(&mut line).unwrap();
+    assert!(line.contains("did not allow"), "{line}");
+
+    let watch = agent.request("resources/subscribe", json!({ "uri": screen(other) }));
+    assert!(watch["error"].is_null(), "{watch}");
+    let (pane, data) = (other, "typed".into());
+    client.call(Request::Input { pane, data }).unwrap();
+    line.clear();
+    agent.stream.read_line(&mut line).unwrap();
+    let changed: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(changed["method"], "notifications/resources/updated");
+    assert_eq!(changed["params"]["uri"], screen(other));
+}
+
+#[test]
 fn passwords_being_typed_keep_the_pane_closed() {
     let (socket, client, _events) = start("password");
     let (_, token) = spawn(&client, &socket, "stty -echo; exec cat");

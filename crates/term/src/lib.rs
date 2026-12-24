@@ -313,6 +313,11 @@ impl Terminal {
         modes(*self.term.mode())
     }
 
+    /// Goes up with every change.
+    pub fn version(&self) -> FrameVersion {
+        self.version
+    }
+
     /// Those on the screen and above it, counted like those of a `TextPoint`.
     pub fn line_count(&self) -> usize {
         self.history() + self.size.rows as usize
