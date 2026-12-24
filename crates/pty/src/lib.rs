@@ -35,6 +35,35 @@ pub enum Program<'a> {
         /// Where `integration::install` put the scripts, unless the shell should run without.
         scripts: Option<&'a Path>,
     },
+    /// One command line for the shell at `path`, or for the user's login shell.
+    Script {
+        path: Option<String>,
+        script: String,
+    },
+}
+
+/// Runs as a login shell, as apps started from the desktop lack much of the user's `PATH`.
+fn script_command(path: Option<String>, script: String) -> CommandBuilder {
+    #[cfg(unix)]
+    let path = path.unwrap_or_else(|| CommandBuilder::new_default_prog().get_shell());
+    // cmd.exe has its own rules for quotes, so it would not get every command unchanged.
+    #[cfg(not(unix))]
+    let path = path
+        .filter(|path| integration::shell_name(path) != "cmd")
+        .unwrap_or_else(|| "powershell.exe".into());
+    let args: &[&str] = match &*integration::shell_name(&path) {
+        "pwsh" | "powershell" if cfg!(windows) => &["-NoLogo", "-Command"],
+        // These take `-l` only alone.
+        "csh" | "tcsh" => &["-c"],
+        _ => &["-l", "-c"],
+    };
+    let mut command = CommandBuilder::new(&path);
+    command.args(args);
+    command.arg(script);
+    if cfg!(unix) {
+        command.env("SHELL", path);
+    }
+    command
 }
 
 pub fn spawn(
@@ -49,6 +78,7 @@ pub fn spawn(
             anyhow::ensure!(!argv.is_empty(), "command is empty");
             CommandBuilder::from_argv(argv.into_iter().map(Into::into).collect())
         }
+        Program::Script { path, script } => script_command(path, script),
         Program::Shell { path, scripts: dir } => {
             scripts = dir;
             match path {

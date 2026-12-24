@@ -132,10 +132,18 @@ pub fn request_card(
         .child(text(
             12.,
             shades.muted,
-            format!("The agent in pane {} wants to use this pane.", request.from),
+            if request.from == request.pane {
+                "The agent in this pane wants to run this in a new tab.".into()
+            } else {
+                format!("The agent in pane {} wants to use this pane.", request.from)
+            },
         ))
         .child(
             text(12., shades.foreground, request.detail.clone())
+                .id("permission-detail")
+                // The answers stay in view below a long command.
+                .max_h(px(180.))
+                .overflow_y_scroll()
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(6.))

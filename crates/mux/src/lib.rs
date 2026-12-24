@@ -260,6 +260,22 @@ impl State {
     }
 }
 
+struct NewPane {
+    target: SpawnTarget,
+    run: Run,
+    cwd: Option<PathBuf>,
+    host: Option<String>,
+    env: Vec<(String, String)>,
+    size: GridSize,
+}
+
+enum Run {
+    Shell,
+    Command(Vec<String>),
+    /// A command line for the shell. Its pane stays to show the output.
+    Script(String),
+}
+
 struct Client {
     role: ClientRole,
     // shortcut: unbounded, so a stuck client that never reads can pile up title changes.
@@ -587,51 +603,22 @@ impl Mux {
                 cwd,
                 cwd_from,
                 host,
-                mut env,
+                env,
                 size,
             } => {
-                check_size(size)?;
-                match target {
-                    SpawnTarget::NewTab { window } => {
-                        self.state.lock().unwrap().check_window(window)?;
-                    }
-                    SpawnTarget::Split { pane, ratio, .. } => {
-                        self.pane(pane)?;
-                        check_ratio(ratio)?;
-                    }
-                }
-                let id = self.state.lock().unwrap().next_id();
-                let token = new_token()?;
-                env.push((ipc::PANE_ENV.into(), id.to_string()));
-                env.push((ipc::TOKEN_ENV.into(), token.clone()));
-                env.push((
-                    ipc::SOCKET_ENV.into(),
-                    self.socket.to_string_lossy().into_owned(),
-                ));
-                let is_shell = cmd.is_none();
-                let program = match cmd {
-                    Some(argv) => Program::Command(argv),
-                    None => {
-                        let settings = &self.state.lock().unwrap().settings;
-                        let scripts = self.scripts.as_deref();
-                        Program::Shell {
-                            path: settings.shell.clone(),
-                            scripts: scripts.filter(|_| settings.shell_integration),
-                        }
-                    }
-                };
+                let run = cmd.map_or(Run::Shell, Run::Command);
                 // That pane may have closed by now.
                 let from = cwd_from.and_then(|pane| self.pane(pane).ok());
                 let cwd = cwd.or_else(|| from?.cwd.lock().unwrap().clone());
-                let pty = pty::spawn(program, cwd, &env, size).map_err(io_error)?;
-                let origin = pane::Origin {
-                    id,
-                    token,
-                    is_shell,
+                let pane = self.open_pane(NewPane {
+                    target,
+                    run,
+                    cwd,
                     host,
-                };
-                Pane::start(self, origin, pty, size, target);
-                Ok(Response::Pane(id))
+                    env,
+                    size,
+                })?;
+                Ok(Response::Pane(pane))
             }
             Request::ClosePanes { panes, force } => {
                 let panes: Vec<_> = panes
@@ -749,6 +736,58 @@ impl Mux {
                 Ok(Response::Ok)
             }
         }
+    }
+
+    fn open_pane(self: &Arc<Self>, new: NewPane) -> Result<PaneId, MuxError> {
+        let NewPane {
+            target,
+            run,
+            cwd,
+            host,
+            mut env,
+            size,
+        } = new;
+        check_size(size)?;
+        match target {
+            SpawnTarget::NewTab { window } => {
+                self.state.lock().unwrap().check_window(window)?;
+            }
+            SpawnTarget::Split { pane, ratio, .. } => {
+                self.pane(pane)?;
+                check_ratio(ratio)?;
+            }
+        }
+        let (id, path, integrates) = {
+            let mut state = self.state.lock().unwrap();
+            let settings = &state.settings;
+            let (path, integrates) = (settings.shell.clone(), settings.shell_integration);
+            (state.next_id(), path, integrates)
+        };
+        let token = new_token()?;
+        env.push((ipc::PANE_ENV.into(), id.to_string()));
+        env.push((ipc::TOKEN_ENV.into(), token.clone()));
+        env.push((
+            ipc::SOCKET_ENV.into(),
+            self.socket.to_string_lossy().into_owned(),
+        ));
+        let origin = pane::Origin {
+            id,
+            token,
+            is_shell: matches!(run, Run::Shell),
+            host,
+            stays: matches!(run, Run::Script(_)),
+        };
+        let program = match run {
+            Run::Command(argv) => Program::Command(argv),
+            Run::Script(script) => Program::Script { path, script },
+            Run::Shell => Program::Shell {
+                path,
+                scripts: self.scripts.as_deref().filter(|_| integrates),
+            },
+        };
+        let pty = pty::spawn(program, cwd, &env, size).map_err(io_error)?;
+        Pane::start(self, origin, pty, size, target);
+        Ok(id)
     }
 
     /// The pane that an MCP bridge proves to run in.

@@ -27,11 +27,15 @@ pub fn install(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The name of the program at a path, in lower case and without `.exe`.
+pub(crate) fn shell_name(path: &str) -> String {
+    let name = Path::new(path).file_stem().and_then(OsStr::to_str);
+    name.unwrap_or_default().to_ascii_lowercase()
+}
+
 /// Has `shell` load its script from `dir`. Other shells run as they are.
 pub(crate) fn inject(command: &mut CommandBuilder, shell: &str, dir: &Path) {
-    let name = Path::new(shell).file_stem().and_then(OsStr::to_str);
-    let name = name.unwrap_or_default().to_ascii_lowercase();
-    let args: Vec<OsString> = match name.as_str() {
+    let args: Vec<OsString> = match &*shell_name(shell) {
         "pwsh" | "powershell" => {
             // Has to come first.
             let login = cfg!(unix).then_some("-Login");

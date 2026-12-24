@@ -206,7 +206,16 @@ fn agents_read_their_own_pane_unasked() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["list_panes", "read_pane", "set_status", "notify"]);
+    assert_eq!(
+        names,
+        [
+            "list_panes",
+            "read_pane",
+            "run_command",
+            "set_status",
+            "notify"
+        ]
+    );
 
     let text = agent.wait_for_text("ready");
     assert!(text.contains("API_TOKEN=[masked]"), "{text}");
@@ -322,8 +331,12 @@ fn waiting(client: &Client) -> Vec<PermissionRequest> {
 impl Agent {
     /// Asks for text without waiting for it.
     fn start_reading(&mut self, arguments: Value) {
+        self.start("read_pane", arguments);
+    }
+
+    fn start(&mut self, tool: &str, arguments: Value) {
         self.next_id += 1;
-        let params = json!({ "name": "read_pane", "arguments": arguments });
+        let params = json!({ "name": tool, "arguments": arguments });
         self.send(json!({
             "jsonrpc": "2.0", "id": self.next_id, "method": "tools/call", "params": params,
         }));
@@ -331,13 +344,18 @@ impl Agent {
 
     /// The text of the next answer, whichever call it is for.
     fn answer(&mut self) -> Result<String, String> {
+        let result = self.result()?;
+        Ok(result["text"].as_str().unwrap().into())
+    }
+
+    fn result(&mut self) -> Result<Value, String> {
         let mut line = String::new();
         self.stream.read_line(&mut line).unwrap();
         let answer: Value = serde_json::from_str(&line).unwrap();
         let result = &answer["result"];
         match result["isError"].as_bool() {
             Some(true) => Err(result["content"][0]["text"].as_str().unwrap().into()),
-            _ => Ok(result["structuredContent"]["text"].as_str().unwrap().into()),
+            _ => Ok(result["structuredContent"].clone()),
         }
     }
 }
@@ -496,4 +514,85 @@ fn settings_decide_without_the_user() {
     assert!(agent.answer().unwrap_err().contains("turned off"));
     assert!(agent.call("list_panes", json!({})).is_err());
     assert!(open_mcp(&socket, token).is_err());
+}
+
+#[test]
+fn commands_run_in_a_tab_that_stays() {
+    let (socket, client, events) = start("run");
+    client
+        .call(Request::Configure {
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            shell_integration: false,
+            encoding: "UTF-8".into(),
+            mcp: McpSettings::default(),
+        })
+        .unwrap();
+    let (own, token) = spawn(&client, &socket, "exec cat");
+    let mut agent = Agent::connect(&socket, &token);
+    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+
+    for wrong in [
+        json!({ "command": "true" }),
+        json!({ "command": "true", "cwd": "tmp" }),
+        json!({ "command": "true", "cwd": "/nonexistent" }),
+        json!({ "command": " ", "cwd": "/" }),
+        json!({ "command": "true\u{202e}", "cwd": "/" }),
+        json!({ "command": "true", "cwd": "/", "timeout_ms": 0 }),
+    ] {
+        assert!(agent.call("run_command", wrong.clone()).is_err(), "{wrong}");
+    }
+    assert!(waiting(&client).is_empty());
+
+    let command = "pwd; echo one; exit 3";
+    agent.start("run_command", json!({ "command": command, "cwd": "/" }));
+    let request = next_request(&events);
+    assert_eq!((request.pane, request.from), (own, own));
+    assert_eq!(request.detail, format!("In /\n{command}"));
+    decide(request.id, Decision::Deny).unwrap();
+    assert!(agent.result().unwrap_err().contains("denied"));
+
+    agent.start("run_command", json!({ "command": command, "cwd": "/" }));
+    decide(next_request(&events).id, Decision::AllowSession).unwrap();
+    let result = agent.result().unwrap();
+    assert_eq!(result["completion"], "process_exit");
+    assert_eq!(result["exit_code"], 3);
+    assert_eq!(result["running"], false);
+    assert_eq!(result["output"], "/\none");
+    let pane = result["pane"].as_u64().unwrap();
+    let panes = agent.call("list_panes", json!({})).unwrap();
+    let windows: Vec<_> = panes["panes"].as_array().unwrap().iter().collect();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0]["window"], windows[1]["window"]);
+    let data = b"x".to_vec();
+    client.call(Request::Input { pane, data }).unwrap();
+    wait_for(
+        &events,
+        |event| matches!(event, Event::Exited { pane: ended, code: 3 } if *ended == pane),
+    );
+
+    // Allowed for the session.
+    let slow = json!({ "command": "echo begin; sleep 60", "cwd": "/", "timeout_ms": 1500 });
+    let result = agent.call("run_command", slow).unwrap();
+    assert_eq!(result["completion"], "timeout");
+    assert_eq!(result["running"], true);
+    assert_eq!(result["exit_code"], Value::Null);
+    assert_eq!(result["output"], "begin");
+
+    let secret = json!({ "command": "printf 'Code: '; stty -echo; read x", "cwd": "/" });
+    let result = agent.call("run_command", secret).unwrap();
+    assert_eq!(result["completion"], "needs_input");
+    assert_eq!(result["prompt"], "Code:");
+
+    // That does not cover what can do much harm.
+    let risky = json!({ "command": "rm -rf /nonexistent/x", "cwd": "/" });
+    agent.start("run_command", risky);
+    let (id, can_remember) = {
+        let request = next_request(&events);
+        (request.id, request.can_remember)
+    };
+    assert!(!can_remember);
+    assert!(decide(id, Decision::AllowSession).is_err());
+    decide(id, Decision::AllowOnce).unwrap();
+    assert_eq!(agent.result().unwrap()["exit_code"], 0);
 }

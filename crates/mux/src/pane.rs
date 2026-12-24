@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use term::{FairMutex, Terminal};
+use tokio::sync::watch;
 
 const READ_BUFFER: usize = 64 * 1024;
 /// Output read ahead of the parser. A typed key's echo waits behind it, so larger values add input
@@ -35,8 +36,14 @@ const SSH_FAILED: u32 = 255;
 /// How long the last output may take to arrive. Windows never tells that it has ended.
 const LAST_OUTPUT: Duration = Duration::from_millis(500);
 /// Leaves the modes that a program may have been cut off in, so that only keys are input.
-const CONNECTION_FAILED: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\
-    \x1b[?25h\x1b[0m\r\nThe connection failed. Press any key to close.";
+const LEAVE_MODES: &str = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\
+    \x1b[?25h\x1b[0m\r\n";
+const CONNECTION_FAILED: &str = "The connection failed. Press any key to close.";
+
+/// What a pane that stays shows below the output of its program.
+pub fn end_message(code: u32) -> String {
+    format!("The command ended with exit code {code}. Press any key to close.")
+}
 
 /// Starts the threads of a pane.
 type Start = Box<dyn FnOnce(&Arc<Mux>)>;
@@ -50,6 +57,8 @@ pub struct Origin {
     pub is_shell: bool,
     /// The host the pane was opened for.
     pub host: Option<String>,
+    /// Whether it stays to show the output once its program has exited.
+    pub stays: bool,
 }
 
 pub struct Pane {
@@ -68,8 +77,10 @@ pub struct Pane {
     pub records: Mutex<agent::Records>,
     /// The host the pane was opened for.
     pub host: Option<String>,
-    /// The program has exited, and the pane only shows why.
-    ended: AtomicBool,
+    /// See `Origin::stays`.
+    stays: bool,
+    /// The exit code, once the program has exited and the pane only shows what it left.
+    pub ended: watch::Sender<Option<u32>>,
     /// Someone asked for the pane to close.
     closing: AtomicBool,
     /// Closes the pane once it has ended.
@@ -101,7 +112,8 @@ pub struct SavedPane {
     host: Option<String>,
     encoding: Option<String>,
     default_encoding: String,
-    ended: bool,
+    ended: Option<u32>,
+    stays: bool,
     is_shell: bool,
     pid: u32,
 }
@@ -117,18 +129,19 @@ impl SavedPane {
 
 impl Pane {
     pub fn start(mux: &Arc<Mux>, origin: Origin, pty: Pty, size: GridSize, target: SpawnTarget) {
-        let (pane, run) = Self::new(origin, Terminal::new(size), pty, false);
+        let (pane, run) = Self::new(origin, Terminal::new(size), pty, None);
         mux.state.lock().unwrap().add_pane(pane, target);
         run(mux);
     }
 
     /// The pane does nothing until the returned function is called, once the mux state has it.
-    fn new(origin: Origin, term: Terminal, pty: Pty, ended: bool) -> (Arc<Self>, Start) {
+    fn new(origin: Origin, term: Terminal, pty: Pty, ended: Option<u32>) -> (Arc<Self>, Start) {
         let Origin {
             id,
             token,
             is_shell,
             host,
+            stays,
         } = origin;
         let (input, queued) = mpsc::channel();
         let (dismiss, dismissed) = mpsc::sync_channel(1);
@@ -144,7 +157,8 @@ impl Pane {
             cwd: Mutex::default(),
             records: Mutex::default(),
             host,
-            ended: AtomicBool::new(ended),
+            stays,
+            ended: watch::Sender::new(ended),
             closing: AtomicBool::new(false),
             dismiss,
             input,
@@ -174,10 +188,10 @@ impl Pane {
             });
             let mux = mux.clone();
             thread::spawn(move || {
-                if ended {
+                if let Some(code) = ended {
                     // Its program is gone since before the mux was replaced.
                     let _ = dismissed.recv();
-                    let pane = mux.state.lock().unwrap().remove_pane(id, SSH_FAILED);
+                    let pane = mux.state.lock().unwrap().remove_pane(id, code);
                     // Dropped only now, after the state lock is released.
                     drop(pane);
                 } else {
@@ -235,7 +249,8 @@ impl Pane {
             host: self.host.clone(),
             encoding: self.encoding(),
             default_encoding,
-            ended: self.ended.load(Ordering::SeqCst),
+            ended: *self.ended.borrow(),
+            stays: self.stays,
             is_shell: self.shell.is_some(),
             pid: self.pid.context("the program has no process id")?,
         };
@@ -252,6 +267,7 @@ impl Pane {
             token: saved.token,
             is_shell: saved.is_shell,
             host: saved.host,
+            stays: saved.stays,
         };
         let (pane, run) = Self::new(origin, term, pty, saved.ended);
         *pane.title.lock().unwrap() = saved.title;
@@ -265,7 +281,7 @@ impl Pane {
     }
 
     pub fn write(&self, data: Vec<u8>) {
-        if self.ended.load(Ordering::SeqCst) {
+        if self.ended.borrow().is_some() {
             // Fails only when the pane is about to close anyway.
             let _ = self.dismiss.try_send(());
             return;
@@ -288,7 +304,7 @@ impl Pane {
 
     /// Whether closing the pane would end more than a waiting shell.
     pub fn is_busy(&self) -> bool {
-        if self.ended.load(Ordering::SeqCst) {
+        if self.ended.borrow().is_some() {
             return false;
         }
         let Some(shell) = self.shell else { return true };
@@ -538,7 +554,7 @@ fn wait_for_exit(
     dismissed: &Receiver<()>,
 ) {
     let code = child.wait().map_or(1, |status| status.exit_code());
-    if code == SSH_FAILED && show_failure(mux, pane, parser) {
+    if show_end(mux, pane, parser, code) {
         // Fails only when the pane is gone already.
         let _ = dismissed.recv();
     }
@@ -547,9 +563,17 @@ fn wait_for_exit(
     drop(pane);
 }
 
-/// Keeps what `ssh` said on the screen. Returns false if nobody is to read it.
-fn show_failure(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>) -> bool {
-    let Some(pane) = pane.upgrade().filter(|pane| pane.host.is_some()) else {
+/// Keeps the output of a command, or what a failed `ssh` said, on the screen. Returns false if the
+/// pane is to close.
+fn show_end(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>, code: u32) -> bool {
+    let Some(pane) = pane.upgrade() else {
+        return false;
+    };
+    let message = if pane.stays {
+        end_message(code)
+    } else if code == SSH_FAILED && pane.host.is_some() {
+        CONNECTION_FAILED.into()
+    } else {
         return false;
     };
     let deadline = Instant::now() + LAST_OUTPUT;
@@ -559,8 +583,9 @@ fn show_failure(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>) -
     if pane.closing.load(Ordering::SeqCst) {
         return false;
     }
-    let events = pane.term.lock().advance(CONNECTION_FAILED);
-    pane.ended.store(true, Ordering::SeqCst);
+    let message = format!("{LEAVE_MODES}{message}");
+    let events = pane.term.lock().advance(message.as_bytes());
+    pane.ended.send_replace(Some(code));
     mux.pane_changed(&pane, events);
     true
 }

@@ -1,6 +1,7 @@
 //! The MCP server for the agents that run in panes. `null-term mcp` only relays its messages.
 
 mod output;
+mod run;
 
 use crate::{Mux, agent_status, pane::Pane, permission::Wanted};
 use ipc::Stream;
@@ -189,6 +190,7 @@ impl Server {
                 Ok(self.list_panes())
             }
             "read_pane" => self.read_pane(parse(arguments)?).await,
+            "run_command" => self.run_command(parse(arguments)?).await,
             "set_status" => {
                 self.set_status(&own, parse(arguments)?);
                 Ok(json!({}))
@@ -244,12 +246,14 @@ impl Server {
         json!({ "panes": panes })
     }
 
-    /// Asks the user, unless the settings or an earlier answer decide.
+    /// Asks the user, unless the settings or an earlier answer decide. If it `is_risky`, only the
+    /// settings can decide, and only against it.
     async fn permit(
         &self,
         tool: &'static str,
         pane: PaneId,
         detail: String,
+        is_risky: bool,
     ) -> Result<(), MuxError> {
         let policy = self.mux.state.lock().unwrap().settings.mcp.default_policy;
         let is_allowed = self.allowed.lock().unwrap().contains(&(tool, pane));
@@ -259,16 +263,16 @@ impl Server {
                     reason: "the settings of null-term do not allow it".into(),
                 });
             }
-            Policy::Allow => return Ok(()),
-            Policy::Ask if is_allowed => return Ok(()),
-            Policy::Ask => {}
+            Policy::Allow if !is_risky => return Ok(()),
+            Policy::Ask if is_allowed && !is_risky => return Ok(()),
+            Policy::Allow | Policy::Ask => {}
         }
         let wanted = Wanted {
             pane,
             from: self.pane,
             tool,
             detail,
-            can_remember: true,
+            can_remember: !is_risky,
         };
         let answer = self.hung_up.run_until_cancelled(self.mux.ask(wanted)).await;
         let answer = answer.unwrap_or_else(|| {
@@ -304,7 +308,7 @@ impl Server {
                 (Some(start), None) => format!("Read a screen of lines from line {start}"),
                 (Some(start), Some(count)) => format!("Read {count} lines from line {start}"),
             };
-            self.permit("read_pane", id, detail).await?;
+            self.permit("read_pane", id, detail, false).await?;
         }
         if pane.reads_secret() {
             return Err(MuxError::Denied {
@@ -441,6 +445,40 @@ fn tools() -> Vec<Tool> {
             &[],
         )
         .with_annotations(reads()),
+        tool(
+            "run_command",
+            "Runs a command line with the user's shell in a new tab and waits for it to end. The \
+             user may have to allow it, which can take minutes. \"completion\" tells why the call \
+             returned: with \"process_exit\" the command ended and \"exit_code\" is known. With \
+             \"timeout\" it still runs, and with \"needs_input\" it waits for a password that only \
+             the user can type; read the pane later to see how it went on. The tab stays open. \
+             Secrets in the output are masked, and the middle of long output is left out.",
+            json!({
+                "command": {
+                    "type": "string",
+                    "maxLength": run::MAX_COMMAND_CHARS,
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "An absolute path. By default the directory of the shell in \
+                                    your pane, if it is known.",
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": run::MAX_TIMEOUT_MS,
+                    "default": run::DEFAULT_TIMEOUT_MS,
+                    "description": "How long to wait for the end once the command runs.",
+                },
+            }),
+            &["command"],
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(true),
+        ),
         tool(
             "set_status",
             "Shows the user what you are doing, next to your pane.",
