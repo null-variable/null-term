@@ -54,11 +54,12 @@ fn events_for(tabs: Vec<Tab>, panes: Vec<PaneInfo>) -> Vec<Event> {
         let (pane, title, name) = (info.id, info.title, info.process);
         let cwd = info.cwd.map(|cwd| Event::CwdChanged { pane, cwd });
         let host = info.host.map(|host| Event::HostChanged { pane, host });
-        let encoding = info.encoding;
+        let (encoding, agent) = (info.encoding, info.agent);
         [
             Event::TitleChanged { pane, title },
             Event::ProcessChanged { pane, name },
             Event::EncodingChanged { pane, encoding },
+            Event::AgentChanged { pane, agent },
         ]
         .into_iter()
         .chain(cwd)
@@ -223,6 +224,7 @@ mod tests {
                     process: "sh".into(),
                     host: None,
                     encoding: None,
+                    agent: None,
                     cwd: (id == 2).then(|| "/two".into()),
                     size: GridSize {
                         cols: 80,
@@ -265,6 +267,7 @@ mod tests {
             pane,
             encoding: None,
         };
+        let agent = |pane| Event::AgentChanged { pane, agent: None };
         let process = |pane| Event::ProcessChanged {
             pane,
             name: "sh".into(),
@@ -275,9 +278,11 @@ mod tests {
             title(1, "newer"),
             process(1),
             encoding(1),
+            agent(1),
             title(2, "two"),
             process(2),
             encoding(2),
+            agent(2),
             Event::CwdChanged {
                 pane: 2,
                 cwd: "/two".into(),

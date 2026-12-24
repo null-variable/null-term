@@ -44,7 +44,7 @@ const CAN_RESUME: [&str; 2] = ["mux", "--can-resume"];
 const RESUME: [&str; 2] = ["mux", "--resume"];
 
 /// Raise with any change to what is saved, that of a terminal included.
-const FORMAT: u16 = 3;
+const FORMAT: u16 = 4;
 /// How many descriptors go into one message. Linux allows 253.
 const BATCH: usize = 64;
 /// How long programs may take to read their input, and the parsers to catch up.

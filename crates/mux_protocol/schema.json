@@ -1,5 +1,5 @@
 {
-  "protocol": 29,
+  "protocol": 30,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -771,6 +771,7 @@
           "CwdChanged",
           "HostChanged",
           "EncodingChanged",
+          "AgentChanged",
           "Bell",
           "ClipboardStore",
           "Notify",
@@ -1335,6 +1336,16 @@
               "null"
             ]
           },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "size": {
             "$ref": "#/$defs/GridSize"
           }
@@ -1344,6 +1355,57 @@
           "title",
           "process",
           "size"
+        ]
+      },
+      "AgentStatus": {
+        "description": "What a coding agent, or another program that reports it, is doing.",
+        "type": "object",
+        "properties": {
+          "state": {
+            "$ref": "#/$defs/AgentState"
+          },
+          "app": {
+            "description": "Identifies the program, such as `claude-code`, if it tells.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "One line for people. Empty if the program gives none.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "message"
+        ]
+      },
+      "AgentState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Running",
+              "Done",
+              "Error"
+            ]
+          },
+          {
+            "description": "At its prompt, with nothing new to see.",
+            "type": "string",
+            "const": "Idle"
+          },
+          {
+            "description": "Cannot go on without an answer.",
+            "type": "string",
+            "const": "WaitingInput"
+          },
+          {
+            "description": "Cannot go on without a permission.",
+            "type": "string",
+            "const": "WaitingApproval"
+          }
         ]
       },
       "Frame": {
@@ -2030,6 +2092,39 @@
             },
             "required": [
               "EncodingChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "`None` once nothing is known about an agent in the pane any more.",
+            "type": "object",
+            "properties": {
+              "AgentChanged": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "agent": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/AgentStatus"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "pane"
+                ]
+              }
+            },
+            "required": [
+              "AgentChanged"
             ],
             "additionalProperties": false
           },

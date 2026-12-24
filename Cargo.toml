@@ -10,6 +10,7 @@ repository = "https://github.com/null-variable/null-term"
 publish = false
 
 [workspace.dependencies]
+agent = { path = "crates/agent" }
 config = { path = "crates/config" }
 ipc = { path = "crates/ipc" }
 mux = { path = "crates/mux" }
@@ -21,6 +22,7 @@ updater = { path = "crates/updater" }
 
 alacritty_terminal = { version = "=0.26.0", features = ["serde"] }
 anyhow = "1"
+base64 = "0.22"
 encoding_rs = "0.8"
 futures = "0.3"
 gethostname = "1"

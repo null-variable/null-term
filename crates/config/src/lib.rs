@@ -549,6 +549,8 @@ pub struct Terminal {
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Notifications {
+    /// Coding agents that wait for an answer, are done or failed.
+    pub agents: bool,
     /// Shell commands that ran for at least `long_command_seconds`.
     pub long_commands: bool,
     pub long_command_seconds: u32,
@@ -560,6 +562,7 @@ pub struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
+            agents: true,
             long_commands: true,
             long_command_seconds: 10,
             programs: false,

@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 29;
-pub const MIN_PROTOCOL: u16 = 29;
+pub const PROTOCOL: u16 = 30;
+pub const MIN_PROTOCOL: u16 = 30;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -222,6 +222,11 @@ pub enum Event {
         pane: PaneId,
         encoding: Option<String>,
     },
+    /// `None` once nothing is known about an agent in the pane any more.
+    AgentChanged {
+        pane: PaneId,
+        agent: Option<AgentStatus>,
+    },
     Bell {
         pane: PaneId,
     },
@@ -265,6 +270,7 @@ impl Event {
             Self::CwdChanged { .. } => EventKind::CwdChanged,
             Self::HostChanged { .. } => EventKind::HostChanged,
             Self::EncodingChanged { .. } => EventKind::EncodingChanged,
+            Self::AgentChanged { .. } => EventKind::AgentChanged,
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
@@ -284,6 +290,7 @@ impl Event {
             | Self::CwdChanged { pane, .. }
             | Self::HostChanged { pane, .. }
             | Self::EncodingChanged { pane, .. }
+            | Self::AgentChanged { pane, .. }
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
@@ -303,6 +310,7 @@ pub enum EventKind {
     CwdChanged,
     HostChanged,
     EncodingChanged,
+    AgentChanged,
     Bell,
     ClipboardStore,
     Notify,
@@ -313,13 +321,14 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
         Self::CwdChanged,
         Self::HostChanged,
         Self::EncodingChanged,
+        Self::AgentChanged,
         Self::Bell,
         Self::ClipboardStore,
         Self::Notify,
@@ -399,7 +408,33 @@ pub struct PaneInfo {
     pub host: Option<String>,
     /// What `Request::SetEncoding` chose.
     pub encoding: Option<String>,
+    pub agent: Option<AgentStatus>,
     pub size: GridSize,
+}
+
+/// What a coding agent, or another program that reports it, is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct AgentStatus {
+    pub state: AgentState,
+    /// Identifies the program, such as `claude-code`, if it tells.
+    pub app: Option<String>,
+    /// One line for people. Empty if the program gives none.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum AgentState {
+    /// At its prompt, with nothing new to see.
+    Idle,
+    Running,
+    /// Cannot go on without an answer.
+    WaitingInput,
+    /// Cannot go on without a permission.
+    WaitingApproval,
+    Done,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

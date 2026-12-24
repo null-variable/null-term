@@ -2,9 +2,10 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    ClientRole, Color, Envelope, Event, EventKind, Frame, GridSize, MIN_PROTOCOL, MuxError,
-    PROTOCOL, PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir, SpawnTarget, SplitDir,
-    SplitTree, Tab, TextPoint, TextRange, WindowMode, WindowState, read_message, write_message,
+    AgentState, AgentStatus, ClientRole, Color, Envelope, Event, EventKind, Frame, GridSize,
+    MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, Request, Response, ScrollTo, SearchDir,
+    SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange, WindowMode, WindowState,
+    read_message, write_message,
 };
 use std::{
     io,
@@ -490,6 +491,44 @@ fn programs_can_use_another_encoding() {
     wait_for_text(&client, pane, "한");
     input("한\r");
     wait_for_text(&client, pane, "c7 d1 0a");
+}
+
+#[test]
+fn programs_report_their_status() {
+    let (socket, _mux) = start("status", Duration::from_secs(60));
+    let (client, events) = attach(&socket);
+    let script = "stty -echo; printf '\\033]7501;state=blocked:kind=permission:app=demo:msg=R28/\\007'; \
+                  read x; printf '\\033]7501;state=done:app=demo\\007'; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    let next = || loop {
+        let event = events.recv_timeout(PATIENCE).unwrap().unwrap();
+        if let Event::AgentChanged { pane: from, agent } = event {
+            assert_eq!(from, pane);
+            return agent;
+        }
+    };
+    let status = |state, message: &str| {
+        Some(AgentStatus {
+            state,
+            app: Some("demo".into()),
+            message: message.into(),
+        })
+    };
+    let input = || {
+        let data = b"\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    let waiting = status(AgentState::WaitingApproval, "Go?");
+    assert_eq!(next(), waiting);
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+        panic!("expected the state");
+    };
+    assert_eq!(panes[0].agent, waiting);
+    input();
+    assert_eq!(next(), status(AgentState::Done, ""));
+    // The user has seen the result.
+    input();
+    assert_eq!(next(), status(AgentState::Idle, ""));
 }
 
 #[test]

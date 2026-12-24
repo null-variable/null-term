@@ -15,7 +15,7 @@ use gpui::{
     Action, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use mux_protocol::PaneId;
+use mux_protocol::{AgentState, PaneId};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -285,6 +285,36 @@ impl Workspace {
                 .px(px(16.))
                 .py(px(4.))
         });
+        let panes = self.tabs.list().iter().flat_map(|tab| tab.layout.panes());
+        let agents: Vec<_> = panes
+            .filter_map(|id| {
+                let program = &self.panes.get(&id)?.program;
+                let agent = program.agent.as_ref()?;
+                let (label, color) = match agent.state {
+                    AgentState::Idle => ("idle", shades.dim),
+                    AgentState::Running => ("running", shades.blue),
+                    AgentState::WaitingInput => ("needs input", shades.yellow),
+                    AgentState::WaitingApproval => ("needs approval", shades.yellow),
+                    AgentState::Done => ("done", shades.green),
+                    AgentState::Error => ("error", shades.red),
+                };
+                let name = agent.app.clone().unwrap_or_else(|| program.name.clone());
+                let item = side_item(("agent", id), false, false, shades)
+                    .debug_selector(move || format!("agent-{id}"))
+                    .child(dot(color))
+                    .child(text(12.5, shades.foreground, name).min_w_0().truncate())
+                    .child(aside(label, color))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reveal(id, window, cx);
+                    }));
+                Some(item)
+            })
+            .collect();
+        let no_agents = agents.is_empty().then(|| {
+            text(12., shades.muted, "No agents running")
+                .px(px(16.))
+                .py(px(4.))
+        });
         let soon = |id: &'static str, label: &'static str, feature| {
             let item = side_item(id, false, false, shades)
                 .debug_selector(move || id.into())
@@ -322,7 +352,8 @@ impl Workspace {
             .children(hosts)
             .children(no_hosts)
             .child(section("Agents", shades))
-            .child(soon("agents", "Agent status", "Agent status"))
+            .children(agents)
+            .children(no_agents)
             .child(section("Teleport", shades))
             .child(soon("teleport", "Teleport nodes", "Teleport"))
             .child(section("FTP", shades))

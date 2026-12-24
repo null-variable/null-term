@@ -31,8 +31,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget, SplitDir, Tab,
-    TabId, WindowId, WindowMode, WindowState,
+    AgentState, Event, GridSize, MuxError, PaneId, QUICK_WINDOW, Request, Response, SpawnTarget,
+    SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use terminal_view::TerminalView;
@@ -306,6 +306,16 @@ impl Workspace {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.encoding = encoding.clone();
                     cx.notify();
+                }
+            }
+            Some(Event::AgentChanged { pane: id, agent }) => {
+                if let Some(pane) = self.panes.get_mut(id) {
+                    pane.program.agent = agent.clone();
+                    cx.notify();
+                }
+                let state = agent.as_ref().map(|agent| agent.state);
+                if !matches!(state, None | Some(AgentState::Idle | AgentState::Running)) {
+                    self.ask_attention(*id, cx);
                 }
             }
             Some(Event::Bell { pane }) => {
@@ -2051,6 +2061,25 @@ mod tests {
             action_id: None,
         });
         wait_for(&workspace, cx, &[1, 1], (0, 0));
+        assert!(!marked(cx));
+
+        // An agent in a hidden tab marks it as well, and its row in the sidebar leads there.
+        cx.simulate_keystrokes(key("cmd-t", "ctrl-shift-t"));
+        wait_for(&workspace, cx, &[1, 1, 1], (2, 0));
+        let event = Some(Event::AgentChanged {
+            pane,
+            agent: Some(mux_protocol::AgentStatus {
+                state: AgentState::WaitingInput,
+                app: Some("codex".into()),
+                message: String::new(),
+            }),
+        });
+        workspace.update_in(cx, |this, window, cx| this.handle_event(&event, window, cx));
+        cx.run_until_parked();
+        assert!(marked(cx));
+        let row = cx.debug_bounds(format!("agent-{pane}").leak()).unwrap();
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        wait_for(&workspace, cx, &[1, 1, 1], (0, 0));
         assert!(!marked(cx));
 
         client.call(Request::Shutdown).unwrap();

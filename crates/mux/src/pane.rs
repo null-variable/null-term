@@ -51,6 +51,8 @@ pub struct Pane {
     pub process: Mutex<String>,
     /// As last reported by the shell.
     pub cwd: Mutex<Option<PathBuf>>,
+    /// What the programs report about themselves.
+    pub records: Mutex<agent::Records>,
     /// The host the pane was opened for.
     pub host: Option<String>,
     /// The program has exited, and the pane only shows why.
@@ -81,6 +83,7 @@ pub struct SavedPane {
     title: String,
     process: String,
     cwd: Option<PathBuf>,
+    records: agent::Records,
     host: Option<String>,
     encoding: Option<String>,
     default_encoding: String,
@@ -133,6 +136,7 @@ impl Pane {
             title: Mutex::default(),
             process: Mutex::default(),
             cwd: Mutex::default(),
+            records: Mutex::default(),
             host,
             ended: AtomicBool::new(ended),
             closing: AtomicBool::new(false),
@@ -220,6 +224,7 @@ impl Pane {
             title: self.title.lock().unwrap().clone(),
             process: self.process.lock().unwrap().clone(),
             cwd: self.cwd.lock().unwrap().clone(),
+            records: self.records.lock().unwrap().clone(),
             host: self.host.clone(),
             encoding: self.encoding(),
             default_encoding,
@@ -239,6 +244,7 @@ impl Pane {
         *pane.title.lock().unwrap() = saved.title;
         *pane.process.lock().unwrap() = saved.process;
         *pane.cwd.lock().unwrap() = saved.cwd;
+        *pane.records.lock().unwrap() = saved.records;
         let default = crate::coding::find(&saved.default_encoding).unwrap_or(encoding_rs::UTF_8);
         let own = saved.encoding.as_deref().and_then(crate::coding::find);
         *pane.coding.lock().unwrap() = Coding::new(own, default);

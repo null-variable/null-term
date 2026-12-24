@@ -47,6 +47,7 @@ pub struct Program {
     pub host: Option<String>,
     /// Chosen for the pane only. Otherwise the one in the settings applies.
     pub encoding: Option<String>,
+    pub agent: Option<mux_protocol::AgentStatus>,
 }
 
 struct Windows {
@@ -91,6 +92,7 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
                     cwd: pane.cwd,
                     host: pane.host,
                     encoding: pane.encoding,
+                    agent: pane.agent,
                 };
                 (pane.id, program)
             })
@@ -173,6 +175,9 @@ impl Windows {
             }
             Some(Event::EncodingChanged { pane, encoding }) => {
                 self.programs.entry(*pane).or_default().encoding = encoding.clone();
+            }
+            Some(Event::AgentChanged { pane, agent }) => {
+                self.programs.entry(*pane).or_default().agent = agent.clone();
             }
             None => {
                 self.set_quick_tabs(Vec::new(), cx);

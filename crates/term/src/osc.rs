@@ -12,6 +12,8 @@ const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
+/// Stands for a full reset among the sequences found. None of them can contain an escape.
+const RESET: &[u8] = b"\x1bc";
 
 /// Follows the output next to the real parser, which does not report unknown sequences.
 #[derive(Default, Serialize, Deserialize)]
@@ -29,7 +31,8 @@ enum State {
 }
 
 impl Scanner {
-    /// Calls `found` with what is inside each sequence that ends in `bytes`, and the index after it.
+    /// Calls `found` with what is inside each sequence that ends in `bytes`, or `RESET`, and the
+    /// index after it.
     pub fn scan(&mut self, mut bytes: &[u8], mut found: impl FnMut(&[u8], usize)) {
         let len = bytes.len();
         while !bytes.is_empty() {
@@ -42,6 +45,9 @@ impl Scanner {
                     None => return,
                 },
                 State::Escape => {
+                    if bytes[0] == b'c' {
+                        found(RESET, len - bytes.len() + 1);
+                    }
                     self.state = match bytes[0] {
                         b']' => State::Osc,
                         ESC => State::Escape,
@@ -74,16 +80,32 @@ impl Scanner {
     }
 }
 
-/// What an OSC 133 sequence says about the output after it.
+/// A sequence whose place in the output matters: OSC 133 is about what comes after it, and OSC 7501
+/// tells the state of the program.
 pub(crate) enum Mark {
     Prompt,
     /// Comes with the command, if the shell tells.
     Output(Option<String>),
     /// The command ended, with this exit code if the shell tells.
     End(Option<i64>),
+    Status(agent::Report),
+    /// The program asks whether it can report its status.
+    StatusQuery,
 }
 
 pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
+    if osc == RESET {
+        return Some(Mark::Status(agent::Report {
+            id: String::new(),
+            status: None,
+        }));
+    }
+    if agent::is_query(osc) {
+        return Some(Mark::StatusQuery);
+    }
+    if let Some(report) = agent::parse(osc) {
+        return Some(Mark::Status(report));
+    }
     // Parameters may follow.
     let mut parts = osc.strip_prefix(b"133;")?.split(|byte| *byte == b';');
     match parts.next()? {

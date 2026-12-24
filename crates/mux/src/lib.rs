@@ -9,9 +9,9 @@ mod pane;
 
 use ipc::{Listener, Stream};
 use mux_protocol::{
-    ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter,
-    PaneId, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget, SplitTree, Tab, TabId,
-    WindowId, WindowState, read_message, write_message,
+    AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,
+    MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, Request, Response, SpawnTarget,
+    SplitTree, Tab, TabId, WindowId, WindowState, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -476,6 +476,7 @@ impl Mux {
                             cwd: pane.cwd.lock().unwrap().clone(),
                             host: pane.host.clone(),
                             encoding: pane.encoding(),
+                            agent: agent_status(&pane.records.lock().unwrap()),
                             size: pane.term.lock().size(),
                         })
                         .collect(),
@@ -604,7 +605,9 @@ impl Mux {
                 Ok(Response::Ok)
             }
             Request::Input { pane, data } => {
-                self.pane(pane)?.write(data);
+                let pane = self.pane(pane)?;
+                self.update_records(&pane, agent::Records::seen);
+                pane.write(data);
                 Ok(Response::Ok)
             }
             Request::GetFrame { pane, since } => {
@@ -710,6 +713,23 @@ impl Mux {
                 pane: pane.id,
                 name,
             });
+            // Not every shell marks its prompt.
+            if !pane.is_busy() {
+                self.update_records(pane, agent::Records::program_ended);
+            }
+        }
+    }
+
+    /// Publishes what the agent in a pane does, if `change` makes a difference to that.
+    fn update_records(&self, pane: &Pane, change: impl FnOnce(&mut agent::Records)) {
+        // Held until the event is out, so that events come in the order of the changes.
+        let mut records = pane.records.lock().unwrap();
+        let old = agent_status(&records);
+        change(&mut records);
+        let agent = agent_status(&records);
+        if old != agent {
+            let pane = pane.id;
+            self.broadcast(Event::AgentChanged { pane, agent });
         }
     }
 
@@ -730,6 +750,10 @@ impl Mux {
                     if old.as_ref() != Some(&cwd) {
                         self.broadcast(Event::CwdChanged { pane: id, cwd });
                     }
+                }
+                TermEvent::Prompt => self.update_records(pane, agent::Records::program_ended),
+                TermEvent::Status(report) => {
+                    self.update_records(pane, |records| records.apply(report));
                 }
                 TermEvent::Bell => self.broadcast(Event::Bell { pane: id }),
                 TermEvent::ClipboardStore(text) => {
@@ -753,6 +777,23 @@ impl Mux {
         }
         self.broadcast(Event::PaneDirty { pane: id });
     }
+}
+
+fn agent_status(records: &agent::Records) -> Option<AgentStatus> {
+    let status = records.most_urgent()?;
+    let state = match status.state {
+        agent::State::Idle => AgentState::Idle,
+        agent::State::Working => AgentState::Running,
+        agent::State::Done => AgentState::Done,
+        agent::State::Blocked(Some(agent::Blocked::Permission)) => AgentState::WaitingApproval,
+        agent::State::Blocked(_) => AgentState::WaitingInput,
+        agent::State::Error => AgentState::Error,
+    };
+    Some(AgentStatus {
+        state,
+        app: status.app,
+        message: status.message,
+    })
 }
 
 fn text_response(text: String) -> Result<Response, MuxError> {

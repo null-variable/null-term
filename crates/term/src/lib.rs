@@ -57,6 +57,10 @@ pub enum TermEvent {
         exit_code: Option<i64>,
         duration: Duration,
     },
+    /// The shell shows its prompt, maybe not for the first time.
+    Prompt,
+    /// A program tells what it is doing.
+    Status(agent::Report),
 }
 
 #[derive(Clone, Default)]
@@ -263,17 +267,18 @@ impl Terminal {
             marks.extend(osc::mark(osc).map(|mark| (mark, end)));
             notifications.extend(osc::notification(osc));
         });
-        let (mut start, mut ended) = (0, Vec::new());
+        let (mut start, mut marked) = (0, Vec::new());
         for (mark, end) in marks {
             self.parser.advance(&mut self.term, &bytes[start..end]);
-            ended.extend(self.mark(mark));
+            marked.extend(self.mark(mark));
             start = end;
         }
         self.parser.advance(&mut self.term, &bytes[start..]);
         self.keep_tail(bytes);
         self.trim_packed();
         self.stamp_damage();
-        if !ended.is_empty() {
+        let is_end = |event: &TermEvent| matches!(event, TermEvent::CommandFinished { .. });
+        if marked.iter().any(is_end) {
             // The prompt may be anywhere on the screen.
             self.row_versions.fill(self.version);
         }
@@ -281,19 +286,20 @@ impl Terminal {
         events.extend(cwd.map(TermEvent::Cwd));
         let notify = |(title, body)| TermEvent::Notify { title, body };
         events.extend(notifications.into_iter().map(notify));
-        events.extend(ended);
+        events.extend(marked);
         events
     }
 
-    /// Applies to what the program writes from here on. Returns the command that ended.
+    /// Applies to what the program writes from here on.
     fn mark(&mut self, mark: osc::Mark) -> Option<TermEvent> {
         let mut link = None;
-        let mut ended = None;
+        let mut event = None;
         match mark {
             // Shells repeat this when they draw the same prompt again.
             osc::Mark::Prompt => {
                 self.running = None;
                 link = Some(osc::prompt(self.prompt));
+                event = Some(TermEvent::Prompt);
             }
             // Shells may repeat this to add the command.
             osc::Mark::Output(text) => {
@@ -312,7 +318,7 @@ impl Terminal {
                     let duration = command.started.map(|started| started.elapsed());
                     let duration = duration.unwrap_or_default();
                     command.end = Some((code, duration));
-                    ended = Some(TermEvent::CommandFinished {
+                    event = Some(TermEvent::CommandFinished {
                         command: command.text.clone(),
                         exit_code: code,
                         duration,
@@ -320,10 +326,17 @@ impl Terminal {
                 }
                 self.prompt += 1;
             }
+            osc::Mark::Status(report) => return Some(TermEvent::Status(report)),
+            osc::Mark::StatusQuery => {
+                // Programs also ask something every terminal answers, and see which comes first.
+                let reply = agent::QUERY_REPLY.to_owned();
+                self.listener.send_event(VtEvent::PtyWrite(reply));
+                return None;
+            }
         }
         let cursor = &mut self.term.grid_mut().cursor;
         cursor.template.set_hyperlink(link);
-        ended
+        event
     }
 
     fn command_mut(&mut self, prompt: u64) -> &mut Command {
@@ -1296,7 +1309,7 @@ mod tests {
     fn finished_commands_are_reported() {
         let mut term = terminal(10, 2);
         let start = b"\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;C;cmdline_url=make%20x\x07";
-        assert_eq!(term.advance(start), []);
+        assert_eq!(term.advance(start), [TermEvent::Prompt]);
         let events = term.advance(b"\x1b]133;D;2\x07");
         let [
             TermEvent::CommandFinished {
@@ -1308,7 +1321,35 @@ mod tests {
         };
         assert_eq!((command.as_str(), *exit_code), ("make x", Some(2)));
         // An empty command line repeats the exit code.
-        assert_eq!(term.advance(b"\x1b]133;A\x07$ \x1b]133;D;2\x07"), []);
+        let events = term.advance(b"\x1b]133;A\x07$ \x1b]133;D;2\x07");
+        assert_eq!(events, [TermEvent::Prompt]);
+    }
+
+    #[test]
+    fn programs_can_report_their_status() {
+        let mut term = terminal(10, 2);
+        let report = |body: &str| {
+            let report = agent::parse(format!("7501;{body}").as_bytes());
+            TermEvent::Status(report.unwrap())
+        };
+        // In the order of the output, as a prompt ends what was reported before it.
+        let events = term.advance(
+            b"\x1b]7501;state=working\x07\x1b]133;A\x07\x1b]7501;state=done\x1b\\\x1b]7501;x=1\x07",
+        );
+        let expected = [
+            report("state=working"),
+            TermEvent::Prompt,
+            report("state=done"),
+        ];
+        assert_eq!(events, expected);
+        // A full reset removes every record.
+        assert_eq!(term.advance(b"\x1bc"), [report("state=clear")]);
+        // The answer comes before the one to the question after it.
+        let events = term.advance(b"\x1b]7501;?\x1b\\\x1b[c");
+        let [TermEvent::Reply(status), TermEvent::Reply(_)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(status, agent::QUERY_REPLY);
     }
 
     #[test]

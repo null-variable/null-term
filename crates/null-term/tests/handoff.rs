@@ -91,7 +91,7 @@ fn sessions_go_on_in_another_program() {
 
     // Pauses now and then, so that it is still printing during the handoffs.
     let script = format!(
-        "trap '' HUP; echo pid-$$-; i=0; while [ $i -lt {LINES} ]; do i=$((i+1)); echo line-$i-; \
+        "trap '' HUP; printf '\\033]7501;state=working:app=demo\\007'; echo pid-$$-; i=0; while [ $i -lt {LINES} ]; do i=$((i+1)); echo line-$i-; \
          [ $((i%50)) = 0 ] && sleep 0.02; done; echo printed; \
          read x; echo got-$x-$$-; exec cat"
     );
@@ -136,6 +136,11 @@ fn sessions_go_on_in_another_program() {
         assert!(!text(&client, pane).contains("printed"), "was too slow");
     }
 
+    let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+        panic!("expected the state");
+    };
+    let agent = panes[0].agent.as_ref().expect("the status is lost");
+    assert_eq!(agent.app.as_deref(), Some("demo"));
     let printed = wait_for(&client, pane, "printed");
     let mut lines = printed.lines();
     let pid = lines.next().unwrap().strip_prefix("pid-").unwrap();

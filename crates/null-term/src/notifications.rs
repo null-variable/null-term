@@ -7,7 +7,7 @@ use crate::{
 };
 use config::Notifications;
 use gpui::{App, SystemNotification};
-use mux_protocol::{Event, PaneId};
+use mux_protocol::{AgentState, Event, PaneId};
 
 /// Also what an app bundle and the desktop entry have to use.
 pub const APP_ID: &str = "com.null-variable.null-term";
@@ -67,6 +67,24 @@ fn describe(event: &Event, pane_title: &str, wanted: &Notifications) -> Option<(
             let title = if title.is_empty() { pane_title } else { title };
             Some((title.into(), body.clone()))
         }
+        Event::AgentChanged {
+            agent: Some(agent), ..
+        } if wanted.agents => {
+            let news = match agent.state {
+                AgentState::Idle | AgentState::Running => return None,
+                AgentState::WaitingInput => "needs input",
+                AgentState::WaitingApproval => "needs approval",
+                AgentState::Done => "is done",
+                AgentState::Error => "failed",
+            };
+            let app = agent.app.as_deref().unwrap_or("Agent");
+            let body = if agent.message.is_empty() {
+                pane_title
+            } else {
+                &agent.message
+            };
+            Some((format!("{app} {news}"), body.into()))
+        }
         Event::CommandFinished {
             command,
             exit_code,
@@ -117,6 +135,14 @@ mod tests {
             title: title.into(),
             body: "done".into(),
         };
+        let agent = |state, message: &str| Event::AgentChanged {
+            pane: 1,
+            agent: Some(mux_protocol::AgentStatus {
+                state,
+                app: Some("codex".into()),
+                message: message.into(),
+            }),
+        };
         let defaults = Notifications::default();
         let all = Notifications {
             programs: true,
@@ -124,6 +150,7 @@ mod tests {
             ..Notifications::default()
         };
         let none = Notifications {
+            agents: false,
             long_commands: false,
             ..Notifications::default()
         };
@@ -139,6 +166,17 @@ mod tests {
             is("Command failed with exit code 2 after 1m 00s", "make")
         );
         assert_eq!(text(finished(Some(0), 10_000), &none), None);
+        let approval = || agent(AgentState::WaitingApproval, "Run make?");
+        assert_eq!(
+            text(approval(), &defaults),
+            is("codex needs approval", "Run make?")
+        );
+        assert_eq!(text(approval(), &none), None);
+        assert_eq!(
+            text(agent(AgentState::Done, ""), &defaults),
+            is("codex is done", "zsh")
+        );
+        assert_eq!(text(agent(AgentState::Running, ""), &defaults), None);
         assert_eq!(text(notify("Build"), &defaults), None);
         assert_eq!(text(notify("Build"), &all), is("Build", "done"));
         assert_eq!(text(notify(""), &all), is("zsh", "done"));
