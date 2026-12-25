@@ -454,8 +454,23 @@ impl Workspace {
             (_, None) => return items,
             (_, Some(teleport::Status::LoggedOut)) => "Log in",
             (_, Some(teleport::Status::Expired { .. })) => "Log in again",
-            (_, Some(teleport::Status::LoggedIn(_))) => {
-                if items.is_empty() && teleport.nodes.is_empty() {
+            (_, Some(teleport::Status::LoggedIn(login))) => {
+                let has_problem = !items.is_empty();
+                if teleport.clusters.len() > 1 {
+                    let item = side_item("teleport-cluster", false, false, shades)
+                        .debug_selector(|| "teleport-cluster".into())
+                        .child(text(12.5, shades.muted, "Cluster"))
+                        .child(
+                            aside(login.cluster.clone(), shades.foreground)
+                                .max_w(px(140.))
+                                .truncate(),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.choose_cluster(window, cx)),
+                        );
+                    items.push(item.into_any_element());
+                }
+                if !has_problem && teleport.nodes.is_empty() {
                     items.push(note("No nodes".into(), shades.muted));
                 }
                 let more = teleport.nodes.len().saturating_sub(MAX_NODES);
@@ -463,7 +478,9 @@ impl Workspace {
                     let is_open = self.panes.values().any(|pane| {
                         let host = pane.program.teleport_host();
                         let place = host.and_then(teleport::split_host_name);
-                        place.is_some_and(|(_, name)| name == node.name)
+                        place.is_some_and(|(cluster, _, name)| {
+                            cluster == login.cluster && name == node.name
+                        })
                     });
                     let color = if is_open { shades.green } else { shades.dim };
                     let id = SharedString::from(format!("node-{}", node.name));
@@ -505,7 +522,7 @@ impl Workspace {
             .debug_selector(|| "teleport-login".into())
             .child(dot(shades.dim))
             .child(text(12.5, shades.foreground, label))
-            .on_click(cx.listener(|this, _, window, cx| this.log_in_to_teleport(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.log_in_to_teleport(None, window, cx)));
         items.push(log_in.into_any_element());
         items
     }
@@ -625,7 +642,9 @@ impl Workspace {
                 .debug_selector(|| "teleport-status".into())
                 .cursor_pointer()
                 .hover(move |item| item.text_color(accent))
-                .on_click(cx.listener(|this, _, window, cx| this.log_in_to_teleport(window, cx)))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.log_in_to_teleport(None, window, cx)),
+                )
         });
         div()
             .debug_selector(|| "status-bar".into())

@@ -63,6 +63,8 @@ pub struct Teleport {
     pub program: Option<PathBuf>,
     pub status: Option<Status>,
     pub nodes: Vec<Node>,
+    /// The names of those that the login leads to, the root first.
+    pub clusters: Vec<String>,
     /// The settings with which `ssh` gets to the nodes.
     pub ssh_config: Option<PathBuf>,
     pub problem: Option<SharedString>,
@@ -74,12 +76,14 @@ impl Global for Teleport {}
 impl Teleport {
     /// What `ssh` connects to for the files of a pane with this host name.
     pub fn host(&self, name: &str) -> Option<Host> {
-        let (login, node) = split_host_name(name)?;
-        let Some(Status::LoggedIn(Login { cluster, .. })) = &self.status else {
+        let (cluster, login, node) = split_host_name(name)?;
+        let Some(Status::LoggedIn(current)) = &self.status else {
             return None;
         };
         let config = self.ssh_config.as_ref()?.to_str()?;
-        let known = self.nodes.iter().find(|known| known.name == node);
+        // The nodes are those of the current cluster.
+        let mut nodes = self.nodes.iter().filter(|_| current.cluster == cluster);
+        let known = nodes.find(|known| known.name == node);
         Some(Host {
             target: Some(format!("{login}@{node}.{cluster}")),
             port: known.and_then(|node| node.port),
@@ -90,13 +94,15 @@ impl Teleport {
 }
 
 /// The host name of a pane on the node.
-pub fn host_name(login: &str, node: &str) -> String {
-    format!("{TELEPORT_HOST}{login}@{node}")
+pub fn host_name(cluster: &str, login: &str, node: &str) -> String {
+    format!("{TELEPORT_HOST}{cluster}/{login}@{node}")
 }
 
-/// The login and the node in what `host_name` returns.
-pub fn split_host_name(name: &str) -> Option<(&str, &str)> {
-    name.strip_prefix(TELEPORT_HOST)?.split_once('@')
+/// The cluster, the login and the node in what `host_name` returns.
+pub fn split_host_name(name: &str) -> Option<(&str, &str, &str)> {
+    let (cluster, place) = name.strip_prefix(TELEPORT_HOST)?.split_once('/')?;
+    let (login, node) = place.split_once('@')?;
+    Some((cluster, login, node))
 }
 
 struct Refresh(mpsc::UnboundedSender<()>);
@@ -159,7 +165,17 @@ fn ask(program: Option<PathBuf>, old: Teleport, is_due: bool) -> Teleport {
         new.ssh_config = old.ssh_config.filter(|_| is_same);
         if is_same && !is_due {
             (new.nodes, new.problem) = (old.nodes, old.problem);
+            new.clusters = old.clusters;
         } else {
+            match clusters(program) {
+                Ok(clusters) => new.clusters = clusters,
+                Err(error) => {
+                    new.problem = Some(format!("{error:#}").into());
+                    if is_same {
+                        new.clusters = old.clusters;
+                    }
+                }
+            }
             if new.ssh_config.is_none() {
                 match ssh_config_path().and_then(|file| write_ssh_config(program, file)) {
                     Ok(file) => new.ssh_config = Some(file),
@@ -219,6 +235,15 @@ pub fn nodes(program: &PathBuf) -> Result<Vec<Node>> {
         bail!("tsh ls: {}", problem.trim());
     }
     parse_nodes(&output)
+}
+
+/// Call only while logged in, like `nodes`.
+fn clusters(program: &PathBuf) -> Result<Vec<String>> {
+    let (output, problem) = run(program, &["clusters", "--format=json"])?;
+    if output.trim().is_empty() {
+        bail!("tsh clusters: {}", problem.trim());
+    }
+    parse_clusters(&output)
 }
 
 fn ssh_config_path() -> Result<PathBuf> {
@@ -283,6 +308,19 @@ fn parse_status(json: &str, now: Timestamp) -> Result<Status> {
     }))
 }
 
+fn parse_clusters(json: &str) -> Result<Vec<String>> {
+    const UNKNOWN: &str = "tsh clusters printed something unknown";
+    let clusters: Vec<Value> = serde_json::from_str(json).context(UNKNOWN)?;
+    let mut found = Vec::new();
+    for cluster in clusters {
+        let name = cluster["cluster_name"].as_str().context(UNKNOWN)?;
+        if is_word(name) {
+            found.push(name.to_owned());
+        }
+    }
+    Ok(found)
+}
+
 fn parse_nodes(json: &str) -> Result<Vec<Node>> {
     const UNKNOWN: &str = "tsh ls printed something unknown";
     let nodes: Vec<Value> = serde_json::from_str(json).context(UNKNOWN)?;
@@ -317,13 +355,17 @@ fn is_word(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('-') && name.chars().all(is_part)
 }
 
-/// What to type into a shell. The user completes it if the proxy is unknown.
-pub fn login_input(program: &str, proxy: Option<&str>) -> String {
+/// What to type into a shell. The user completes it if the proxy is unknown. With a `cluster`, a
+/// login that has not ended only changes to that one.
+pub fn login_input(program: &str, proxy: Option<&str>, cluster: Option<&str>) -> String {
     // Only fails for zeros, which neither has.
     let quote = |text| shlex::try_quote(text).unwrap_or_default().into_owned();
     // PowerShell takes a quoted path for text otherwise.
     let call = if cfg!(windows) { "& " } else { "" };
-    let end = proxy.map(|proxy| quote(proxy) + "\r").unwrap_or_default();
+    let cluster = cluster.map(|cluster| format!(" {}", quote(cluster)));
+    let cluster = cluster.unwrap_or_default();
+    let end = proxy.map(|proxy| format!("{}{cluster}\r", quote(proxy)));
+    let end = end.unwrap_or_default();
     format!("{call}{} login --proxy={end}", quote(program))
 }
 
@@ -390,8 +432,8 @@ mod tests {
             ssh_config: Some("/state/tsh config".into()),
             ..Teleport::default()
         };
-        let name = host_name("me", "web-1");
-        assert_eq!(split_host_name(&name), Some(("me", "web-1")));
+        let name = host_name("main", "me", "web-1");
+        assert_eq!(split_host_name(&name), Some(("main", "me", "web-1")));
         let host = teleport.host(&name).unwrap();
         assert_eq!(host.name, name);
         let expected = [
@@ -406,7 +448,11 @@ mod tests {
         let argv = host.sftp_argv();
         assert_eq!(argv[..7], expected);
         assert_eq!(argv[7..], ["-s", "me@web-1.main", "sftp"]);
-        let other = teleport.host(&host_name("me", "web-2")).unwrap();
+        let other = teleport.host(&host_name("main", "me", "web-2")).unwrap();
+        assert_eq!(other.port, None);
+        // A pane stays on its cluster when the user changes to another one.
+        let other = teleport.host(&host_name("leaf", "me", "web-1")).unwrap();
+        assert_eq!(other.target.as_deref(), Some("me@web-1.leaf"));
         assert_eq!(other.port, None);
         assert_eq!(teleport.host("web-1"), None);
         teleport.status = Some(Status::LoggedOut);
@@ -439,10 +485,24 @@ mod tests {
     #[test]
     fn logging_in_again_needs_no_typing() {
         let call = if cfg!(windows) { "& " } else { "" };
-        let input = |proxy| login_input("/bin/tsh", proxy);
+        let input = |proxy| login_input("/bin/tsh", proxy, None);
         assert_eq!(input(None), format!("{call}/bin/tsh login --proxy="));
         let again = format!("{call}/bin/tsh login --proxy=tp.example.com:443\r");
         assert_eq!(input(Some("tp.example.com:443")), again);
+        let other = login_input("/bin/tsh", Some("tp.example.com:443"), Some("leaf"));
+        assert_eq!(other, again.replace('\r', " leaf\r"));
+    }
+
+    #[test]
+    fn teleport_clusters_are_listed() {
+        let json = r#"[
+            {"cluster_name": "main", "status": "online", "cluster_type": "root", "labels": null, "selected": true},
+            {"cluster_name": "-x", "status": "online", "cluster_type": "leaf", "labels": null, "selected": false},
+            {"cluster_name": "leaf", "status": "offline", "cluster_type": "leaf", "labels": {}, "selected": false}
+        ]"#;
+        assert_eq!(parse_clusters(json).unwrap(), ["main", "leaf"]);
+        assert!(parse_clusters(r#"[{"name": "x"}]"#).is_err());
+        assert!(parse_clusters("ERROR").is_err());
     }
 
     #[test]

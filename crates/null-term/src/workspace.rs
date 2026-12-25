@@ -110,6 +110,11 @@ pub struct ConnectNode {
     pub login: Option<String>,
 }
 
+/// Changes to another cluster of the Teleport login.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct SwitchCluster(String);
+
 /// Opens a tab and runs the agent there.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -1211,15 +1216,39 @@ impl Workspace {
             )),
             cwd: None,
             cwd_from: None,
-            host: Some(teleport::host_name(name, &to.node)),
+            host: Some(teleport::host_name(&login.cluster, name, &to.node)),
             env: Vec::new(),
             size: INITIAL_SIZE,
         };
         self.spawn(request, None, window, cx);
     }
 
+    fn choose_cluster(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let teleport = teleport::get(cx);
+        let Some(teleport::Status::LoggedIn(login)) = teleport.status else {
+            return;
+        };
+        let others = teleport.clusters.into_iter();
+        let others = others.filter(|name| *name != login.cluster);
+        let choices = others.map(|name| {
+            let action: Box<dyn Action> = Box::new(SwitchCluster(name.clone()));
+            (name, action)
+        });
+        let choices = choices.collect();
+        self.open_palette(
+            |cx| Palette::choose("Switch to a cluster", "Teleport", choices, cx),
+            window,
+            cx,
+        );
+    }
+
     /// In a shell, which keeps what `tsh` said.
-    fn log_in_to_teleport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn log_in_to_teleport(
+        &mut self,
+        cluster: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let teleport = teleport::get(cx);
         let Some(program) = teleport.program else {
             return;
@@ -1230,7 +1259,7 @@ impl Workspace {
             _ => None,
         };
         let program = program.to_string_lossy();
-        let input = teleport::login_input(&program, proxy.map(String::as_str));
+        let input = teleport::login_input(&program, proxy.map(String::as_str), cluster);
         let target = SpawnTarget::NewTab {
             window: Some(self.id),
         };
@@ -2223,6 +2252,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, node: &ConnectNode, window, cx| {
                 this.connect_node(node, window, cx);
+            }))
+            .on_action(cx.listener(|this, cluster: &SwitchCluster, window, cx| {
+                this.log_in_to_teleport(Some(&cluster.0), window, cx);
             }))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(tab) = this.tabs.active() {
@@ -3338,6 +3370,7 @@ mod tests {
             program: Some(program),
             // Without the file, `ssh` ends before it looks for the node.
             ssh_config: Some(dir.join("missing")),
+            clusters: vec!["main".into(), "leaf".into()],
             status: Some(teleport::Status::LoggedIn(login)),
             nodes: vec![node],
             ..Teleport::default()
@@ -3371,7 +3404,10 @@ mod tests {
         workspace.update(cx, |this, cx| {
             this.panel = Some(Panel::Files);
             this.find_remote_files(cx);
-            let files = this.remote_files.get("tsh:me@web-1").expect("no files");
+            let files = this
+                .remote_files
+                .get("tsh:main/me@web-1")
+                .expect("no files");
             let target = files.read(cx).host().target.clone();
             assert_eq!(target.as_deref(), Some("me@web-1.main"));
             this.panel = None;
@@ -3423,6 +3459,14 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
         assert_eq!(targets(cx), [peer]);
+
+        let old: Vec<_> = workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
+        let bounds = cx.debug_bounds("teleport-cluster").expect("no cluster");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        let shell = find(cx, &|id, _| !old.contains(&id));
+        wait_for_text(&client, shell, "login --proxy=tp.example.com:443 leaf", cx);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
