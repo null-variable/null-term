@@ -35,6 +35,9 @@ pub struct Host {
     /// files. Only for `kind = "ftp"`.
     #[serde(default)]
     pub allow_plain_ftp: bool,
+    /// Whether every pane on the host is recorded from the start.
+    #[serde(default)]
+    pub record: bool,
     /// For the rules for the appearance, and to search for.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -72,6 +75,7 @@ impl Host {
             danger: false,
             save_password: false,
             allow_plain_ftp: false,
+            record: false,
             tags: Vec::new(),
             ssh_options: Vec::new(),
             sftp_command: None,

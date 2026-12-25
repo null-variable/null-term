@@ -7,7 +7,7 @@ pub use export::export_recording;
 
 use crate::{Mux, io_error, pane::Pane};
 use jiff::{SignedDuration, Timestamp};
-use mux_protocol::{Event, GridSize, MuxError};
+use mux_protocol::{Event, GridSize, MuxError, RecordingSettings};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
@@ -16,9 +16,6 @@ use std::{
 };
 
 const EXTENSION: &str = "cast";
-const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
-/// For all recordings together. A single one ends when it gets this large.
-const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn dir(socket: &Path) -> PathBuf {
     socket.with_extension("recordings")
@@ -49,14 +46,31 @@ impl Mux {
         result
     }
 
+    /// Starts a recording if the settings want one.
+    pub fn record_unasked(&self, pane: &Pane, is_wanted: impl FnOnce(&RecordingSettings) -> bool) {
+        if !is_wanted(&self.state.lock().unwrap().settings.recording) {
+            return;
+        }
+        if let Err(error) = self.start_recording(pane) {
+            eprintln!("could not record pane {}: {error}", pane.id);
+        }
+    }
+
     pub fn start_recording(&self, pane: &Pane) -> Result<(), MuxError> {
         let dir = dir(&self.socket);
-        let panes: Vec<_> = self.state.lock().unwrap().panes.values().cloned().collect();
+        let (panes, kept, max_bytes) = {
+            let state = self.state.lock().unwrap();
+            let settings = &state.settings.recording;
+            let kept = SignedDuration::from_hours(i64::from(settings.keep_days) * 24);
+            let max_bytes = u64::from(settings.max_megabytes) * 1024 * 1024;
+            let panes: Vec<_> = state.panes.values().cloned().collect();
+            (panes, kept, max_bytes)
+        };
         let active: Vec<_> = panes
             .iter()
             .filter_map(|pane| pane.recording_file())
             .collect();
-        if let Err(error) = prune(&dir, Timestamp::now(), KEPT, MAX_BYTES, &active) {
+        if let Err(error) = prune(&dir, Timestamp::now(), kept, max_bytes, &active) {
             eprintln!("could not remove old recordings: {error}");
         }
         {
@@ -69,7 +83,8 @@ impl Mux {
                 (term.size(), term.redraw())
             };
             let name = pane.id.to_string();
-            *recording = Some(Recording::start(&dir, &name, size, &screen).map_err(io_error)?);
+            *recording =
+                Some(Recording::start(&dir, &name, size, &screen, max_bytes).map_err(io_error)?);
         }
         self.recording_changed(pane);
         Ok(())
@@ -100,6 +115,7 @@ pub struct Recording {
     file: File,
     path: PathBuf,
     size: u64,
+    max_bytes: u64,
     started: Timestamp,
     /// The time of the last entry in seconds. A clock that is set back must not turn it back.
     last: f64,
@@ -112,6 +128,7 @@ pub struct Recording {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SavedRecording {
     path: PathBuf,
+    max_bytes: u64,
     started_ms: i64,
     last: f64,
     partial: Vec<u8>,
@@ -119,7 +136,13 @@ pub struct SavedRecording {
 
 impl Recording {
     /// `screen` is what the pane shows already, as output that would draw it.
-    pub fn start(dir: &Path, name: &str, size: GridSize, screen: &str) -> io::Result<Self> {
+    pub fn start(
+        dir: &Path,
+        name: &str,
+        size: GridSize,
+        screen: &str,
+        max_bytes: u64,
+    ) -> io::Result<Self> {
         create_dir(dir)?;
         let started = Timestamp::now();
         let time = started.strftime("%Y%m%d-%H%M%S-%3f");
@@ -132,6 +155,7 @@ impl Recording {
             file: options.open(&path)?,
             path,
             size: 0,
+            max_bytes,
             started,
             last: 0.0,
             partial: Vec::new(),
@@ -191,7 +215,7 @@ impl Recording {
     fn write(&mut self, entry: &Value) -> io::Result<()> {
         let line = format!("{entry}\n");
         self.size += line.len() as u64;
-        if self.size > MAX_BYTES {
+        if self.size > self.max_bytes {
             return Err(io::Error::other("it is too large"));
         }
         self.file.write_all(line.as_bytes())
@@ -201,6 +225,7 @@ impl Recording {
     pub fn save(&self) -> SavedRecording {
         SavedRecording {
             path: self.path.clone(),
+            max_bytes: self.max_bytes,
             started_ms: self.started.as_millisecond(),
             last: self.last,
             partial: self.partial.clone(),
@@ -215,6 +240,7 @@ impl Recording {
             size: file.metadata()?.len(),
             file,
             path: saved.path,
+            max_bytes: saved.max_bytes,
             started,
             last: saved.last,
             partial: saved.partial,
@@ -301,7 +327,7 @@ mod tests {
     #[test]
     fn entries_follow_the_asciicast_format() {
         let dir = empty_dir("format");
-        let mut recording = Recording::start(&dir, "1", SIZE, "$ ").unwrap();
+        let mut recording = Recording::start(&dir, "1", SIZE, "$ ", 1024).unwrap();
         let text = "한\u{1b}[0m".as_bytes();
         recording.output(&text[..2]).unwrap();
         recording.output(&text[2..]).unwrap();
@@ -337,7 +363,7 @@ mod tests {
     fn old_and_large_recordings_are_removed() {
         let dir = empty_dir("prune");
         let paths = ["a", "b", "c"].map(|name| {
-            let recording = Recording::start(&dir, name, SIZE, "").unwrap();
+            let recording = Recording::start(&dir, name, SIZE, "", 1024).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(20));
             recording.path
         });

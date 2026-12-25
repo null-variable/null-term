@@ -1,5 +1,5 @@
 {
-  "protocol": 40,
+  "protocol": 41,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -181,13 +181,17 @@
                   },
                   "mcp": {
                     "$ref": "#/$defs/McpSettings"
+                  },
+                  "recording": {
+                    "$ref": "#/$defs/RecordingSettings"
                   }
                 },
                 "required": [
                   "scrollback",
                   "shell_integration",
                   "encoding",
-                  "mcp"
+                  "mcp",
+                  "recording"
                 ]
               }
             },
@@ -989,6 +993,40 @@
           "Ask",
           "Allow",
           "Deny"
+        ]
+      },
+      "RecordingSettings": {
+        "description": "Which panes are recorded unasked, and how long recordings stay.",
+        "type": "object",
+        "properties": {
+          "agents": {
+            "description": "Whether a recording starts once a coding agent runs in a pane.",
+            "type": "boolean"
+          },
+          "hosts": {
+            "description": "The names of the hosts whose panes are recorded from the start.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keep_days": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "max_megabytes": {
+            "description": "For all recordings together. A single one ends when it gets this large.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "agents",
+          "hosts",
+          "keep_days",
+          "max_megabytes"
         ]
       },
       "SpawnTarget": {

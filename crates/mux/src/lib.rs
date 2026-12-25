@@ -20,8 +20,8 @@ use ipc::{Listener, Stream};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,
     McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, RecordingRequest,
-    Request, Response, SpawnTarget, SplitTree, Subject, Tab, TabId, WindowId, WindowState,
-    read_message, write_message,
+    RecordingSettings, Request, Response, SpawnTarget, SplitTree, Subject, Tab, TabId, WindowId,
+    WindowState, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -86,6 +86,7 @@ struct Settings {
     shell_integration: bool,
     encoding: String,
     mcp: McpSettings,
+    recording: RecordingSettings,
 }
 
 impl Default for Settings {
@@ -96,6 +97,7 @@ impl Default for Settings {
             shell_integration: true,
             encoding: "UTF-8".into(),
             mcp: McpSettings::default(),
+            recording: RecordingSettings::default(),
         }
     }
 }
@@ -625,6 +627,7 @@ impl Mux {
                 shell_integration,
                 encoding,
                 mcp,
+                recording,
             } => {
                 let coding = find_encoding(&encoding)?;
                 if scrollback > MAX_SCROLLBACK {
@@ -641,6 +644,7 @@ impl Mux {
                         shell_integration,
                         encoding,
                         mcp,
+                        recording,
                     };
                     if !mcp.enabled {
                         state.end_requests(&mcp::disabled(), |_| true);
@@ -932,7 +936,11 @@ impl Mux {
                 rules,
                 guess: agent::Guess::new(Instant::now()),
             });
+            let is_agent = agent.is_some();
             self.update_activity(pane, |activity| activity.agent = agent);
+            if is_agent {
+                self.record_unasked(pane, |settings| settings.agents);
+            }
         }
         // One `ssh` may directly follow another.
         let ssh = (name == "ssh").then(|| pane.foreground_args()).flatten();

@@ -131,6 +131,17 @@ fn configure(config: &config::Config) -> Request {
             },
             approval_timeout_s: mcp.approval_timeout_seconds,
         },
+        recording: mux_protocol::RecordingSettings {
+            agents: config.recording.agents,
+            hosts: config
+                .hosts
+                .iter()
+                .filter(|host| host.record)
+                .map(|host| host.name.clone())
+                .collect(),
+            keep_days: config.recording.keep_days,
+            max_megabytes: config.recording.max_megabytes,
+        },
     }
 }
 

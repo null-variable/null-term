@@ -441,6 +441,7 @@ fn settings_apply_to_open_and_new_panes() {
             shell_integration: true,
             encoding: "UTF-8".into(),
             mcp: Default::default(),
+            recording: Default::default(),
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -533,6 +534,77 @@ fn recordings_keep_what_a_pane_shows_but_no_passwords() {
         assert!(!text.contains(left_out), "{left_out} in {text}");
     }
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn chosen_hosts_and_agents_are_recorded_unasked() {
+    let (socket, _mux) = start("record-unasked", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let configure = Request::Configure {
+        shell: None,
+        scrollback: 100,
+        shell_integration: false,
+        encoding: "UTF-8".into(),
+        mcp: Default::default(),
+        recording: mux_protocol::RecordingSettings {
+            agents: true,
+            hosts: vec!["web".into()],
+            ..Default::default()
+        },
+    };
+    client.call(configure).unwrap();
+    let dir = std::env::temp_dir().join(format!("nt-record-agent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Stands in for the agent: only the name of the program counts.
+    let agent = dir.join("claude");
+    let _ = std::fs::remove_file(&agent);
+    std::os::unix::fs::symlink("/bin/sh", &agent).unwrap();
+
+    let spawn_on = |name: Option<&str>, program: &str| {
+        let target = SpawnTarget::NewTab { window: None };
+        let mut request = spawn_request(target, &[program, "-c", "echo first; read x"]);
+        if let Request::SpawnPane { host, .. } = &mut request {
+            *host = name.map(Into::into);
+        }
+        let Response::Pane(pane) = client.call(request).unwrap() else {
+            panic!("expected a pane");
+        };
+        wait_for_text(&client, pane, "first");
+        pane
+    };
+    let on_host = spawn_on(Some("web"), "/bin/sh");
+    let others = [
+        spawn_on(Some("other"), "/bin/sh"),
+        spawn_on(None, "/bin/sh"),
+    ];
+    let of_agent = spawn_on(None, agent.to_str().unwrap());
+
+    let file_of = |id| {
+        let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
+            panic!("expected the state");
+        };
+        let pane = panes.into_iter().find(|pane| pane.id == id);
+        pane.expect("the pane is open").recording
+    };
+    let begin = std::time::Instant::now();
+    for pane in [on_host, of_agent] {
+        // The output comes from the start, or from the screen if it was there before.
+        let is_recorded = || {
+            let file = file_of(pane)?;
+            let text = std::fs::read_to_string(file).unwrap();
+            text.contains("first").then_some(())
+        };
+        while is_recorded().is_none() {
+            assert!(begin.elapsed() < PATIENCE, "pane {pane} is not recorded");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    for pane in others {
+        assert_eq!(file_of(pane), None);
+    }
+    let file = file_of(on_host).unwrap();
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -715,6 +787,7 @@ fn new_shells_start_where_another_one_is() {
                 shell_integration: integrated,
                 encoding: "UTF-8".into(),
                 mcp: Default::default(),
+                recording: Default::default(),
             };
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();

@@ -440,6 +440,7 @@ fn configure(client: &Client, mcp: McpSettings) {
             shell_integration: false,
             encoding: "UTF-8".into(),
             mcp,
+            recording: Default::default(),
         })
         .unwrap();
 }
@@ -689,6 +690,7 @@ fn agents_control_the_panes_they_open() {
                 shell_integration: false,
                 encoding: "UTF-8".into(),
                 mcp,
+                recording: Default::default(),
             })
             .unwrap();
     };
@@ -1017,6 +1019,7 @@ fn commands_run_in_a_shell_without_integration() {
             shell_integration: false,
             encoding: "UTF-8".into(),
             mcp: McpSettings::default(),
+            recording: Default::default(),
         })
         .unwrap();
     let request = Request::SpawnPane {
@@ -1172,6 +1175,7 @@ fn commands_run_in_a_tab_that_stays() {
             shell_integration: false,
             encoding: "UTF-8".into(),
             mcp: McpSettings::default(),
+            recording: Default::default(),
         })
         .unwrap();
     let (own, token) = spawn(&client, &socket, "exec cat");

@@ -37,7 +37,7 @@ With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and t
 
 ## Recordings
 
-`Pane: Start or Stop Recording` in the command palette keeps what the focused pane shows in an asciicast v2 file. `Recording: Play` lists the recordings and plays one in a new tab; `null-term play <file>` does so in any terminal. `Recording: Export without Secrets` saves a copy in which keys, tokens and passwords of known kinds are replaced by `*`. It cannot know every secret, so watch the copy before you share it. Pauses are cut to 2 seconds during playback. A recording of a larger pane wraps differently when it plays in a smaller one.
+`Pane: Start or Stop Recording` in the command palette keeps what the focused pane shows in an asciicast v2 file. `Recording: Play` lists the recordings and plays one in a new tab; `null-term play <file>` does so in any terminal. With `agents = true` under `[recording]` in `config.toml`, a recording starts by itself once a coding agent runs in a pane, and `record = true` for a host does so for every pane that is opened on it. Recordings are removed after 30 days, or when all of them need more than 1 GB; `keep_days` and `max_megabytes` change that. `Recording: Export without Secrets` saves a copy in which keys, tokens and passwords of known kinds are replaced by `*`. It cannot know every secret, so watch the copy before you share it. Pauses are cut to 2 seconds during playback. A recording of a larger pane wraps differently when it plays in a smaller one.
 
 | Key | Action |
 |---|---|

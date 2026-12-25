@@ -245,7 +245,12 @@ impl SavedPane {
 impl Pane {
     pub fn start(mux: &Arc<Mux>, origin: Origin, pty: Pty, size: GridSize, target: SpawnTarget) {
         let (pane, run) = Self::new(origin, Terminal::new(size), pty, None);
-        mux.state.lock().unwrap().add_pane(pane, target);
+        mux.state.lock().unwrap().add_pane(pane.clone(), target);
+        if let Some(host) = &pane.host {
+            // Before any output, so that nothing is missing.
+            mux.record_unasked(&pane, |settings| settings.hosts.contains(host));
+        }
+        drop(pane);
         run(mux);
     }
 

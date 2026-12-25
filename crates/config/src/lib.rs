@@ -833,6 +833,34 @@ pub struct Teleport {
     pub tsh_path: Option<PathBuf>,
 }
 
+const RECORDING_DAYS: RangeInclusive<u32> = 1..=3650;
+const RECORDING_MEGABYTES: RangeInclusive<u32> = 1..=1024 * 1024;
+
+/// Which panes are recorded unasked, and how long recordings stay.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Recording {
+    /// Whether a recording starts once a coding agent runs in a pane.
+    pub agents: bool,
+    /// Days until a recording is removed.
+    #[schemars(range(min = *RECORDING_DAYS.start(), max = *RECORDING_DAYS.end()))]
+    pub keep_days: u32,
+    /// For all recordings together: the oldest ones are removed first. A single one ends when it
+    /// gets this large.
+    #[schemars(range(min = *RECORDING_MEGABYTES.start(), max = *RECORDING_MEGABYTES.end()))]
+    pub max_megabytes: u32,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            agents: false,
+            keep_days: 30,
+            max_megabytes: 1024,
+        }
+    }
+}
+
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -845,6 +873,7 @@ pub struct Config {
     pub quick_terminal: QuickTerminal,
     pub update: Update,
     pub teleport: Teleport,
+    pub recording: Recording,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
@@ -872,6 +901,7 @@ struct ConfigFile {
     quick_terminal: QuickTerminal,
     update: Update,
     teleport: Teleport,
+    recording: Recording,
     hosts: Vec<Host>,
     keys: KeysTable,
     /// Win over the default ones.
@@ -1257,6 +1287,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         danger,
         save_password,
         allow_plain_ftp,
+        record,
         tags,
         ssh_options: _,
         sftp_command: _,
@@ -1273,6 +1304,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         ("danger", danger.then(|| true.into())),
         ("save_password", save_password.then(|| true.into())),
         ("allow_plain_ftp", allow_plain_ftp.then(|| true.into())),
+        ("record", record.then(|| true.into())),
         (
             "tags",
             (!tags.is_empty()).then(|| Array::from_iter(tags).into()),
@@ -1481,6 +1513,21 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
             "{FILE}: the approval timeout must be from {start} to {end} seconds"
         ));
     }
+    for (name, value, range) in [
+        ("keep_days", file.recording.keep_days, RECORDING_DAYS),
+        (
+            "max_megabytes",
+            file.recording.max_megabytes,
+            RECORDING_MEGABYTES,
+        ),
+    ] {
+        if !range.contains(&value) {
+            let (start, end) = range.into_inner();
+            return Err(format!(
+                "{FILE}: {name} of recordings must be from {start} to {end}"
+            ));
+        }
+    }
     check(
         "size of the quick terminal",
         file.quick_terminal.size,
@@ -1498,6 +1545,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         quick_terminal: file.quick_terminal,
         update: file.update,
         teleport: file.teleport,
+        recording: file.recording,
         hosts: file.hosts,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
@@ -2282,6 +2330,27 @@ mod tests {
         assert_eq!(load(""), Ok(None));
         assert_eq!(load("tsh_path = \"/opt/tsh\""), Ok(Some("/opt/tsh".into())));
         assert!(load("tsh = \"/opt/tsh\"").is_err());
+    }
+
+    #[test]
+    fn panes_can_be_recorded_unasked() {
+        let load = |text: &str| load_files("recording", &[(FILE, text)]);
+        assert_eq!(load("").unwrap().recording, Recording::default());
+        let set = "[recording]\nagents = true\nkeep_days = 1\nmax_megabytes = 5\n\
+                   [[hosts]]\nname = 'web'\nrecord = true";
+        let set = load(set).unwrap();
+        let expected = Recording {
+            agents: true,
+            keep_days: 1,
+            max_megabytes: 5,
+        };
+        assert_eq!(set.recording, expected);
+        assert!(set.hosts[0].record);
+        let text = with_host("", &set.hosts[0], None).unwrap();
+        assert_eq!(resolve(&text, Path::new("")).unwrap().hosts, set.hosts);
+        for wrong in ["keep_days = 0", "max_megabytes = 0", "agent = true"] {
+            assert!(load(&format!("[recording]\n{wrong}")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

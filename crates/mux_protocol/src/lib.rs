@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 40;
-pub const MIN_PROTOCOL: u16 = 40;
+pub const PROTOCOL: u16 = 41;
+pub const MIN_PROTOCOL: u16 = 41;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -68,6 +68,7 @@ pub enum Request {
         /// What programs write and read, such as `UTF-8`, in panes without their own.
         encoding: String,
         mcp: McpSettings,
+        recording: RecordingSettings,
     },
     /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
     SetEncoding {
@@ -573,6 +574,30 @@ impl std::fmt::Display for MuxError {
 }
 
 impl std::error::Error for MuxError {}
+
+/// Which panes are recorded unasked, and how long recordings stay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RecordingSettings {
+    /// Whether a recording starts once a coding agent runs in a pane.
+    pub agents: bool,
+    /// The names of the hosts whose panes are recorded from the start.
+    pub hosts: Vec<String>,
+    pub keep_days: u32,
+    /// For all recordings together. A single one ends when it gets this large.
+    pub max_megabytes: u32,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self {
+            agents: false,
+            hosts: Vec::new(),
+            keep_days: 30,
+            max_megabytes: 1024,
+        }
+    }
+}
 
 /// What agents may do through MCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

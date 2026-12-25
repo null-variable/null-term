@@ -400,6 +400,7 @@ mod tests {
             danger: false,
             save_password: false,
             allow_plain_ftp: false,
+            record: false,
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
             ssh_options: Vec::new(),
             sftp_command: None,
