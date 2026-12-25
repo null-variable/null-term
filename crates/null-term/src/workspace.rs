@@ -27,7 +27,7 @@ use crate::{
     windows::{Program, Programs},
     worktree_form::{WorktreeForm, WorktreeFormEvent},
 };
-use config::{Appearance, Host, Titlebar};
+use config::{Appearance, Host, HostKind, Titlebar};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
@@ -223,6 +223,8 @@ pub struct Workspace {
     access_search: Option<Task<()>>,
     /// The File Panels for hosts, by their names.
     remote_files: HashMap<String, Entity<RemoteFiles>>,
+    /// The FTP server in the File Panel, until the user goes to another pane than this one.
+    ftp: Option<(Host, Option<PaneId>)>,
     /// The feature that the user tried although it is not there yet.
     not_ready: Option<SharedString>,
     _toast: Task<()>,
@@ -288,6 +290,8 @@ impl Workspace {
             this.apply_looks(cx);
             this.show_title(window, cx);
             this.hosts = settings::hosts(cx);
+            let hosts = &this.hosts;
+            this.ftp.take_if(|(host, _)| !hosts.contains(host));
             this.find_remote_files(cx);
             if let Some(screen) = &mut this.settings {
                 screen.themes = settings::themes(cx);
@@ -348,6 +352,7 @@ impl Workspace {
             _folder_search: Task::ready(()),
             access_search: None,
             remote_files: HashMap::new(),
+            ftp: None,
             not_ready: None,
             _toast: Task::ready(()),
         };
@@ -852,8 +857,14 @@ impl Workspace {
         });
     }
 
-    /// The host that the focused pane is on, also if the user typed `ssh` there.
+    /// The FTP server that the user opened, or else the host that the focused pane is on, also if
+    /// the user typed `ssh` there.
     fn remote_host(&self, cx: &App) -> Option<Host> {
+        if let Some((host, pane)) = &self.ftp
+            && *pane == self.focused_pane()
+        {
+            return Some(host.clone());
+        }
         let program = &self.panes.get(&self.focused_pane()?)?.program;
         if let Some(name) = program.teleport_host() {
             return cx.try_global::<Teleport>()?.host(name);
@@ -889,10 +900,11 @@ impl Workspace {
         let Some(program) = pane.map(|pane| &pane.program) else {
             return;
         };
+        let is_ftp = host.kind == HostKind::Ftp;
         let runs_ssh = !program.ssh.is_empty() || program.teleport_host().is_some();
         // Where a typed `ssh` runs is a directory of this computer.
         let cwd = program.cwd.clone();
-        let cwd = cwd.filter(|_| program.host.is_some() && host.sftp_command.is_none());
+        let cwd = cwd.filter(|_| program.host.is_some() && host.sftp_command.is_none() && !is_ftp);
         let old = self.remote_files.get(&host.name);
         let old = old.filter(|old| *old.read(cx).host() == host).cloned();
         let files = old.unwrap_or_else(|| {
@@ -902,7 +914,7 @@ impl Workspace {
             cx.notify();
             files
         });
-        if runs_ssh {
+        if runs_ssh && !is_ftp {
             files.update(cx, RemoteFiles::follow);
         }
     }
@@ -922,7 +934,23 @@ impl Workspace {
 
     fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         self.panel = panel;
+        self.ftp = None;
         self.find_folder(cx);
+        cx.notify();
+    }
+
+    /// Shows the files of an FTP server, which has no terminal.
+    fn open_ftp(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = Some(Panel::Files);
+        self.ftp = Some((to.clone(), self.focused_pane()));
+        self.find_folder(cx);
+        if let Some(files) = self.remote_files.get(&to.name).cloned() {
+            files.update(cx, |files, cx| {
+                if !files.is_connected() {
+                    files.start(window, cx);
+                }
+            });
+        }
         cx.notify();
     }
 
@@ -1156,6 +1184,10 @@ impl Workspace {
     }
 
     fn connect(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        if to.kind == HostKind::Ftp {
+            self.open_ftp(to, window, cx);
+            return;
+        }
         let env = match to.uses_saved_password().then(|| password::environment(to)) {
             Some(Ok(env)) => env,
             Some(Err(error)) => {
@@ -3798,6 +3830,112 @@ exec cat
         cx.run_until_parked();
         assert!(cx.debug_bounds("status-menu").is_none());
         wait_for(&workspace, cx, &[1], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Has one file, for the user `me` with the password `secret`.
+    fn serve_ftp(stream: std::net::TcpStream) {
+        use std::io::{BufRead, BufReader, Write};
+        let mut output = stream.try_clone().unwrap();
+        let mut say = |line: &str| output.write_all(format!("{line}\r\n").as_bytes());
+        let mut data = None::<std::net::TcpListener>;
+        say("220 ready").unwrap();
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let answer = match line.split_once(' ').unwrap_or((&line, "")) {
+                ("USER", "me") => "331 password".into(),
+                ("PASS", "secret") => "230 welcome".into(),
+                ("PASS", _) => "530 Wrong password".into(),
+                ("NOOP" | "TYPE", _) => "200 ok".into(),
+                ("PWD", _) => "257 \"/\"".into(),
+                ("CWD", "/") => "250 ok".into(),
+                ("PASV", _) => {
+                    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    data = Some(listener);
+                    format!("227 ok (127,0,0,1,{},{})", port >> 8, port & 255)
+                }
+                ("MLSD", _) => {
+                    say("150 here").unwrap();
+                    let (mut data, _) = data.take().unwrap().accept().unwrap();
+                    let file = b"type=file;size=5;modify=20201105000000; hello.txt\r\n";
+                    data.write_all(file).unwrap();
+                    "226 done".into()
+                }
+                _ => "502 not here".into(),
+            };
+            if say(&answer).is_err() {
+                return;
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn an_ftp_server_opens_in_the_file_panel(cx: &mut TestAppContext) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                thread::spawn(move || serve_ftp(stream.unwrap()));
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("nt-ftp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "").unwrap();
+        let (client, mux) = start("ftp", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let wait = |name: &'static str, is_there: bool, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_some() != is_there {
+                assert!(begin.elapsed() < PATIENCE, "wanted {name}: {is_there}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            wait(name, true, cx);
+            let bounds = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        click("new-host", cx);
+        click("host-ftp", cx);
+        cx.simulate_input("me@127.0.0.1");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input(&port.to_string());
+        click("host-plain-ftp", cx);
+        cx.simulate_keystrokes("enter");
+        wait("files-plain-ftp", true, cx);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("kind = \"ftp\""), "{saved}");
+        assert!(saved.contains("allow_plain_ftp = true"), "{saved}");
+
+        // Nothing is saved, so the panel asks, and again after a wrong password.
+        wait("files-password", true, cx);
+        cx.simulate_input("wrong");
+        cx.simulate_keystrokes("enter");
+        wait("files-problem", true, cx);
+        click("files-connect", cx);
+        cx.simulate_input("secret");
+        cx.simulate_keystrokes("enter");
+        wait("remote-hello.txt", true, cx);
+        assert!(cx.debug_bounds("files-password").is_none());
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("secret"), "{saved}");
+        // It has no terminal, and its tab leads back to the files of the pane.
+        wait_for(&workspace, cx, &[1], (0, 0));
+        click("panel-files", cx);
+        wait("remote-hello.txt", false, cx);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

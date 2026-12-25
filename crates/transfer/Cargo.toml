@@ -9,7 +9,10 @@ publish.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 russh-sftp.workspace = true
-tokio = { workspace = true, features = ["fs", "macros", "process"] }
+rustls-platform-verifier = "0.7"
+suppaftp = { version = "13.1", default-features = false, features = ["tokio-rustls-aws-lc-rs"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "process", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tokio-util.workspace = true
 
 [lints]

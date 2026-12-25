@@ -11,6 +11,7 @@ use crate::{
     palette::shortcut,
     settings, teleport,
 };
+use config::HostKind;
 use gpui::{
     Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -279,6 +280,9 @@ impl Workspace {
                 .panes
                 .values()
                 .any(|pane| pane.program.host.as_ref() == Some(&host.name));
+            let is_ftp = host.kind == HostKind::Ftp;
+            let files = self.remote_files.get(&host.name).filter(|_| is_ftp);
+            let open = open || files.is_some_and(|files| files.read(cx).is_connected());
             let color = match (host.danger, open) {
                 (true, _) => shades.red,
                 (_, true) => shades.green,
@@ -286,6 +290,7 @@ impl Workspace {
             };
             let kind = match host.tags.first() {
                 Some(tag) => tag.clone(),
+                None if is_ftp => "ftp".into(),
                 None => "ssh".into(),
             };
             let kind_color = if host.danger {

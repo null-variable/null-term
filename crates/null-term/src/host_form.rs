@@ -1,14 +1,14 @@
-//! Asks for an SSH connection to save in the settings.
+//! Asks for an SSH or FTP connection to save in the settings.
 
 use crate::{
     chrome::{Shades, button, dialog, field, main_button, over_window, text},
     password, settings,
 };
-use config::Host;
+use config::{Host, HostKind};
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use terminal_view::TextInput;
 
@@ -21,7 +21,7 @@ pub enum HostFormEvent {
 const LABELS: [&str; 4] = ["Host", "Port", "Name", "Private key"];
 const HINTS: [&str; 4] = [
     "user@example.com",
-    "22",
+    "Default",
     "Same as the host",
     "~/.ssh/id_ed25519",
 ];
@@ -37,6 +37,9 @@ const SAVE_PASSWORD: &str = if cfg!(target_os = "macos") {
 pub struct HostForm {
     /// In the order of `LABELS`.
     inputs: [Entity<TextInput>; 4],
+    kind: HostKind,
+    /// Whether FTP goes without encryption.
+    plain_ftp: bool,
     /// Only there while `save_password` is on.
     password: Entity<TextInput>,
     save_password: bool,
@@ -73,6 +76,8 @@ impl HostForm {
         };
         Self {
             inputs,
+            kind: old.as_ref().map(|host| host.kind).unwrap_or_default(),
+            plain_ftp: old.as_ref().is_some_and(|host| host.allow_plain_ftp),
             password: cx.new(|cx| TextInput::new(hint, cx).masked()),
             save_password,
             saving: false,
@@ -110,7 +115,11 @@ impl HostForm {
         host.name = name;
         host.target = (host.name != target).then_some(target);
         host.port = port;
-        host.identity_file = (!key.is_empty()).then_some(key);
+        let is_ftp = self.kind == HostKind::Ftp;
+        host.kind = self.kind;
+        host.allow_plain_ftp = is_ftp && self.plain_ftp;
+        host.identity_file = (!is_ftp && !key.is_empty()).then_some(key);
+        host.command = host.command.filter(|_| !is_ftp);
         host.save_password = self.save_password && !host.danger;
         let is_kept = (self.old.as_ref())
             .is_some_and(|old| old.uses_saved_password() && old.address() == host.address());
@@ -206,10 +215,18 @@ impl HostForm {
         cx.notify();
     }
 
+    /// FTP has no private key.
+    fn shown(&self) -> &[Entity<TextInput>] {
+        match self.kind {
+            HostKind::Ssh => &self.inputs,
+            HostKind::Ftp => &self.inputs[..3],
+        }
+    }
+
     /// Wraps around at both ends.
     fn step(&self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let password = self.save_password.then_some(&self.password);
-        let inputs: Vec<_> = self.inputs.iter().chain(password).collect();
+        let inputs: Vec<_> = self.shown().iter().chain(password).collect();
         let current = inputs
             .iter()
             .position(|input| input.focus_handle(cx).is_focused(window));
@@ -246,6 +263,29 @@ fn forget_password(host: Host, cx: &mut Context<HostForm>) {
     cx.background_executor().spawn(deleting).detach();
 }
 
+fn check_box(id: &'static str, label: &'static str, on: bool, shades: &Shades) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .child(
+            text(11., shades.accent, if on { "✓" } else { "" })
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(shades.border)
+                .bg(shades.background),
+        )
+        .child(text(12.5, shades.foreground, label))
+}
+
 impl Focusable for HostForm {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.inputs[0].focus_handle(cx)
@@ -256,54 +296,81 @@ impl Render for HostForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shades = Shades::new(&terminal_view::appearance(cx).colors);
         let password = self.save_password.then_some((&"Password", &self.password));
-        let fields = LABELS.iter().zip(&self.inputs).chain(password);
+        let fields = LABELS.iter().zip(self.shown()).chain(password);
         let fields = fields.map(|(label, input)| field(label, input.clone(), &shades));
         let is_dangerous = self.old.as_ref().is_some_and(|host| host.danger);
-        let mark = if self.save_password { "✓" } else { "" };
-        let save_password = (!is_dangerous).then(|| {
-            div()
-                .id("host-save-password")
-                .debug_selector(|| "host-save-password".into())
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .child(
-                    text(11., shades.accent, mark)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(16.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(shades.border)
-                        .bg(shades.background),
-                )
-                .child(text(12.5, shades.foreground, SAVE_PASSWORD))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.save_password = !this.save_password;
-                    let input = if this.save_password {
-                        &this.password
-                    } else {
-                        &this.inputs[0]
-                    };
-                    window.focus(&input.focus_handle(cx), cx);
+        let is_ftp = self.kind == HostKind::Ftp;
+        let kind = |id: &'static str, label: &'static str, kind: HostKind| {
+            let button = if self.kind == kind {
+                main_button(id, label, &shades)
+            } else {
+                button(id, label, &shades)
+            };
+            button
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.kind = kind;
+                    window.focus(&this.inputs[0].focus_handle(cx), cx);
                     cx.notify();
                 }))
+        };
+        let kinds = div()
+            .flex()
+            .gap(px(8.))
+            .child(kind("host-ssh", "SSH", HostKind::Ssh))
+            .child(kind("host-ftp", "FTP", HostKind::Ftp));
+        let plain_ftp = is_ftp.then(|| {
+            check_box(
+                "host-plain-ftp",
+                "Connect without encryption",
+                self.plain_ftp,
+                &shades,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.plain_ftp = !this.plain_ftp;
+                cx.notify();
+            }))
         });
-        let note = if is_dangerous {
+        let plain_note = (is_ftp && self.plain_ftp).then(|| {
+            let note = "Everybody on the way can read the password and the files.";
+            text(11.5, shades.yellow, note)
+        });
+        let save_password = (!is_dangerous).then(|| {
+            check_box(
+                "host-save-password",
+                SAVE_PASSWORD,
+                self.save_password,
+                &shades,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.save_password = !this.save_password;
+                let input = if this.save_password {
+                    &this.password
+                } else {
+                    &this.inputs[0]
+                };
+                window.focus(&input.focus_handle(cx), cx);
+                cx.notify();
+            }))
+        });
+        let note = if is_dangerous && is_ftp {
+            "Passwords of dangerous hosts are not saved."
+        } else if is_dangerous {
             "Passwords of dangerous hosts are not saved. An SSH key is safer."
         } else if self.saving {
             "Saving the password…"
+        } else if is_ftp && self.save_password {
+            "Only this server gets it, when you connect."
+        } else if is_ftp {
+            "The file panel asks for the password and does not save it."
         } else if self.save_password {
             "Only ssh gets it, when this host asks. An SSH key is safer."
         } else {
             "A password is asked for in the terminal and not saved."
         };
         let title = match self.old {
-            Some(_) => "Edit SSH Connection",
-            None => "New SSH Connection",
+            Some(_) => "Edit Connection",
+            None => "New Connection",
         };
         // One in `~/.ssh/config` is not for null-term to delete.
         let is_saved = (self.old.as_ref()).is_some_and(|host| settings::has_host(&host.name, cx));
@@ -324,7 +391,10 @@ impl Render for HostForm {
         let form = dialog("host-form", &shades)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(text(14., shades.foreground, title))
+            .child(kinds)
             .children(fields)
+            .children(plain_ftp)
+            .children(plain_note)
             .children(save_password)
             .child(text(11.5, shades.muted, note))
             .children(problem)

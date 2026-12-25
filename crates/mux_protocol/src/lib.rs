@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 39;
-pub const MIN_PROTOCOL: u16 = 39;
+pub const PROTOCOL: u16 = 40;
+pub const MIN_PROTOCOL: u16 = 40;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -222,6 +222,17 @@ pub enum RecordingRequest {
     Stop { pane: PaneId },
 }
 
+/// Text that does not show up in logs.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
 /// About the files of other computers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -232,6 +243,15 @@ pub enum FilesRequest {
         /// Speaks SFTP on its standard input and output.
         cmd: Vec<String>,
         env: Vec<(String, String)>,
+    },
+    /// Like `Connect`, but over FTP.
+    ConnectFtp {
+        host: String,
+        port: u16,
+        user: String,
+        password: Secret,
+        /// Without it, everybody on the way can read the password and the files.
+        tls: bool,
     },
     /// Answered with `Response::Listing`. Relative paths start at the home directory.
     List {

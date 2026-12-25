@@ -27,6 +27,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and the status bar shows when the login ends. A click on a node, or `tsh:` in the command palette, opens it in a new tab. The file panel shows the files of the node, over SFTP with the SSH settings that `tsh config` prints. If the login leads to several clusters, `Cluster` above the nodes switches between them. `Request access…` lists the nodes that you may ask for: `tsh ssh` then asks for the reason in the new tab, waits for the approval and connects. `Log in` types `tsh login` into a new shell. Panes on nodes join broadcast input only after you agree, and agents always have to ask before they type there. If `tsh` is not found, set `tsh_path` under `[teleport]` in `config.toml`.
 
+## FTP
+
+`+` next to the hosts in the sidebar also saves FTP servers. A click on one, or `ftp:` in the command palette, shows its files in the file panel. The connection is encrypted with explicit TLS. For a server without it, choose `Connect without encryption`, or set `allow_plain_ftp = true` for the host in `config.toml`: everybody on the way can then read the password and the files, and the panel says so. The panel asks for the password unless it is saved in the keychain of the system. Without a user, like `ftp.example.com`, it logs in as `anonymous`.
+
 ## Theme editor
 
 `Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click.

@@ -31,6 +31,10 @@ pub struct Host {
     /// Whether the password is in the keychain of the system. Not for dangerous hosts.
     #[serde(default)]
     pub save_password: bool,
+    /// Connects over FTP without encryption, so everybody on the way can read the password and the
+    /// files. Only for `kind = "ftp"`.
+    #[serde(default)]
+    pub allow_plain_ftp: bool,
     /// For the rules for the appearance, and to search for.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -47,6 +51,8 @@ pub struct Host {
 pub enum HostKind {
     #[default]
     Ssh,
+    /// Only has files. Encrypted with TLS, unless `allow_plain_ftp` is set.
+    Ftp,
 }
 
 /// Lets `ssh` on the host use the keys of this computer.
@@ -65,6 +71,7 @@ impl Host {
             command: None,
             danger: false,
             save_password: false,
+            allow_plain_ftp: false,
             tags: Vec::new(),
             ssh_options: Vec::new(),
             sftp_command: None,
@@ -145,7 +152,9 @@ impl Host {
             options.retain(|option| option != FORWARD_AGENT);
             options
         };
-        self.target() == other.target() && options(self) == options(other)
+        self.kind == other.kind
+            && self.target() == other.target()
+            && options(self) == options(other)
     }
 
     /// The last of `hops`, each of which `ssh` reaches from the one before and the first from this
@@ -185,10 +194,22 @@ impl Host {
 
     /// Where the host leads, as written in the settings.
     pub fn address(&self) -> String {
+        // A password for an encrypted connection must not get into a plain one.
+        let scheme = match self.kind {
+            HostKind::Ssh => "ssh",
+            HostKind::Ftp if self.allow_plain_ftp => "ftp",
+            HostKind::Ftp => "ftps",
+        };
         match self.port {
-            Some(port) => format!("ssh://{}:{port}", self.target()),
-            None => format!("ssh://{}", self.target()),
+            Some(port) => format!("{scheme}://{}:{port}", self.target()),
+            None => format!("{scheme}://{}", self.target()),
         }
+    }
+
+    /// The user and the host for FTP. Servers for everybody know the user `anonymous`.
+    pub fn ftp_login(&self) -> (&str, &str) {
+        let target = self.target();
+        target.rsplit_once('@').unwrap_or(("anonymous", target))
     }
 
     /// The program that tells what `ssh` would connect to, with its arguments.
@@ -293,6 +314,22 @@ pub(crate) fn check(hosts: &[Host]) -> Result<(), String> {
             .is_some_and(|command| command.trim().is_empty() || command.starts_with('-'));
         if has_blank_command {
             return Err(format!("{FILE}: the host \"{name}\" has no valid command"));
+        }
+        match host.kind {
+            HostKind::Ssh if host.allow_plain_ftp => {
+                return Err(format!(
+                    "{FILE}: the host \"{name}\" needs kind = \"ftp\" for allow_plain_ftp"
+                ));
+            }
+            HostKind::Ftp if host.identity_file.is_some() || host.command.is_some() => {
+                return Err(format!(
+                    "{FILE}: the host \"{name}\" is for FTP, which has no private key or command"
+                ));
+            }
+            HostKind::Ftp if <[&str; 2]>::from(host.ftp_login()).contains(&"") => {
+                return Err(format!("{FILE}: \"{target}\" is not a host to connect to"));
+            }
+            _ => {}
         }
     }
     Ok(())

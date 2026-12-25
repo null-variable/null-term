@@ -1,5 +1,5 @@
 {
-  "protocol": 39,
+  "protocol": 40,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1377,6 +1377,47 @@
             "additionalProperties": false
           },
           {
+            "description": "Like `Connect`, but over FTP.",
+            "type": "object",
+            "properties": {
+              "ConnectFtp": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "format": "uint16",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "user": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  "tls": {
+                    "description": "Without it, everybody on the way can read the password and the files.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "host",
+                  "port",
+                  "user",
+                  "password",
+                  "tls"
+                ]
+              }
+            },
+            "required": [
+              "ConnectFtp"
+            ],
+            "additionalProperties": false
+          },
+          {
             "description": "Answered with `Response::Listing`. Relative paths start at the home directory.",
             "type": "object",
             "properties": {
@@ -1553,6 +1594,10 @@
             "additionalProperties": false
           }
         ]
+      },
+      "Secret": {
+        "description": "Text that does not show up in logs.",
+        "type": "string"
       },
       "Direction": {
         "type": "string",

@@ -6,7 +6,7 @@ use crate::{
     password,
     transfers::{self, Transfers},
 };
-use config::Host;
+use config::{Host, HostKind};
 use futures::channel::oneshot;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
@@ -15,7 +15,7 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    Direction, FilesRequest, Listing, RemoteFile, RemoteId, Request, Response, Transfer,
+    Direction, FilesRequest, Listing, RemoteFile, RemoteId, Request, Response, Secret, Transfer,
     TransferId, TransferState,
 };
 use std::{
@@ -26,6 +26,7 @@ use std::{
 use terminal_view::TextInput;
 
 const HOME: &str = ".";
+const FTP_PORT: u16 = 21;
 
 pub struct RemoteFiles {
     client: Arc<Client>,
@@ -46,6 +47,7 @@ pub struct RemoteFiles {
     /// Whether the next click on the button deletes the selected file.
     deleting: bool,
     naming: Option<Naming>,
+    asking: Option<Asking>,
     /// Uploads that change what the listing shows once they are over.
     uploads: Vec<TransferId>,
     problem: Option<SharedString>,
@@ -62,6 +64,13 @@ struct Naming {
     input: Entity<TextInput>,
     /// The full path of what gets the name. Without one, it is for a new directory.
     from: Option<String>,
+    /// What had the keyboard before.
+    previous: Option<FocusHandle>,
+}
+
+/// Asks for the password of an FTP server, which has no terminal to ask in.
+struct Asking {
+    input: Entity<TextInput>,
     /// What had the keyboard before.
     previous: Option<FocusHandle>,
 }
@@ -94,6 +103,7 @@ impl RemoteFiles {
             selected: None,
             deleting: false,
             naming: None,
+            asking: None,
             uploads: Vec::new(),
             problem: None,
         }
@@ -101,6 +111,10 @@ impl RemoteFiles {
 
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self.link, Link::Ready(_))
     }
 
     #[cfg(all(test, unix))]
@@ -141,9 +155,101 @@ impl RemoteFiles {
         }
     }
 
+    /// Connects because the user said so. Asks for the password first if FTP needs one.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking.is_some() {
+            self.end_asking(true, window, cx);
+            return;
+        }
+        let is_anonymous = self.host.ftp_login().0 == "anonymous";
+        if self.host.kind == HostKind::Ssh || is_anonymous || self.host.uses_saved_password() {
+            self.connect(cx);
+            return;
+        }
+        if matches!(self.link, Link::Connecting) {
+            return;
+        }
+        let previous = window.focused(cx);
+        let input = cx.new(|cx| TextInput::new("Password", cx).masked());
+        window.focus(&input.focus_handle(cx), cx);
+        self.asking = Some(Asking { input, previous });
+        cx.notify();
+    }
+
+    fn end_asking(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asking) = self.asking.take() else {
+            return;
+        };
+        if let Some(previous) = &asking.previous {
+            window.focus(previous, cx);
+        }
+        if connect {
+            self.connect_ftp(asking.input.read(cx).text().to_owned(), cx);
+        }
+        cx.notify();
+    }
+
+    fn on_password_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.end_asking(false, window, cx),
+            "enter" => self.end_asking(true, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn connect_ftp(&mut self, password: String, cx: &mut Context<Self>) {
+        let (user, host) = self.host.ftp_login();
+        let request = FilesRequest::ConnectFtp {
+            host: host.into(),
+            port: self.host.port.map_or(FTP_PORT, |port| port.get()),
+            user: user.into(),
+            password: Secret(password),
+            tls: !self.host.allow_plain_ftp,
+        };
+        self.connect_with(request, cx);
+    }
+
+    /// The keychain may ask the user first, so this does not wait for it.
+    fn connect_ftp_with_saved(&mut self, cx: &mut Context<Self>) {
+        self.link = Link::Connecting;
+        self.problem = None;
+        let host = self.host.clone();
+        let loading = cx
+            .background_executor()
+            .spawn(async move { password::load(&host) });
+        cx.spawn(async move |this, cx| {
+            let result = loading.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(password) => this.connect_ftp(password, cx),
+                Err(error) => {
+                    this.link = Link::None;
+                    this.fail(format!("Could not read the saved password: {error:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.tried = true;
         if matches!(self.link, Link::Connecting) {
+            return;
+        }
+        if self.host.kind == HostKind::Ftp {
+            if self.host.uses_saved_password() {
+                self.connect_ftp_with_saved(cx);
+            } else {
+                // Servers for everybody take any password.
+                self.connect_ftp("anonymous@".into(), cx);
+            }
             return;
         }
         let env = if self.host.uses_saved_password() {
@@ -158,26 +264,26 @@ impl RemoteFiles {
         } else {
             Vec::new()
         };
+        let cmd = self.argv.clone();
+        self.connect_with(FilesRequest::Connect { cmd, env }, cx);
+    }
+
+    fn connect_with(&mut self, request: FilesRequest, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
         self.problem = None;
-        let cmd = self.argv.clone();
-        self.send(
-            FilesRequest::Connect { cmd, env },
-            cx,
-            |this, result, cx| match result {
-                Ok(Response::Remote(remote)) => {
-                    this.link = Link::Ready(remote);
-                    let shown = this.listing.as_ref().map(|listing| listing.path.clone());
-                    let path = shown.unwrap_or_else(|| this.start.clone());
-                    this.list(path, true, cx);
-                }
-                Ok(_) => {}
-                Err(problem) => {
-                    this.link = Link::None;
-                    this.fail(problem);
-                }
-            },
-        );
+        self.send(request, cx, |this, result, cx| match result {
+            Ok(Response::Remote(remote)) => {
+                this.link = Link::Ready(remote);
+                let shown = this.listing.as_ref().map(|listing| listing.path.clone());
+                let path = shown.unwrap_or_else(|| this.start.clone());
+                this.list(path, true, cx);
+            }
+            Ok(_) => {}
+            Err(problem) => {
+                this.link = Link::None;
+                this.fail(problem);
+            }
+        });
         cx.notify();
     }
 
@@ -703,7 +809,7 @@ impl Render for RemoteFiles {
         let connect = connect.map(|label| {
             let connect = main_button("files-connect", label, shades)
                 .debug_selector(|| "files-connect".into())
-                .on_click(cx.listener(|this, _, _, cx| this.connect(cx)));
+                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
             div()
                 .flex()
                 .flex_none()
@@ -719,9 +825,9 @@ impl Render for RemoteFiles {
                 .px(px(14.))
                 .py(px(8.))
         });
-        let naming = self.naming.as_ref().map(|naming| {
+        let input_box = |name: &'static str| {
             div()
-                .debug_selector(|| "files-name".into())
+                .debug_selector(move || name.into())
                 .flex_none()
                 .h(px(30.))
                 .mx(px(14.))
@@ -731,6 +837,29 @@ impl Render for RemoteFiles {
                 .border_1()
                 .border_color(shades.accent)
                 .bg(shades.background)
+        };
+        let asking = self.asking.as_ref().map(|asking| {
+            input_box("files-password")
+                .on_key_down(cx.listener(Self::on_password_key))
+                .child(asking.input.clone())
+        });
+        let protocol = match self.host.kind {
+            HostKind::Ssh => "Files · SFTP",
+            HostKind::Ftp if self.host.allow_plain_ftp => "Files · FTP",
+            HostKind::Ftp => "Files · FTPS",
+        };
+        let warning = self.host.allow_plain_ftp.then(|| {
+            let warning =
+                "Not encrypted. Everybody on the way can read the password and the files.";
+            text(11.5, shades.yellow, warning)
+                .debug_selector(|| "files-plain-ftp".into())
+                .whitespace_normal()
+                .flex_none()
+                .px(px(14.))
+                .py(px(8.))
+        });
+        let naming = self.naming.as_ref().map(|naming| {
+            input_box("files-name")
                 .on_key_down(cx.listener(Self::on_name_key))
                 .child(naming.input.clone())
         });
@@ -764,7 +893,7 @@ impl Render for RemoteFiles {
         right_panel(WIDTH, shades)
             .debug_selector(|| "file-panel".into())
             .child(
-                panel_header(shades).child("Files · SFTP").child(
+                panel_header(shades).child(protocol).child(
                     text(11.5, shades.muted, self.host.name.clone())
                         .debug_selector(|| "files-host".into())
                         .min_w_0()
@@ -779,7 +908,9 @@ impl Render for RemoteFiles {
                     .py(px(8.))
                     .truncate()
             }))
+            .children(warning)
             .children(problem)
+            .children(asking)
             .children(connect)
             .children(tools)
             .children(naming)

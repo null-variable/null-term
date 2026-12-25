@@ -1,7 +1,11 @@
-//! Files on other computers, over SFTP.
+//! Files on other computers, over SFTP or FTP.
 //!
-//! The `ssh` of the system makes the connection, so the user's settings, keys, agent, jump hosts
-//! and known hosts all count the same as in a terminal.
+//! For SFTP, the `ssh` of the system makes the connection, so the user's settings, keys, agent,
+//! jump hosts and known hosts all count the same as in a terminal.
+
+mod ftp;
+
+pub use ftp::FtpLogin;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, stream};
@@ -31,7 +35,12 @@ const KEPT_ERROR_BYTES: usize = 4096;
 const PRIVATE: u32 = 0o600;
 
 /// A connection to a host. Dropping it ends the connection.
-pub struct Remote {
+pub enum Remote {
+    Sftp(Box<Sftp>),
+    Ftp(Box<ftp::Ftp>),
+}
+
+pub struct Sftp {
     sftp: SftpSession,
     _ssh: Child,
 }
@@ -66,6 +75,82 @@ pub enum Outcome {
 impl Remote {
     /// Runs `argv`, which has to speak SFTP on its standard input and output.
     pub async fn connect(argv: &[String], env: &[(String, String)]) -> Result<Self> {
+        Ok(Self::Sftp(Box::new(Sftp::connect(argv, env).await?)))
+    }
+
+    pub async fn connect_ftp(login: FtpLogin) -> Result<Self> {
+        Ok(Self::Ftp(Box::new(ftp::Ftp::connect(login).await?)))
+    }
+
+    /// Lists a directory. Paths that are not absolute start at the home directory.
+    pub async fn list(&self, path: &str) -> Result<Listing> {
+        let mut listing = match self {
+            Self::Sftp(sftp) => sftp.list(path).await?,
+            Self::Ftp(ftp) => ftp.list(path).await?,
+        };
+        listing
+            .files
+            .sort_by_cached_key(|file| (!file.is_dir, file.name.to_lowercase()));
+        Ok(listing)
+    }
+
+    pub async fn create_dir(&self, path: &str) -> Result<()> {
+        match self {
+            Self::Sftp(sftp) => sftp.create_dir(path).await,
+            Self::Ftp(ftp) => ftp.create_dir(path).await,
+        }
+    }
+
+    /// Fails if there is something at `to`.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        match self {
+            Self::Sftp(sftp) => sftp.rename(from, to).await,
+            Self::Ftp(ftp) => ftp.rename(from, to).await,
+        }
+    }
+
+    /// Removes a file, a link or an empty directory.
+    pub async fn remove(&self, path: &str) -> Result<()> {
+        match self {
+            Self::Sftp(sftp) => sftp.remove(path).await,
+            Self::Ftp(ftp) => ftp.remove(path).await,
+        }
+    }
+
+    /// Copies a file to this computer. `progress` gets the bytes so far and those in total. The
+    /// file only appears at `to` once it is complete.
+    pub async fn download(
+        &self,
+        from: &str,
+        to: &Path,
+        replace: bool,
+        cancel: &CancellationToken,
+        progress: impl Fn(u64, u64) + Send + Sync,
+    ) -> Result<Outcome> {
+        match self {
+            Self::Sftp(sftp) => sftp.download(from, to, replace, cancel, progress).await,
+            Self::Ftp(ftp) => ftp.download(from, to, replace, cancel, progress).await,
+        }
+    }
+
+    /// Copies a file to the host. The other rules are those of `download`.
+    pub async fn upload(
+        &self,
+        from: &Path,
+        to: &str,
+        replace: bool,
+        cancel: &CancellationToken,
+        progress: impl Fn(u64, u64) + Send + Sync,
+    ) -> Result<Outcome> {
+        match self {
+            Self::Sftp(sftp) => sftp.upload(from, to, replace, cancel, progress).await,
+            Self::Ftp(ftp) => ftp.upload(from, to, replace, cancel, progress).await,
+        }
+    }
+}
+
+impl Sftp {
+    async fn connect(argv: &[String], env: &[(String, String)]) -> Result<Self> {
         let (program, args) = argv.split_first().context("no program to connect with")?;
         let mut command = Command::new(program);
         command
@@ -115,8 +200,7 @@ impl Remote {
         }
     }
 
-    /// Lists a directory. Paths that are not absolute start at the home directory.
-    pub async fn list(&self, path: &str) -> Result<Listing> {
+    async fn list(&self, path: &str) -> Result<Listing> {
         let path = self.sftp.canonicalize(from_home(path)).await?;
         let entries = self.sftp.read_dir(path.as_str()).await?;
         let lookups = entries
@@ -138,24 +222,21 @@ impl Remote {
                     modified: data.mtime,
                 }
             });
-        let mut files: Vec<_> = stream::iter(lookups).buffered(LOOKUPS).collect().await;
-        files.sort_by_cached_key(|file| (!file.is_dir, file.name.to_lowercase()));
+        let files = stream::iter(lookups).buffered(LOOKUPS).collect().await;
         Ok(Listing { path, files })
     }
 
-    pub async fn create_dir(&self, path: &str) -> Result<()> {
+    async fn create_dir(&self, path: &str) -> Result<()> {
         Ok(self.sftp.create_dir(path).await?)
     }
 
-    /// Fails if there is something at `to`.
-    pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
+    async fn rename(&self, from: &str, to: &str) -> Result<()> {
         // Not every server refuses by itself.
         ensure!(!self.is_there(to).await?, "{to} already exists");
         Ok(self.sftp.rename(from, to).await?)
     }
 
-    /// Removes a file, a link or an empty directory.
-    pub async fn remove(&self, path: &str) -> Result<()> {
+    async fn remove(&self, path: &str) -> Result<()> {
         // A link to a directory is not one itself.
         if self.sftp.symlink_metadata(path).await?.is_dir() {
             return Ok(self.sftp.remove_dir(path).await?);
@@ -163,9 +244,7 @@ impl Remote {
         Ok(self.sftp.remove_file(path).await?)
     }
 
-    /// Copies a file to this computer. `progress` gets the bytes so far and those in total. The
-    /// file only appears at `to` once it is complete.
-    pub async fn download(
+    async fn download(
         &self,
         from: &str,
         to: &Path,
@@ -182,12 +261,7 @@ impl Remote {
         let part = local_part(to)?;
         let copy = async {
             let mut source = self.sftp.open(from).await?;
-            let _ = fs::remove_file(&part).await;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            options.mode(PRIVATE);
-            let mut target = options.open(&part).await?;
+            let mut target = create_part(&part).await?;
             let Some(copied) = copy(&mut source, &mut target, cancel, |done| {
                 progress(done, total);
             })
@@ -196,19 +270,7 @@ impl Remote {
                 return Ok(Outcome::Cancelled);
             };
             ensure!(copied >= total, "the host sent only a part of the file");
-            target.sync_all().await?;
-            drop(target);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = match fs::metadata(to).await {
-                    Ok(old) => old.permissions().mode() & 0o777,
-                    // Never more than the user's own files usually get.
-                    Err(_) => data.permissions.unwrap_or(PRIVATE) & 0o755,
-                };
-                fs::set_permissions(&part, std::fs::Permissions::from_mode(mode)).await?;
-            }
-            fs::rename(&part, to).await?;
+            keep_part(&part, target, to, data.permissions.unwrap_or(PRIVATE)).await?;
             Ok(Outcome::Done)
         };
         let result = copy.await;
@@ -218,8 +280,7 @@ impl Remote {
         result
     }
 
-    /// Copies a file to the host. The other rules are those of `download`.
-    pub async fn upload(
+    async fn upload(
         &self,
         from: &Path,
         to: &str,
@@ -305,7 +366,7 @@ impl Remote {
     }
 }
 
-/// SFTP starts in the home directory, but does not know `~`.
+/// Connections start in the home directory, but do not know `~`.
 fn from_home(path: &str) -> &str {
     let path = match path.strip_prefix("~/") {
         Some(rest) => rest.trim_start_matches('/'),
@@ -325,6 +386,33 @@ fn local_part(to: &Path) -> Result<PathBuf> {
     let name = to.file_name().context("the file needs a name")?;
     let name = format!(".{}.null-term-part", name.to_string_lossy());
     Ok(to.with_file_name(name))
+}
+
+async fn create_part(part: &Path) -> Result<fs::File> {
+    let _ = fs::remove_file(part).await;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(PRIVATE);
+    Ok(options.open(part).await?)
+}
+
+/// Puts the complete file in its place. `mode` is for one that was not there before.
+#[cfg_attr(not(unix), allow(unused_variables))]
+async fn keep_part(part: &Path, file: fs::File, to: &Path, mode: u32) -> Result<()> {
+    file.sync_all().await?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match fs::metadata(to).await {
+            Ok(old) => old.permissions().mode() & 0o777,
+            // Never more than the user's own files usually get.
+            Err(_) => mode & 0o755,
+        };
+        fs::set_permissions(part, std::fs::Permissions::from_mode(mode)).await?;
+    }
+    Ok(fs::rename(part, to).await?)
 }
 
 fn remote_part(to: &str) -> Result<String> {

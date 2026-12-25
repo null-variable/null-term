@@ -1248,7 +1248,7 @@ fn host_name(table: &dyn TableLike) -> Option<&str> {
 fn fill_host(table: &mut dyn TableLike, host: &Host) {
     let Host {
         name,
-        kind: HostKind::Ssh,
+        kind,
         target,
         port,
         identity_file,
@@ -1256,6 +1256,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         command,
         danger,
         save_password,
+        allow_plain_ftp,
         tags,
         ssh_options: _,
         sftp_command: _,
@@ -1263,6 +1264,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
     let text = |text: &Option<String>| text.as_ref().map(toml_edit::Value::from);
     let values = [
         ("name", Some(name.into())),
+        ("kind", (*kind == HostKind::Ftp).then(|| "ftp".into())),
         ("target", text(target)),
         ("identity_file", text(identity_file)),
         ("directory", text(directory)),
@@ -1270,6 +1272,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         ("port", port.map(|port| i64::from(port.get()).into())),
         ("danger", danger.then(|| true.into())),
         ("save_password", save_password.then(|| true.into())),
+        ("allow_plain_ftp", allow_plain_ftp.then(|| true.into())),
         (
             "tags",
             (!tags.is_empty()).then(|| Array::from_iter(tags).into()),
@@ -2039,6 +2042,30 @@ mod tests {
         assert_eq!(host.query_argv(), ["ssh", "-p", "2222", "-G", "web"]);
         host.danger = true;
         assert!(!host.uses_saved_password());
+    }
+
+    #[test]
+    fn ftp_is_encrypted_unless_the_host_says_otherwise() {
+        let mut host = Host::named("files".into());
+        host.kind = HostKind::Ftp;
+        host.target = Some("me@ftp.example.com".into());
+        assert_eq!(host.address(), "ftps://me@ftp.example.com");
+        assert_eq!(host.ftp_login(), ("me", "ftp.example.com"));
+        host.allow_plain_ftp = true;
+        assert_eq!(host.address(), "ftp://me@ftp.example.com");
+        let text = with_host("", &host, None).unwrap();
+        assert_eq!(resolve(&text, Path::new("")).unwrap().hosts, [host.clone()]);
+        host.target = None;
+        assert_eq!(host.ftp_login(), ("anonymous", "files"));
+        for wrong in [
+            "name = 'a'\nallow_plain_ftp = true",
+            "name = 'a'\nkind = 'ftp'\ncommand = 'ls'",
+            "name = 'a'\nkind = 'ftp'\nidentity_file = 'key'",
+            "name = 'a'\nkind = 'ftp'\ntarget = 'me@'",
+        ] {
+            let text = format!("[[hosts]]\n{wrong}");
+            assert!(resolve(&text, Path::new("")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

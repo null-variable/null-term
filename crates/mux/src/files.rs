@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::{runtime::Handle, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
-use transfer::{Outcome, Remote};
+use transfer::{FtpLogin, Outcome, Remote};
 
 /// For each connection.
 const PARALLEL: usize = 3;
@@ -119,18 +119,24 @@ impl Mux {
         match request {
             FilesRequest::Connect { cmd, env } => {
                 let remote = Remote::connect(&cmd, &env).await.map_err(failure)?;
-                let mut state = self.state.lock().unwrap();
-                if !state.clients.contains_key(&client) {
-                    return Err(io_error("the client is gone"));
-                }
-                let id = state.next_id();
-                let connection = Connection {
-                    client,
-                    remote: Arc::new(remote),
-                    slots: Arc::new(Semaphore::new(PARALLEL)),
+                self.keep_remote(client, remote)
+            }
+            FilesRequest::ConnectFtp {
+                host,
+                port,
+                user,
+                password,
+                tls,
+            } => {
+                let login = FtpLogin {
+                    host,
+                    port,
+                    user,
+                    password: password.0,
+                    tls,
                 };
-                state.files.connections.insert(id, connection);
-                Ok(Response::Remote(id))
+                let remote = Remote::connect_ftp(login).await.map_err(failure)?;
+                self.keep_remote(client, remote)
             }
             FilesRequest::List { remote: id, path } => {
                 let listing = remote(id)?.list(&path).await.map_err(failure)?;
@@ -217,6 +223,21 @@ impl Mux {
                 Ok(Response::Ok)
             }
         }
+    }
+
+    fn keep_remote(&self, client: u64, remote: Remote) -> Result<Response, MuxError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.clients.contains_key(&client) {
+            return Err(io_error("the client is gone"));
+        }
+        let id = state.next_id();
+        let connection = Connection {
+            client,
+            remote: Arc::new(remote),
+            slots: Arc::new(Semaphore::new(PARALLEL)),
+        };
+        state.files.connections.insert(id, connection);
+        Ok(Response::Remote(id))
     }
 
     /// Returns how it ended.

@@ -7,7 +7,7 @@ use crate::{
     teleport::{self, Node},
     workspace::{Connect, ConnectNode},
 };
-use config::Host;
+use config::{Host, HostKind};
 use gpui::{
     Action, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
@@ -168,7 +168,11 @@ fn commands() -> Vec<Entry> {
 
 /// The title has the tags too, to find the host by them.
 fn connect(host: Host) -> Entry {
-    let mut title = format!("ssh: {}", host.name);
+    let scheme = match host.kind {
+        HostKind::Ssh => "ssh",
+        HostKind::Ftp => "ftp",
+    };
+    let mut title = format!("{scheme}: {}", host.name);
     if !host.tags.is_empty() {
         title += &format!(" ({})", host.tags.join(", "));
     }
@@ -387,7 +391,7 @@ mod tests {
     fn hosts_are_found_by_name_and_tag() {
         let host = |name: &str, tags: &[&str]| Host {
             name: name.into(),
-            kind: config::HostKind::Ssh,
+            kind: HostKind::Ssh,
             target: None,
             port: None,
             identity_file: None,
@@ -395,6 +399,7 @@ mod tests {
             command: None,
             danger: false,
             save_password: false,
+            allow_plain_ftp: false,
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
             ssh_options: Vec::new(),
             sftp_command: None,
