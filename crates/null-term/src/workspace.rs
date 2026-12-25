@@ -20,6 +20,7 @@ use crate::{
     settings::{self, Settings},
     settings_screen::settings_screen,
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
+    teleport::{self, Teleport},
     theme_editor::ThemeEditor,
     transfers::Transfers,
     update::{self, Status, Update},
@@ -39,7 +40,8 @@ use gpui::{
 use ipc::Client;
 use mux_protocol::{
     AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, RecordingRequest,
-    Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
+    Request, Response, SpawnTarget, SplitDir, TELEPORT_HOST, Tab, TabId, WindowId, WindowMode,
+    WindowState,
 };
 use std::{
     collections::HashMap,
@@ -100,6 +102,14 @@ pub struct Unpair(pub String);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct Connect(pub Host);
+
+/// Opens a tab on the Teleport node. Asks for the login if there are several.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ConnectNode {
+    pub node: String,
+    pub login: Option<String>,
+}
 
 /// Opens a tab and runs the agent there.
 #[derive(Clone, PartialEq, Action)]
@@ -224,6 +234,8 @@ struct Broadcast {
     tab: TabId,
     /// All of the tab, also later ones, if there is no choice.
     chosen: Option<Vec<PaneId>>,
+    /// The panes on Teleport nodes that the user agreed to. Others there never take part.
+    agreed: Vec<PaneId>,
 }
 
 struct OpenSettingsScreen {
@@ -280,6 +292,7 @@ impl Workspace {
         cx.observe_global::<Permissions>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<Transfers>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Teleport>(|_, cx| cx.notify()).detach();
         if id == QUICK_WINDOW {
             cx.observe_window_activation(window, |this, window, cx| {
                 let left = !window.is_window_active() && !this.asking;
@@ -356,9 +369,16 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            Some(Event::ProcessChanged { pane, name }) => {
-                if let Some(pane) = self.panes.get_mut(pane) {
+            Some(Event::ProcessChanged { pane: id, name }) => {
+                if let Some(pane) = self.panes.get_mut(id) {
+                    let has_ended = pane.program.name == "tsh" && name != "tsh";
                     pane.program.name = name.clone();
+                    if has_ended {
+                        teleport::refresh(cx);
+                        if let Some(broadcast) = &mut self.broadcast {
+                            broadcast.agreed.retain(|agreed| agreed != id);
+                        }
+                    }
                     self.apply_looks(cx);
                     self.show_title(window, cx);
                     cx.notify();
@@ -594,7 +614,10 @@ impl Workspace {
         let is_target = |id: &PaneId| {
             let is_chosen = chosen.is_none_or(|chosen| chosen.contains(id));
             let pane = self.panes.get(id).filter(|_| is_chosen);
-            pane.is_some_and(|pane| !settings::is_dangerous(&pane.program, cx))
+            pane.is_some_and(|pane| {
+                let is_agreed = !pane.program.is_teleport() || broadcast.agreed.contains(id);
+                is_agreed && !settings::is_dangerous(&pane.program, cx)
+            })
         };
         tab.layout.panes().into_iter().filter(is_target).collect()
     }
@@ -680,29 +703,73 @@ impl Workspace {
         let active = self.tabs.active().map(|tab| tab.id);
         let old = self.broadcast.take().map(|broadcast| broadcast.tab);
         let tab = active.filter(|_| old != active);
-        self.broadcast = tab.map(|tab| Broadcast { tab, chosen: None });
+        self.broadcast = tab.map(|tab| Broadcast {
+            tab,
+            chosen: None,
+            agreed: Vec::new(),
+        });
         self.apply_looks(cx);
         cx.notify();
     }
 
     /// Takes the focused pane out of the broadcast, or adds it.
-    fn select_for_broadcast(&mut self, cx: &mut Context<Self>) {
+    fn select_for_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.active() else {
             return;
         };
         let (id, focused) = (tab.id, tab.focused);
         let program = self.panes.get(&focused).map(|pane| &pane.program);
-        if program.is_none_or(|program| settings::is_dangerous(program, cx)) {
+        let Some(program) = program.filter(|program| !settings::is_dangerous(program, cx)) else {
+            return;
+        };
+        let is_in = self.broadcast_targets(tab, cx).contains(&focused);
+        if is_in || !program.is_teleport() {
+            self.change_broadcast(id, focused, cx);
             return;
         }
+        self.asking = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Broadcast to a Teleport node?",
+            Some("What you type in the other panes goes to this node too."),
+            &["Add", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.asking = false;
+                if answer == Ok(0) {
+                    this.change_broadcast(id, focused, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Takes the pane out of the broadcast in its tab, or adds it.
+    fn change_broadcast(&mut self, id: TabId, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.list().iter().find(|tab| tab.id == id) else {
+            return;
+        };
         let mut chosen = self.broadcast_targets(tab, cx);
-        match chosen.iter().position(|pane| *pane == focused) {
+        let old = self.broadcast.take().filter(|old| old.tab == id);
+        let mut agreed = old.map(|old| old.agreed).unwrap_or_default();
+        agreed.retain(|agreed| *agreed != pane);
+        match chosen.iter().position(|chosen| *chosen == pane) {
             Some(index) => drop(chosen.remove(index)),
-            None => chosen.push(focused),
+            None => {
+                chosen.push(pane);
+                let program = self.panes.get(&pane).map(|pane| &pane.program);
+                if program.is_some_and(Program::is_teleport) {
+                    agreed.push(pane);
+                }
+            }
         }
         self.broadcast = (!chosen.is_empty()).then_some(Broadcast {
             tab: id,
             chosen: Some(chosen),
+            agreed,
         });
         self.apply_looks(cx);
         cx.notify();
@@ -1097,6 +1164,71 @@ impl Workspace {
             size: INITIAL_SIZE,
         };
         self.spawn(request, None, window, cx);
+    }
+
+    fn connect_node(&mut self, to: &ConnectNode, window: &mut Window, cx: &mut Context<Self>) {
+        let teleport = teleport::get(cx);
+        let (Some(program), Some(teleport::Status::LoggedIn(login))) =
+            (teleport.program, teleport.status)
+        else {
+            return;
+        };
+        let name = match (&to.login, &login.logins[..]) {
+            (Some(name), _) | (None, [name]) => name,
+            (None, names) => {
+                let choices = names.iter().map(|name| {
+                    let action: Box<dyn Action> = Box::new(ConnectNode {
+                        node: to.node.clone(),
+                        login: Some(name.clone()),
+                    });
+                    (format!("{name}@{}", to.node), action)
+                });
+                let choices = choices.collect();
+                self.open_palette(
+                    |cx| Palette::choose("Log in as", "Teleport", choices, cx),
+                    window,
+                    cx,
+                );
+                return;
+            }
+        };
+        let program = program.to_string_lossy();
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab {
+                window: Some(self.id),
+            },
+            cmd: Some(teleport::connect_argv(
+                &program,
+                &login.cluster,
+                name,
+                &to.node,
+            )),
+            cwd: None,
+            cwd_from: None,
+            host: Some(format!("{TELEPORT_HOST}{}", to.node)),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        self.spawn(request, None, window, cx);
+    }
+
+    /// In a shell, which keeps what `tsh` said.
+    fn log_in_to_teleport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let teleport = teleport::get(cx);
+        let Some(program) = teleport.program else {
+            return;
+        };
+        let proxy = match &teleport.status {
+            Some(teleport::Status::LoggedIn(login)) => Some(&login.proxy),
+            Some(teleport::Status::Expired { proxy }) => Some(proxy),
+            _ => None,
+        };
+        let program = program.to_string_lossy();
+        let input = teleport::login_input(&program, proxy.map(String::as_str));
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        self.spawn(spawn_shell(target, None), Some(input), window, cx);
     }
 
     /// Opens a pane, and types `input` into it.
@@ -2083,6 +2215,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, Connect(host): &Connect, window, cx| {
                 this.connect(host, window, cx);
             }))
+            .on_action(cx.listener(|this, node: &ConnectNode, window, cx| {
+                this.connect_node(node, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(tab) = this.tabs.active() {
                     this.close(vec![tab.focused], window, cx);
@@ -2123,8 +2258,8 @@ impl Render for Workspace {
                 this.add_worktree(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| this.toggle_broadcast(cx)))
-            .on_action(cx.listener(|this, _: &SelectForBroadcast, _, cx| {
-                this.select_for_broadcast(cx);
+            .on_action(cx.listener(|this, _: &SelectForBroadcast, window, cx| {
+                this.select_for_broadcast(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleRecording, window, cx| {
                 this.toggle_recording(window, cx);
@@ -3168,6 +3303,116 @@ mod tests {
     }
 
     #[gpui::test]
+    fn teleport_nodes_open_and_only_join_a_broadcast_when_asked(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("nt-teleport-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("tsh");
+        std::fs::write(&program, "#!/bin/sh\necho \"$@\"\nexec cat\n").unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let (client, mux) = start("teleport", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        assert!(cx.debug_bounds("teleport-status").is_none());
+        let login = teleport::Login {
+            proxy: "tp.example.com:443".into(),
+            cluster: "main".into(),
+            logins: vec!["me".into(), "root".into()],
+            until: Some(jiff::Timestamp::now()),
+        };
+        let node = teleport::Node {
+            name: "web-1".into(),
+            labels: vec!["env=prod".into()],
+        };
+        let teleport = Teleport {
+            program: Some(program),
+            status: Some(teleport::Status::LoggedIn(login)),
+            nodes: vec![node],
+            ..Teleport::default()
+        };
+        cx.update(|_, cx| cx.set_global(teleport));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("teleport-status").is_some());
+
+        let bounds = cx.debug_bounds("node-web-1").expect("no node");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        let find = |cx: &mut VisualTestContext, is_wanted: &dyn Fn(PaneId, &Program) -> bool| {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let found = workspace.read_with(cx, |this, _| {
+                    let mut panes = this.panes.iter();
+                    let found = panes.find(|(id, pane)| is_wanted(**id, &pane.program));
+                    found.map(|(id, _)| *id)
+                });
+                if let Some(found) = found {
+                    return found;
+                }
+                assert!(start.elapsed() < PATIENCE, "the pane did not arrive");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let node = find(cx, &|_, program| program.is_teleport());
+        wait_for_text(&client, node, "ssh --cluster=main me@web-1", cx);
+
+        let request = Request::SpawnPane {
+            target: SpawnTarget::Split {
+                pane: node,
+                dir: SplitDir::Right,
+                ratio: 0.5,
+            },
+            cmd: Some(vec!["/bin/cat".into()]),
+            cwd: None,
+            cwd_from: None,
+            host: None,
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(peer)) = client.call(request) else {
+            panic!("no pane");
+        };
+        find(cx, &|id, _| id == peer);
+        let focus = |pane, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |this, window, cx| {
+                this.tabs.focus(pane);
+                this.show_active(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let targets = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| {
+                this.broadcast_targets(this.tabs.active().unwrap(), cx)
+            })
+        };
+        focus(peer, cx);
+        cx.dispatch_action(ToggleBroadcast);
+        cx.run_until_parked();
+        assert_eq!(targets(cx), [peer]);
+        focus(node, cx);
+        for (answer, expected) in [("Cancel", vec![peer]), ("Add", vec![node, peer])] {
+            cx.dispatch_action(SelectForBroadcast);
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(targets(cx), expected);
+        }
+        // Leaving needs no answer.
+        cx.dispatch_action(SelectForBroadcast);
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(targets(cx), [peer]);
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
     fn the_status_bar_shows_and_stops_a_recording(cx: &mut TestAppContext) {
         let (client, mux) = start("record", cx);
         let window = wait_for_windows(cx, 1)[0];
@@ -4091,7 +4336,7 @@ mod tests {
         assert!(cx.debug_bounds("preview-notice").is_some());
 
         assert!(cx.debug_bounds("not-ready").is_none());
-        click("teleport", cx);
+        click("ftp", cx);
         assert!(cx.debug_bounds("not-ready").is_some());
         cx.executor().advance_clock(TOAST_TIME);
         cx.run_until_parked();

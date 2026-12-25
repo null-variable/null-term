@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use crate::recording::SavedRecording;
 use crate::{Mux, coding::Coding, recording::Recording};
-use mux_protocol::{GridSize, PaneId, SpawnTarget};
+use mux_protocol::{GridSize, PaneId, SpawnTarget, TELEPORT_HOST};
 use pty::{Child, ChildKiller, MasterPty, Pty};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
@@ -438,7 +438,9 @@ impl Pane {
 
     /// Whether input goes to another machine, as far as known.
     pub fn is_remote(&self) -> bool {
-        self.host.is_some() || !self.ssh.lock().unwrap().all().is_empty()
+        self.host.is_some()
+            || !self.ssh.lock().unwrap().all().is_empty()
+            || self.foreground_name().is_some_and(|name| name == "tsh")
     }
 
     /// Ends a command that Ctrl+C stopped, if the shell cannot tell.
@@ -753,7 +755,10 @@ fn show_end(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>, code:
     let Some(pane) = pane.upgrade() else {
         return false;
     };
-    let message = if pane.stays {
+    let host = pane.host.as_deref();
+    let is_teleport = host.is_some_and(|host| host.starts_with(TELEPORT_HOST));
+    // `tsh` has no code of its own for a connection that failed.
+    let message = if pane.stays || (is_teleport && code != 0) {
         end_message(code)
     } else if code == SSH_FAILED && pane.host.is_some() {
         CONNECTION_FAILED.into()

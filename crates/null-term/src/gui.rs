@@ -1,7 +1,7 @@
 use crate::{
     keymap, notifications,
     quick::{self, Order},
-    settings, update,
+    settings, teleport, update,
     windows::{self, Events, State},
     workspace::spawn_shell,
 };
@@ -112,6 +112,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     windows::open(client, state, events, cx);
     quick::init(cx);
     update::init(cx);
+    teleport::init(cx);
 }
 
 fn configure(config: &config::Config) -> Request {

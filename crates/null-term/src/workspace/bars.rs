@@ -1,26 +1,28 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
 use super::{
-    Connect, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast, ToggleFilePanel,
-    TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
+    Connect, ConnectNode, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast,
+    ToggleFilePanel, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
     agent_panel::agent_panel,
     chrome::{Shades, aside, badge, button, dot, not_ready, section, side_item, text},
     file_panel::folder_panel,
     palette::shortcut,
-    settings,
+    settings, teleport,
 };
 use gpui::{
-    Action, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use mux_protocol::{AgentState, PaneId};
+use mux_protocol::{AgentState, PaneId, TELEPORT_HOST};
 use std::path::Path;
 use terminal_view::{CopyCommandOutput, InsertCommand};
 
 pub const STATUS_BAR_HEIGHT: f32 = 26.;
 pub const SIDEBAR_WIDTH: f32 = 236.;
+/// How many Teleport nodes the sidebar lists. The palette finds the others.
+const MAX_NODES: usize = 20;
 
 impl Workspace {
     /// The folder and branch of the focused pane, and the button for the sidebar on the right.
@@ -427,11 +429,83 @@ impl Workspace {
             .children(agents)
             .children(no_agents)
             .child(section("Teleport", shades))
-            .child(soon("teleport", "Teleport nodes", "Teleport"))
+            .children(self.teleport_items(shades, cx))
             .child(section("FTP", shades))
             .child(soon("ftp", "FTP servers", "FTP"))
             .child(section("Port Forward", shades))
             .child(soon("port-forward", "Forwarded ports", "Port forwarding"))
+    }
+
+    fn teleport_items(&self, shades: &Shades, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let teleport = teleport::get(cx);
+        let note = |label: SharedString, color| {
+            let note = text(12., color, label).px(px(16.)).py(px(4.));
+            note.whitespace_normal().into_any_element()
+        };
+        let mut items = Vec::new();
+        if let Some(problem) = teleport.problem {
+            items.push(note(problem, shades.red));
+        }
+        let label = match (&teleport.program, &teleport.status) {
+            (None, _) => {
+                items.push(note("tsh is not installed".into(), shades.muted));
+                return items;
+            }
+            (_, None) => return items,
+            (_, Some(teleport::Status::LoggedOut)) => "Log in",
+            (_, Some(teleport::Status::Expired { .. })) => "Log in again",
+            (_, Some(teleport::Status::LoggedIn(_))) => {
+                if items.is_empty() && teleport.nodes.is_empty() {
+                    items.push(note("No nodes".into(), shades.muted));
+                }
+                let more = teleport.nodes.len().saturating_sub(MAX_NODES);
+                for node in teleport.nodes.into_iter().take(MAX_NODES) {
+                    let host = format!("{TELEPORT_HOST}{}", node.name);
+                    let mut panes = self.panes.values();
+                    let is_open = panes.any(|pane| pane.program.host.as_ref() == Some(&host));
+                    let color = if is_open { shades.green } else { shades.dim };
+                    let id = SharedString::from(format!("node-{}", node.name));
+                    let label = node.labels.first().cloned().unwrap_or_default();
+                    let connect = ConnectNode {
+                        node: node.name.clone(),
+                        login: None,
+                    };
+                    let item = side_item(id.clone(), false, false, shades)
+                        .debug_selector(move || id.to_string())
+                        .child(dot(color))
+                        .child(
+                            text(12.5, shades.foreground, node.name)
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(aside(label, shades.muted).max_w(px(90.)).truncate())
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(connect.boxed_clone(), cx);
+                        });
+                    items.push(item.into_any_element());
+                }
+                if more > 0 {
+                    let item = side_item("more-nodes", false, false, shades)
+                        .child(text(
+                            12.,
+                            shades.muted,
+                            format!("{more} more in the palette"),
+                        ))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(TogglePalette), cx);
+                        });
+                    items.push(item.into_any_element());
+                }
+                return items;
+            }
+        };
+        let log_in = side_item("teleport-login", false, false, shades)
+            .debug_selector(|| "teleport-login".into())
+            .child(dot(shades.dim))
+            .child(text(12.5, shades.foreground, label))
+            .on_click(cx.listener(|this, _, window, cx| this.log_in_to_teleport(window, cx)));
+        items.push(log_in.into_any_element());
+        items
     }
 
     pub(super) fn status_bar(
@@ -526,6 +600,31 @@ impl Workspace {
                     window.dispatch_action(Box::new(ToggleRecording), cx);
                 })
         });
+        let teleport = teleport::get(cx);
+        let login = match &teleport.status {
+            Some(teleport::Status::LoggedIn(login)) => login.until.map(|until| {
+                let until = until.to_zoned_datetime(jiff::tz::TimeZone::system());
+                let color = if teleport.ends_soon {
+                    shades.yellow
+                } else {
+                    shades.muted
+                };
+                let until = until.strftime("%b %-d, %H:%M");
+                text(11.5, color, format!("Teleport until {until}"))
+            }),
+            Some(teleport::Status::Expired { .. }) => {
+                Some(text(11.5, shades.red, "Teleport login expired"))
+            }
+            _ => None,
+        };
+        let login = login.map(|login| {
+            login
+                .id("teleport-status")
+                .debug_selector(|| "teleport-status".into())
+                .cursor_pointer()
+                .hover(move |item| item.text_color(accent))
+                .on_click(cx.listener(|this, _, window, cx| this.log_in_to_teleport(window, cx)))
+        });
         div()
             .debug_selector(|| "status-bar".into())
             .flex()
@@ -561,6 +660,7 @@ impl Workspace {
                     .ml_auto()
                     .children(recording)
                     .children(broadcast)
+                    .children(login)
                     .child(mcp)
                     .child(encoding)
                     .children(text_size)

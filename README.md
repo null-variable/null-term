@@ -23,6 +23,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.
 
+## Teleport
+
+With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and the status bar shows when the login ends. A click on a node, or `tsh:` in the command palette, opens it in a new tab. `Log in` types `tsh login` into a new shell. Panes on nodes join broadcast input only after you agree, and agents always have to ask before they type there. If `tsh` is not found, set `tsh_path` under `[teleport]` in `config.toml`.
+
 ## Theme editor
 
 `Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click.

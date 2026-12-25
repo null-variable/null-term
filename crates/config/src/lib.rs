@@ -826,6 +826,13 @@ pub enum UpdateChannel {
     Nightly,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Teleport {
+    /// The full path of `tsh`, if it is not found by itself.
+    pub tsh_path: Option<PathBuf>,
+}
+
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -837,6 +844,7 @@ pub struct Config {
     pub mcp: Mcp,
     pub quick_terminal: QuickTerminal,
     pub update: Update,
+    pub teleport: Teleport,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
@@ -863,6 +871,7 @@ struct ConfigFile {
     mcp: Mcp,
     quick_terminal: QuickTerminal,
     update: Update,
+    teleport: Teleport,
     hosts: Vec<Host>,
     keys: KeysTable,
     /// Win over the default ones.
@@ -1485,6 +1494,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         mcp: file.mcp,
         quick_terminal: file.quick_terminal,
         update: file.update,
+        teleport: file.teleport,
         hosts: file.hosts,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
@@ -2234,6 +2244,17 @@ mod tests {
         assert_eq!(load("check = false\nchannel = \"nightly\""), Ok(expected));
         assert_eq!(load(""), Ok(Update::default()));
         assert!(load("channel = \"beta\"").is_err());
+    }
+
+    #[test]
+    fn tsh_can_be_elsewhere() {
+        let load = |text: &str| {
+            let text = format!("[teleport]\n{text}");
+            load_files("teleport", &[(FILE, &text)]).map(|config| config.teleport.tsh_path)
+        };
+        assert_eq!(load(""), Ok(None));
+        assert_eq!(load("tsh_path = \"/opt/tsh\""), Ok(Some("/opt/tsh".into())));
+        assert!(load("tsh = \"/opt/tsh\"").is_err());
     }
 
     #[test]

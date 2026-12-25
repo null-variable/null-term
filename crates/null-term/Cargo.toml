@@ -28,6 +28,7 @@ pty.workspace = true
 rpassword = "7.5"
 # Keeps the order in the settings of agents.
 serde_json = { workspace = true, features = ["preserve_order"] }
+shlex.workspace = true
 terminal_view.workspace = true
 toml_edit.workspace = true
 updater.workspace = true

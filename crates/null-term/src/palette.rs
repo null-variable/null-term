@@ -4,7 +4,8 @@
 use crate::{
     chrome::{Shades, badge, button, main_button, not_ready, section, text},
     keymap, settings,
-    workspace::Connect,
+    teleport::{self, Node},
+    workspace::{Connect, ConnectNode},
 };
 use config::Host;
 use gpui::{
@@ -46,6 +47,7 @@ impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
         entries.extend(settings::hosts(cx).into_iter().map(connect));
+        entries.extend(teleport::get(cx).nodes.into_iter().map(connect_node));
         Self::new("Run a command", COMMANDS, entries, 0, cx)
     }
 
@@ -173,6 +175,21 @@ fn connect(host: Host) -> Entry {
     Entry {
         title: title.into(),
         action: Some(Box::new(Connect(host))),
+    }
+}
+
+/// Like `connect`, with the labels.
+fn connect_node(node: Node) -> Entry {
+    let mut title = format!("tsh: {}", node.name);
+    if !node.labels.is_empty() {
+        title += &format!(" ({})", node.labels.join(", "));
+    }
+    Entry {
+        title: title.into(),
+        action: Some(Box::new(ConnectNode {
+            node: node.name,
+            login: None,
+        })),
     }
 }
 

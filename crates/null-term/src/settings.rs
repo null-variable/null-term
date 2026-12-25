@@ -372,6 +372,12 @@ pub fn updates(cx: &App) -> config::Update {
         .unwrap_or_default()
 }
 
+pub fn teleport(cx: &App) -> config::Teleport {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.config.teleport.clone())
+        .unwrap_or_default()
+}
+
 /// What is wrong with the settings, until it is fixed.
 pub fn problem(cx: &App) -> Option<SharedString> {
     cx.try_global::<Settings>()?.problem.clone()

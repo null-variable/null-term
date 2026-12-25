@@ -1,0 +1,342 @@
+//! Asks `tsh` about the user's Teleport login and the nodes it leads to. Logging in and connecting
+//! happen in panes, where the user sees what `tsh` asks.
+
+use crate::settings;
+use anyhow::{Context, Result, bail};
+use futures::{StreamExt, channel::mpsc, future::select};
+use gpui::{App, Global, SharedString};
+use jiff::Timestamp;
+use serde_json::Value;
+use std::{
+    env,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+const STATUS_INTERVAL: Duration = Duration::from_secs(30);
+/// The nodes come over the network, so they are asked for only every so many times.
+const NODES_ROUNDS: u32 = 10;
+/// How long before its end a login is worth a warning, in seconds.
+const SOON: i64 = 30 * 60;
+
+const PROGRAM: &str = if cfg!(windows) { "tsh.exe" } else { "tsh" };
+/// Apps that the desktop starts do not get the `PATH` of the user's shell.
+const PLACES: [&str; 3] = ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    LoggedOut,
+    /// `proxy` is for logging in again.
+    Expired {
+        proxy: String,
+    },
+    LoggedIn(Login),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Login {
+    pub proxy: String,
+    pub cluster: String,
+    /// The names that the user may log in to nodes with.
+    pub logins: Vec<String>,
+    /// `None` if it does not end.
+    pub until: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub name: String,
+    /// Like `env=prod`, sorted.
+    pub labels: Vec<String>,
+}
+
+/// What `tsh` last told.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Teleport {
+    /// `None` if Teleport is not installed.
+    pub program: Option<PathBuf>,
+    pub status: Option<Status>,
+    pub nodes: Vec<Node>,
+    pub problem: Option<SharedString>,
+    pub ends_soon: bool,
+}
+
+impl Global for Teleport {}
+
+struct Refresh(mpsc::UnboundedSender<()>);
+
+impl Global for Refresh {}
+
+/// Call when `tsh` may have changed the login.
+pub fn refresh(cx: &App) {
+    if let Some(refresh) = cx.try_global::<Refresh>() {
+        let _ = refresh.0.unbounded_send(());
+    }
+}
+
+pub fn get(cx: &App) -> Teleport {
+    cx.try_global::<Teleport>().cloned().unwrap_or_default()
+}
+
+/// Call once, after the settings are there.
+pub fn init(cx: &mut App) {
+    let (sender, mut wanted) = mpsc::unbounded();
+    cx.set_global(Refresh(sender));
+    cx.spawn(async move |cx| {
+        let mut round = 0u32;
+        loop {
+            let (chosen, old) = cx.update(|cx| (settings::teleport(cx).tsh_path, get(cx)));
+            let is_due = round.is_multiple_of(NODES_ROUNDS);
+            round = round.wrapping_add(1);
+            let asking = async move { ask(find(chosen), old, is_due) };
+            let new = cx.background_executor().spawn(asking).await;
+            cx.update(|cx| {
+                if get(cx) != new {
+                    cx.set_global(new);
+                }
+            });
+            let timer = cx.background_executor().timer(STATUS_INTERVAL);
+            select(timer, wanted.next()).await;
+        }
+    })
+    .detach();
+}
+
+fn ask(program: Option<PathBuf>, old: Teleport, is_due: bool) -> Teleport {
+    let mut new = Teleport {
+        program,
+        ..Teleport::default()
+    };
+    let Some(program) = &new.program else {
+        return new;
+    };
+    let status = match status(program) {
+        Ok(status) => status,
+        Err(error) => {
+            new.problem = Some(format!("{error:#}").into());
+            return new;
+        }
+    };
+    if matches!(status, Status::LoggedIn(_)) {
+        let is_same = old.status.as_ref() == Some(&status);
+        if is_same && !is_due {
+            (new.nodes, new.problem) = (old.nodes, old.problem);
+        } else {
+            match nodes(program) {
+                Ok(nodes) => new.nodes = nodes,
+                Err(error) => {
+                    new.problem = Some(format!("{error:#}").into());
+                    // Those of another login would be wrong.
+                    if is_same {
+                        new.nodes = old.nodes;
+                    }
+                }
+            }
+        }
+    }
+    if let Status::LoggedIn(Login {
+        until: Some(until), ..
+    }) = &status
+    {
+        new.ends_soon = until.as_second() - Timestamp::now().as_second() < SOON;
+    }
+    new.status = Some(status);
+    new
+}
+
+/// `None` if Teleport is not installed. `chosen` is the one in the settings.
+pub fn find(chosen: Option<PathBuf>) -> Option<PathBuf> {
+    if chosen.is_some() {
+        return chosen;
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs = env::split_paths(&path).chain(PLACES.iter().map(PathBuf::from));
+    dirs.map(|dir| dir.join(PROGRAM))
+        .find(|file| file.is_file())
+}
+
+/// Only reads files of this computer.
+pub fn status(program: &PathBuf) -> Result<Status> {
+    let (output, problem) = run(program, &["status", "--client", "--format=json"])?;
+    // It fails for a login that has ended, but tells about it first.
+    if output.trim().is_empty() {
+        if problem.contains("Not logged in") {
+            return Ok(Status::LoggedOut);
+        }
+        bail!("tsh status: {}", problem.trim());
+    }
+    parse_status(&output, Timestamp::now())
+}
+
+/// Call only while logged in, as `tsh` would open the browser otherwise.
+pub fn nodes(program: &PathBuf) -> Result<Vec<Node>> {
+    let (output, problem) = run(program, &["ls", "--format=json"])?;
+    if output.trim().is_empty() {
+        bail!("tsh ls: {}", problem.trim());
+    }
+    parse_nodes(&output)
+}
+
+/// What it printed, and what it complained about.
+fn run(program: &PathBuf, args: &[&str]) -> Result<(String, String)> {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        // Without it, a console window flashes up.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+    }
+    let output = command.output().context("could not run tsh")?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Ok((text(&output.stdout), text(&output.stderr)))
+}
+
+fn parse_status(json: &str, now: Timestamp) -> Result<Status> {
+    const UNKNOWN: &str = "tsh status printed something unknown";
+    let status: Value = serde_json::from_str(json).context(UNKNOWN)?;
+    let Some(active) = status.get("active") else {
+        // Every version prints the list.
+        status.get("profiles").context(UNKNOWN)?;
+        return Ok(Status::LoggedOut);
+    };
+    let text = |key: &str| active[key].as_str().map(str::to_owned).context(UNKNOWN);
+    let url = text("profile_url")?;
+    let proxy = url.strip_prefix("https://").unwrap_or(&url).to_owned();
+    let until: Timestamp = text("valid_until")?.parse().context(UNKNOWN)?;
+    // Go writes a time that is not set as the year 1.
+    let until = (until.as_second() > 0).then_some(until);
+    if until.is_some_and(|until| until <= now) {
+        return Ok(Status::Expired { proxy });
+    }
+    let logins = active["logins"].as_array().into_iter().flatten();
+    let logins = logins
+        .filter_map(Value::as_str)
+        .filter(|name| is_word(name));
+    Ok(Status::LoggedIn(Login {
+        proxy,
+        cluster: text("cluster")?,
+        logins: logins.map(str::to_owned).collect(),
+        until,
+    }))
+}
+
+fn parse_nodes(json: &str) -> Result<Vec<Node>> {
+    const UNKNOWN: &str = "tsh ls printed something unknown";
+    let nodes: Vec<Value> = serde_json::from_str(json).context(UNKNOWN)?;
+    let mut found = Vec::new();
+    for node in nodes {
+        let name = node["spec"]["hostname"].as_str().context(UNKNOWN)?;
+        if !is_word(name) {
+            continue;
+        }
+        let labels = node["metadata"]["labels"].as_object();
+        let labels = labels.into_iter().flatten();
+        // Those of Teleport itself say little about the node.
+        let labels = labels.filter(|(key, _)| !key.starts_with("teleport."));
+        let mut labels: Vec<_> = labels
+            .filter_map(|(key, value)| Some(format!("{key}={}", value.as_str()?)))
+            .collect();
+        labels.sort();
+        let name = name.to_owned();
+        found.push(Node { name, labels });
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+/// Whether `tsh` takes it for a name. Nodes choose theirs, and a dash would start an option.
+fn is_word(name: &str) -> bool {
+    let is_part = |char: char| char.is_alphanumeric() || "-_.".contains(char);
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(is_part)
+}
+
+/// What to type into a shell. The user completes it if the proxy is unknown.
+pub fn login_input(program: &str, proxy: Option<&str>) -> String {
+    // Only fails for zeros, which neither has.
+    let quote = |text| shlex::try_quote(text).unwrap_or_default().into_owned();
+    // PowerShell takes a quoted path for text otherwise.
+    let call = if cfg!(windows) { "& " } else { "" };
+    let end = proxy.map(|proxy| quote(proxy) + "\r").unwrap_or_default();
+    format!("{call}{} login --proxy={end}", quote(program))
+}
+
+pub fn connect_argv(program: &str, cluster: &str, login: &str, node: &str) -> Vec<String> {
+    vec![
+        program.to_owned(),
+        "ssh".into(),
+        format!("--cluster={cluster}"),
+        format!("{login}@{node}"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATUS: &str = r#"{
+        "active": {
+            "profile_url": "https://tp.example.com:443",
+            "username": "me",
+            "cluster": "main",
+            "roles": ["access"],
+            "logins": ["root", "me", "-x"],
+            "kubernetes_enabled": false,
+            "valid_until": "2026-01-02T03:04:05+09:00"
+        },
+        "profiles": []
+    }"#;
+
+    #[test]
+    fn the_login_is_read() {
+        let at = |time: &str| parse_status(STATUS, time.parse().unwrap()).unwrap();
+        let Status::LoggedIn(login) = at("2026-01-01T00:00:00Z") else {
+            panic!("not logged in");
+        };
+        assert_eq!(login.proxy, "tp.example.com:443");
+        assert_eq!(login.cluster, "main");
+        assert_eq!(login.logins, ["root", "me"]);
+        let proxy = "tp.example.com:443".to_owned();
+        assert_eq!(at("2026-01-02T00:00:00Z"), Status::Expired { proxy });
+
+        let now = Timestamp::now();
+        let endless = STATUS.replace("2026-01-02T03:04:05+09:00", "0001-01-01T00:00:00Z");
+        let Status::LoggedIn(login) = parse_status(&endless, now).unwrap() else {
+            panic!("not logged in");
+        };
+        assert_eq!(login.until, None);
+        let none = parse_status(r#"{"profiles": []}"#, now).unwrap();
+        assert_eq!(none, Status::LoggedOut);
+        for unknown in ["", "hello", "{}", r#"{"active": {}, "profiles": []}"#] {
+            assert!(parse_status(unknown, now).is_err(), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn logging_in_again_needs_no_typing() {
+        let call = if cfg!(windows) { "& " } else { "" };
+        let input = |proxy| login_input("/bin/tsh", proxy);
+        assert_eq!(input(None), format!("{call}/bin/tsh login --proxy="));
+        let again = format!("{call}/bin/tsh login --proxy=tp.example.com:443\r");
+        assert_eq!(input(Some("tp.example.com:443")), again);
+    }
+
+    #[test]
+    fn nodes_are_listed_by_name() {
+        let json = r#"[
+            {"kind": "node", "metadata": {"name": "id-2"}, "spec": {"addr": "", "hostname": "web-2"}},
+            {"kind": "node", "metadata": {"name": "id-3"}, "spec": {"addr": "", "hostname": "-oX=y"}},
+            {"kind": "node",
+             "metadata": {"name": "id-1", "labels": {"env": "prod", "app": "db", "teleport.internal/x": "1"}},
+             "spec": {"addr": "10.0.0.1:3022", "hostname": "db-1"}}
+        ]"#;
+        let nodes = parse_nodes(json).unwrap();
+        let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["db-1", "web-2"]);
+        assert_eq!(nodes[0].labels, ["app=db", "env=prod"]);
+        assert_eq!(parse_nodes("[]").unwrap(), []);
+        assert!(parse_nodes(r#"[{"name": "x"}]"#).is_err());
+        assert!(parse_nodes("ERROR").is_err());
+    }
+}

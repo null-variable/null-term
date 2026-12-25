@@ -21,6 +21,7 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use ipc::Client;
+use mux_protocol::TELEPORT_HOST;
 use mux_protocol::{
     Event, PaneId, PaneInfo, QUICK_WINDOW, Request, SpawnTarget, Tab, WindowId, WindowMode,
     WindowState,
@@ -54,6 +55,14 @@ pub struct Program {
     /// See `PaneInfo::recording`.
     pub recording: Option<PathBuf>,
     pub agent: Option<mux_protocol::AgentStatus>,
+}
+
+impl Program {
+    /// Whether input goes to a Teleport node, also if the user typed `tsh`.
+    pub fn is_teleport(&self) -> bool {
+        let host = self.host.as_deref();
+        self.name == "tsh" || host.is_some_and(|host| host.starts_with(TELEPORT_HOST))
+    }
 }
 
 struct Windows {

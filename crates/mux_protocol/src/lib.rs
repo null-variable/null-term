@@ -15,6 +15,8 @@ use std::{
 
 pub const PROTOCOL: u16 = 39;
 pub const MIN_PROTOCOL: u16 = 39;
+/// Starts the host name of a pane that was opened for a Teleport node.
+pub const TELEPORT_HOST: &str = "tsh:";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
