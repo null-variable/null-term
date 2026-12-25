@@ -1,29 +1,104 @@
 //! Shows the system's notifications and brings their pane to the front when clicked.
 
 use crate::{
+    permissions,
     quick::{self, Order},
     settings,
     workspace::Workspace,
 };
 use config::Notifications;
-use gpui::{App, SystemNotification};
-use mux_protocol::{AgentState, Event, PaneId};
+use gpui::{App, SharedString, SystemNotification, SystemNotificationAction};
+use ipc::Client;
+use mux_protocol::{AgentState, Decision, DecisionSource, Event, PaneId, PermissionRequest};
+use std::sync::Arc;
 
 /// Also what an app bundle and the desktop entry have to use.
 pub const APP_ID: &str = "com.null-variable.null-term";
 /// Of the text in a notification. Systems show only a few lines.
 const MAX_CHARS: usize = 200;
+const PERMISSION: &str = "permission-";
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
 
 /// Call before opening windows.
-pub fn init(cx: &mut App) {
+pub fn init(client: Arc<Client>, cx: &mut App) {
     cx.set_app_identity(APP_ID, "null-term");
-    cx.on_system_notification_response(|response, cx| {
+    cx.on_system_notification_response(move |response, cx| {
+        if let Some(id) = response.tag.strip_prefix(PERMISSION) {
+            let Ok(id) = id.parse() else { return };
+            match decision(response.action_id.as_deref(), is_locked()) {
+                Some(decision) => {
+                    permissions::answer(&client, id, decision, DecisionSource::Notification);
+                }
+                None => cx.defer(move |cx| match permissions::pane(id, cx) {
+                    Some(pane) => reveal(pane, cx),
+                    None => cx.activate(true),
+                }),
+            }
+            return;
+        }
         match response.tag.parse() {
             // Not from within an update of a window.
             Ok(pane) => cx.defer(move |cx| reveal(pane, cx)),
             Err(_) => cx.activate(true),
         }
     });
+}
+
+/// None if the user has to look at the request in the app. Systems may offer the buttons on the
+/// lock screen, where anyone could press them.
+fn decision(action: Option<&str>, is_locked: bool) -> Option<Decision> {
+    match action? {
+        ALLOW if !is_locked => Some(Decision::AllowOnce),
+        DENY => Some(Decision::Deny),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn is_locked() -> bool {
+    use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType};
+    let Some(session) = objc2_core_graphics::CGSessionCopyCurrentDictionary() else {
+        return true;
+    };
+    // SAFETY: the keys of this dictionary are strings.
+    let session: CFRetained<CFDictionary<CFString, CFType>> =
+        unsafe { CFRetained::cast_unchecked(session) };
+    // Only there while it is locked.
+    session.contains_key(&CFString::from_static_str("CGSSessionScreenIsLocked"))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn is_locked() -> bool {
+    false
+}
+
+fn permission_tag(id: u64) -> SharedString {
+    format!("{PERMISSION}{id}").into()
+}
+
+/// Call once the request is answered.
+pub fn dismiss_permission(id: u64, cx: &App) {
+    cx.dismiss_system_notification(&permission_tag(id)).detach();
+}
+
+/// Allowing takes the app if the notification cannot show everything, or if the user has to
+/// decide every time.
+fn permission_actions(request: &PermissionRequest) -> Vec<SystemNotificationAction> {
+    let body = permission_text(request);
+    let can_allow = request.can_remember && shorten(&body) == body;
+    let allow = can_allow.then_some((ALLOW, "Allow Once"));
+    let actions = allow.into_iter().chain([(DENY, "Deny")]);
+    actions
+        .map(|(id, label)| SystemNotificationAction {
+            id: id.into(),
+            label: label.into(),
+        })
+        .collect()
+}
+
+fn permission_text(request: &PermissionRequest) -> String {
+    format!("{}: {}", request.tool, request.detail)
 }
 
 /// The pane may have closed by now.
@@ -51,12 +126,20 @@ pub fn show(event: &Event, pane_title: &str, cx: &App) {
     }
     let text = describe(event, pane_title, &settings::notifications(cx));
     if let Some((title, body)) = text {
-        let pane = event.pane().map(|pane| pane.to_string());
+        let (tag, actions) = match event {
+            Event::PermissionRequested(request) => {
+                (permission_tag(request.id), permission_actions(request))
+            }
+            _ => {
+                let pane = event.pane().map(|pane| pane.to_string());
+                (pane.unwrap_or_default().into(), Vec::new())
+            }
+        };
         cx.show_system_notification(SystemNotification {
-            tag: pane.unwrap_or_else(|| "mcp".into()).into(),
+            tag,
             title: shorten(&title).into(),
             body: shorten(&body).into(),
-            actions: Vec::new(),
+            actions,
         });
     }
 }
@@ -88,8 +171,7 @@ fn describe(event: &Event, pane_title: &str, wanted: &Notifications) -> Option<(
             Some((format!("{app} {news}"), body.into()))
         }
         Event::PermissionRequested(request) if wanted.agents => {
-            let body = format!("{}: {}", request.tool, request.detail);
-            Some(("Agent needs approval".into(), body))
+            Some(("Agent needs approval".into(), permission_text(request)))
         }
         Event::CommandFinished {
             command,
@@ -188,6 +270,32 @@ mod tests {
         assert_eq!(text(notify(""), &all), is("zsh", "done"));
         assert_eq!(text(Event::Bell { pane: 1 }, &defaults), None);
         assert_eq!(text(Event::Bell { pane: 1 }, &all), is("zsh", "Bell"));
+    }
+
+    #[test]
+    fn only_what_is_shown_in_full_can_be_allowed() {
+        let labels = |detail: &str, can_remember| {
+            let actions = permission_actions(&PermissionRequest {
+                id: 1,
+                pane: None,
+                from: mux_protocol::Subject::Pane(1),
+                tool: "run_command".into(),
+                detail: detail.into(),
+                can_remember,
+                remaining_ms: 1000,
+            });
+            let labels = actions.into_iter().map(|action| action.label.to_string());
+            labels.collect::<Vec<_>>()
+        };
+        assert_eq!(labels("make", true), ["Allow Once", "Deny"]);
+        assert_eq!(labels("rm -rf /", false), ["Deny"]);
+        assert_eq!(labels("true\nmake", true), ["Deny"]);
+        assert_eq!(labels(&"a".repeat(MAX_CHARS), true), ["Deny"]);
+
+        assert_eq!(decision(Some(ALLOW), false), Some(Decision::AllowOnce));
+        assert_eq!(decision(Some(ALLOW), true), None);
+        assert_eq!(decision(Some(DENY), true), Some(Decision::Deny));
+        assert_eq!(decision(None, false), None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "protocol": 38,
+  "protocol": 39,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -856,11 +856,15 @@
                   },
                   "decision": {
                     "$ref": "#/$defs/Decision"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/DecisionSource"
                   }
                 },
                 "required": [
                   "id",
-                  "decision"
+                  "decision",
+                  "source"
                 ]
               }
             },
@@ -1317,6 +1321,14 @@
             "type": "string",
             "const": "AllowSession"
           }
+        ]
+      },
+      "DecisionSource": {
+        "description": "Where the user decided, for the audit log.",
+        "type": "string",
+        "enum": [
+          "App",
+          "Notification"
         ]
       },
       "FilesRequest": {

@@ -1,7 +1,7 @@
 //! What agents want to do while the user has not answered yet.
 
 use crate::{Mux, State};
-use mux_protocol::{Decision, Event, MuxError, PaneId, PermissionRequest, Subject};
+use mux_protocol::{Decision, DecisionSource, Event, MuxError, PaneId, PermissionRequest, Subject};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -11,7 +11,15 @@ use tokio::sync::oneshot;
 /// For each subject, so that agents cannot flood the user.
 const MAX_PENDING: usize = 8;
 
-type Answer = Result<Decision, MuxError>;
+type Answer = Result<(Decision, DecisionSource), MuxError>;
+
+/// For the audit log.
+pub fn source_name(source: DecisionSource) -> &'static str {
+    match source {
+        DecisionSource::App => "app",
+        DecisionSource::Notification => "notification",
+    }
+}
 
 #[derive(Default)]
 pub struct Pending(BTreeMap<u64, Waiting>);
@@ -46,7 +54,12 @@ impl State {
         self.pending.0.values().map(Waiting::request).collect()
     }
 
-    pub fn decide(&mut self, id: u64, decision: Decision) -> Result<(), MuxError> {
+    pub fn decide(
+        &mut self,
+        id: u64,
+        decision: Decision,
+        source: DecisionSource,
+    ) -> Result<(), MuxError> {
         let invalid = |field: &str, reason: &str| MuxError::InvalidArgument {
             field: field.into(),
             reason: reason.into(),
@@ -56,7 +69,7 @@ impl State {
         if decision == Decision::AllowSession && !waiting.request.can_remember {
             return Err(invalid("decision", "has to be made every time"));
         }
-        self.resolve(id, Ok(decision));
+        self.resolve(id, Ok((decision, source)));
         Ok(())
     }
 

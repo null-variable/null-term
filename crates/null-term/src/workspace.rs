@@ -2298,7 +2298,7 @@ mod tests {
         cx.update(|cx| {
             terminal_view::init(cx);
             keymap::init(cx);
-            notifications::init(cx);
+            notifications::init(client.clone(), cx);
             windows::open(client.clone(), state, events, cx);
         });
         (client, mux)
@@ -3816,6 +3816,38 @@ mod tests {
         let begin = Instant::now();
         while cx.debug_bounds("permission-card").is_some() {
             assert!(begin.elapsed() < PATIENCE, "the card stays");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // The same from a notification, while another app is in front.
+        cx.deactivate_window();
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "read_pane", "arguments": { "pane": target },
+        }});
+        writeln!(agent.get_mut(), "{call}").unwrap();
+        let begin = Instant::now();
+        let shown = loop {
+            cx.run_until_parked();
+            if let Some(shown) = cx.shown_system_notifications().pop() {
+                break shown;
+            }
+            assert!(begin.elapsed() < PATIENCE, "no notification");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(shown.actions.len(), 2);
+        cx.simulate_system_notification_response(gpui::SystemNotificationResponse {
+            tag: shown.tag.clone(),
+            action_id: Some(shown.actions[0].id.clone()),
+        });
+        cx.run_until_parked();
+        let mut answer = String::new();
+        agent.read_line(&mut answer).unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["result"]["structuredContent"]["pane"], target);
+        let begin = Instant::now();
+        while !cx.dismissed_system_notifications().contains(&shown.tag) {
+            assert!(begin.elapsed() < PATIENCE, "the notification stays");
             cx.run_until_parked();
             thread::sleep(Duration::from_millis(10));
         }

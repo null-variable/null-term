@@ -68,7 +68,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     }
     terminal_view::init(cx);
     keymap::init(cx);
-    notifications::init(cx);
+    notifications::init(client.clone(), cx);
     if let Some(dir) = config::dir() {
         let client = client.clone();
         let configure = move |config: &config::Config| {

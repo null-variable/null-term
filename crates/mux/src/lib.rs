@@ -560,7 +560,11 @@ impl Mux {
             Request::Files(_) => Err(MuxError::Denied {
                 reason: "only for the user".into(),
             }),
-            Request::DecidePermission { id, decision } => {
+            Request::DecidePermission {
+                id,
+                decision,
+                source,
+            } => {
                 let mut state = self.state.lock().unwrap();
                 let role = state.clients.get(&client).map(|client| client.role);
                 if role != Some(ClientRole::Gui) {
@@ -568,7 +572,7 @@ impl Mux {
                         reason: "only the user can decide".into(),
                     });
                 }
-                state.decide(id, decision)?;
+                state.decide(id, decision, source)?;
                 Ok(Response::Ok)
             }
             Request::GetState => {

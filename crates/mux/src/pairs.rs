@@ -1,6 +1,9 @@
 //! The agents outside of null-term that the user lets in, each with a token of its own.
 
-use crate::{Mux, io_error, mcp, new_token, permission::Wanted};
+use crate::{
+    Mux, io_error, mcp, new_token,
+    permission::{Wanted, source_name},
+};
 use jiff::{SignedDuration, Timestamp};
 use mux_protocol::{Decision, MuxError, PairedClient, Policy, Response, Subject};
 use serde::{Deserialize, Serialize};
@@ -137,13 +140,13 @@ impl Mux {
             can_remember: false,
         });
         match answer.await {
-            Ok(Decision::Deny) => {
-                record.end("deny", "user");
+            Ok((Decision::Deny, source)) => {
+                record.end("deny", source_name(source));
                 return Err(MuxError::Denied {
                     reason: "the user did not allow it".into(),
                 });
             }
-            Ok(_) => record.end("allow_once", "user"),
+            Ok((_, source)) => record.end("allow_once", source_name(source)),
             Err(error) => {
                 if error == MuxError::Timeout {
                     record.end("deny", "timeout");

@@ -10,7 +10,12 @@ mod worktree;
 pub use control::check_open;
 pub use output::{mask, shorten};
 
-use crate::{Mux, NewPane, agent_status, audit::Record, pane::Pane, permission::Wanted};
+use crate::{
+    Mux, NewPane, agent_status,
+    audit::Record,
+    pane::Pane,
+    permission::{Wanted, source_name},
+};
 use ipc::Stream;
 use mux_protocol::{
     AgentState, Decision, Event, GridSize, MuxError, PaneId, Policy, QUICK_WINDOW, Subject,
@@ -470,14 +475,16 @@ impl Server {
             })
         });
         match &answer {
-            Ok(Decision::Deny) => record.end("deny", "user"),
-            Ok(Decision::AllowOnce) => record.end("allow_once", "user"),
-            Ok(Decision::AllowSession) => record.end("allow_session", "user"),
+            Ok((Decision::Deny, source)) => record.end("deny", source_name(*source)),
+            Ok((Decision::AllowOnce, source)) => record.end("allow_once", source_name(*source)),
+            Ok((Decision::AllowSession, source)) => {
+                record.end("allow_session", source_name(*source));
+            }
             Err(MuxError::Timeout) => record.end("deny", "timeout"),
             Err(MuxError::Busy { .. }) => record.end("deny", "too_many_requests"),
             Err(_) => drop(record),
         }
-        match answer? {
+        match answer?.0 {
             Decision::Deny => Err(MuxError::Denied {
                 reason: "the user did not allow it".into(),
             }),

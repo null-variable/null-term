@@ -1,12 +1,15 @@
 //! What agents wait for the user to allow. The mux decides what happens without an answer.
 
-use crate::chrome::{Shades, badge, button, card, main_button, text};
+use crate::{
+    chrome::{Shades, badge, button, card, main_button, text},
+    notifications,
+};
 use gpui::{
     App, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use ipc::Client;
-use mux_protocol::{Decision, PaneId, PermissionRequest, Request, Subject};
+use mux_protocol::{Decision, DecisionSource, PaneId, PermissionRequest, Request, Subject};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -43,15 +46,38 @@ pub fn add(request: PermissionRequest, cx: &mut App) {
 pub fn remove(id: u64, cx: &mut App) {
     let waiting = &mut cx.default_global::<Permissions>().0;
     waiting.retain(|(request, _)| request.id != id);
+    notifications::dismiss_permission(id, cx);
 }
 
 pub fn clear(cx: &mut App) {
-    cx.default_global::<Permissions>().0.clear();
+    for (request, _) in std::mem::take(&mut cx.default_global::<Permissions>().0) {
+        notifications::dismiss_permission(request.id, cx);
+    }
 }
 
 fn waiting(cx: &App) -> &[(PermissionRequest, Instant)] {
     cx.try_global::<Permissions>()
         .map_or(&[], |permissions| &permissions.0)
+}
+
+/// The pane that a request is about.
+pub fn pane(id: u64, cx: &App) -> Option<PaneId> {
+    let mut waiting = waiting(cx).iter();
+    waiting.find(|(request, _)| request.id == id)?.0.pane
+}
+
+pub fn answer(client: &Client, id: u64, decision: Decision, source: DecisionSource) {
+    let request = Request::DecidePermission {
+        id,
+        decision,
+        source,
+    };
+    client.request(request, |result| {
+        // Someone else was faster, or the time was over.
+        if let Err(error) = result {
+            eprintln!("could not answer the agent: {error}");
+        }
+    });
 }
 
 pub fn count(cx: &App) -> usize {
@@ -79,31 +105,26 @@ pub fn request_card(
     let more = requests.count();
     let left = end.saturating_duration_since(Instant::now()).as_secs();
     let id = request.id;
-    let answer = |decision| {
+    let decide = |decision| {
         let client = client.clone();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut App| {
-            client.request(Request::DecidePermission { id, decision }, |result| {
-                // Someone else was faster, or the time was over.
-                if let Err(error) = result {
-                    eprintln!("could not answer the agent: {error}");
-                }
-            });
+            answer(&client, id, decision, DecisionSource::App);
         }
     };
     let row = || div().flex().flex_wrap().items_center().gap(px(8.));
     let allow = main_button("permission-once", "Allow Once", shades)
         .debug_selector(|| "permission-once".into())
-        .on_click(answer(Decision::AllowOnce));
+        .on_click(decide(Decision::AllowOnce));
     let session = request.can_remember.then(|| {
         button("permission-session", "Allow for Session", shades)
             .debug_selector(|| "permission-session".into())
-            .on_click(answer(Decision::AllowSession))
+            .on_click(decide(Decision::AllowSession))
     });
     let deny = button("permission-deny", "Deny", shades)
         .debug_selector(|| "permission-deny".into())
         .text_color(shades.red)
         .border_color(shades.red.opacity(0.4))
-        .on_click(answer(Decision::Deny));
+        .on_click(decide(Decision::Deny));
     let more = (more > 0).then(|| text(12., shades.muted, format!("+{more} more")));
     let card = card(shades)
         .debug_selector(|| "permission-card".into())

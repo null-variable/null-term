@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 38;
-pub const MIN_PROTOCOL: u16 = 38;
+pub const PROTOCOL: u16 = 39;
+pub const MIN_PROTOCOL: u16 = 39;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;
@@ -203,6 +203,7 @@ pub enum Request {
     DecidePermission {
         id: u64,
         decision: Decision,
+        source: DecisionSource,
     },
     /// Only a GUI may. Other requests are answered in the meantime.
     Files(FilesRequest),
@@ -622,6 +623,14 @@ pub enum Decision {
     AllowOnce,
     /// Also allows the same tool on the same pane for as long as the agent stays connected.
     AllowSession,
+}
+
+/// Where the user decided, for the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum DecisionSource {
+    App,
+    Notification,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

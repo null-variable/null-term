@@ -2,9 +2,9 @@
 
 use ipc::{Client, Listener, Stream, open_mcp};
 use mux_protocol::{
-    AgentState, ClientRole, Decision, Envelope, Event, EventKind, GridSize, McpSettings, MuxError,
-    PROTOCOL, PaneFilter, PaneId, PermissionRequest, Policy, Request, Response, SpawnTarget,
-    Subject, read_message, write_message,
+    AgentState, ClientRole, Decision, DecisionSource, Envelope, Event, EventKind, GridSize,
+    McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PermissionRequest, Policy, Request,
+    Response, SpawnTarget, Subject, read_message, write_message,
 };
 use serde_json::{Value, json};
 use std::{
@@ -294,7 +294,11 @@ fn resources_are_read_like_with_the_tools() {
     assert_eq!(request.pane, Some(other));
     let (id, decision) = (request.id, Decision::Deny);
     client
-        .call(Request::DecidePermission { id, decision })
+        .call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
         .unwrap();
     let mut line = String::new();
     agent.stream.read_line(&mut line).unwrap();
@@ -328,7 +332,13 @@ fn agents_get_worktrees_once_the_user_allows_it() {
     let (socket, client, events) = start("tree");
     let (own, token) = spawn(&client, &socket, "exec cat");
     let mut agent = Agent::connect(&socket, &token);
-    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let decide = |id, decision| {
+        client.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
+    };
 
     for wrong in [
         json!({ "branch": "a b", "cwd": repo }),
@@ -498,7 +508,13 @@ fn the_user_decides_who_reads_other_panes() {
     Agent::connect(&socket, &token).wait_for_text("hello");
     let (own, token) = spawn(&client, &socket, "exec cat");
     let mut agent = Agent::connect(&socket, &token);
-    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let decide = |id, decision| {
+        client.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
+    };
 
     agent.start_reading(json!({ "pane": other }));
     let request = next_request(&events);
@@ -514,8 +530,12 @@ fn the_user_decides_who_reads_other_panes() {
     let cli = Client::connect(&socket, ClientRole::Cli, |_| {}).unwrap();
     let (id, decision) = (request.id, Decision::AllowOnce);
     assert!(
-        cli.call(Request::DecidePermission { id, decision })
-            .is_err()
+        cli.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App
+        })
+        .is_err()
     );
 
     decide(id, Decision::Deny).unwrap();
@@ -583,7 +603,11 @@ fn the_same_request_is_asked_once_and_floods_are_refused() {
         .find(|request| request.detail.contains(" 1 "));
     let (id, decision) = (shared.unwrap().id, Decision::AllowOnce);
     client
-        .call(Request::DecidePermission { id, decision })
+        .call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
         .unwrap();
     for _ in 0..2 {
         agent.answer().unwrap();
@@ -672,7 +696,13 @@ fn agents_control_the_panes_they_open() {
     let (other, _) = spawn(&client, &socket, "exec cat");
     let (own, token) = spawn(&client, &socket, "exec cat");
     let mut agent = Agent::connect(&socket, &token);
-    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let decide = |id, decision| {
+        client.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
+    };
 
     agent.start("create_pane", json!({ "place": "right", "cwd": "/" }));
     let request = next_request(&events);
@@ -836,7 +866,11 @@ fn agents_follow_what_happens_in_panes() {
         );
         let (id, decision) = (request.id, Decision::Deny);
         client
-            .call(Request::DecidePermission { id, decision })
+            .call(Request::DecidePermission {
+                id,
+                decision,
+                source: DecisionSource::App,
+            })
             .unwrap();
         assert!(agent.result().unwrap_err().contains("denied"), "{tool}");
     }
@@ -855,7 +889,13 @@ fn commands_run_in_an_open_shell() {
         let (pane, data) = (shell, keys.into());
         client.call(Request::Input { pane, data }).unwrap();
     };
-    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let decide = |id, decision| {
+        client.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
+    };
     let run = |command: &str| json!({ "command": command, "pane": shell });
     // The first call may come before the prompt.
     let begin = |agent: &mut Agent| {
@@ -926,7 +966,11 @@ fn calls_leave_a_record() {
     agent.start("run_command", command.clone());
     let (id, decision) = (next_request(&events).id, Decision::Deny);
     client
-        .call(Request::DecidePermission { id, decision })
+        .call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::Notification,
+        })
         .unwrap();
     agent.result().unwrap_err();
     agent.start("run_command", command);
@@ -949,7 +993,7 @@ fn calls_leave_a_record() {
         .collect();
     let expected = [
         ("list_panes", "allow", "default"),
-        ("run_command", "deny", "user"),
+        ("run_command", "deny", "notification"),
         ("run_command", "deny", "cancelled"),
     ];
     for (entry, (tool, decision, source)) in entries.iter().zip(expected) {
@@ -1026,7 +1070,11 @@ fn commands_run_in_a_shell_without_integration() {
     assert!(request.detail.ends_with("\necho hi; (exit 3)"));
     let (id, decision) = (request.id, Decision::AllowSession);
     client
-        .call(Request::DecidePermission { id, decision })
+        .call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
         .unwrap();
     let result = agent.result().unwrap();
     assert_eq!(result["completion"], "marker");
@@ -1083,7 +1131,11 @@ fn silence_ends_commands_of_unknown_programs() {
         assert!(request.detail.ends_with(&format!("\n{command}")));
         let (id, decision) = (request.id, Decision::AllowOnce);
         client
-            .call(Request::DecidePermission { id, decision })
+            .call(Request::DecidePermission {
+                id,
+                decision,
+                source: DecisionSource::App,
+            })
             .unwrap();
         agent.result().unwrap()
     };
@@ -1124,7 +1176,13 @@ fn commands_run_in_a_tab_that_stays() {
         .unwrap();
     let (own, token) = spawn(&client, &socket, "exec cat");
     let mut agent = Agent::connect(&socket, &token);
-    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let decide = |id, decision| {
+        client.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
+    };
 
     for wrong in [
         json!({ "command": "true" }),
@@ -1228,7 +1286,13 @@ fn paired_clients_need_the_user_and_have_no_pane() {
     let (socket, client, events) = start("pair");
     let _ = std::fs::remove_file(socket.with_extension("pairs.json"));
     let (pane, _) = spawn(&client, &socket, "echo hello; exec cat");
-    let decide = |id, decision| client.call(Request::DecidePermission { id, decision });
+    let decide = |id, decision| {
+        client.call(Request::DecidePermission {
+            id,
+            decision,
+            source: DecisionSource::App,
+        })
+    };
 
     assert!(pair(&socket, "a b").join().unwrap().is_err());
 
