@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_panel;
+mod chats;
 mod chrome;
 mod file_panel;
 mod gui;

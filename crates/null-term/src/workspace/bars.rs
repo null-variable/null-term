@@ -5,7 +5,6 @@ use super::{
     ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
-    agent_panel::agent_panel,
     chrome::{Shades, aside, badge, button, dot, not_ready, section, side_item, text},
     file_panel::folder_panel,
     palette::shortcut,
@@ -79,10 +78,7 @@ impl Workspace {
             (Panel::Files, None) => {
                 folder_panel(self.folder.as_ref(), shades, cx).into_any_element()
             }
-            (Panel::Agent, _) => {
-                let font = terminal_view::appearance(cx).font.family.clone();
-                agent_panel(&font.into(), shades).into_any_element()
-            }
+            (Panel::Agent, _) => self.agent_panel.clone().into_any_element(),
         };
         let tab = |id: &'static str, label: &'static str, panel| {
             let is_open = open == panel;

@@ -53,6 +53,16 @@ name = "ping"
 command = "ping -c 3 {{host}}"
 ```
 
+The Agent Panel talks with coding agents that speak the [Agent Client Protocol](https://agentclientprotocol.com). Add them to `config.toml`:
+
+```toml
+[[acp_agents]]
+name = "Gemini"
+command = ["gemini", "--acp"]
+```
+
+A new conversation works in the repository or directory of the focused pane. It goes on while the GUI restarts.
+
 `snippet:` in the command palette types one at the prompt, and you press Enter to run it. `{{host}}` becomes the host of the pane, or `localhost`. With broadcast input on, each of its panes gets the command for its own host.
 
 ## Theme editor

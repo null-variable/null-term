@@ -43,7 +43,7 @@ pub enum Program<'a> {
 }
 
 /// Runs as a login shell, as apps started from the desktop lack much of the user's `PATH`.
-fn script_command(path: Option<String>, script: String) -> CommandBuilder {
+pub fn script_argv(path: Option<String>, script: &str) -> Vec<String> {
     #[cfg(unix)]
     let path = path.unwrap_or_else(|| CommandBuilder::new_default_prog().get_shell());
     // cmd.exe has its own rules for quotes, so it would not get every command unchanged.
@@ -57,11 +57,18 @@ fn script_command(path: Option<String>, script: String) -> CommandBuilder {
         "csh" | "tcsh" => &["-c"],
         _ => &["-l", "-c"],
     };
-    let mut command = CommandBuilder::new(&path);
-    command.args(args);
-    command.arg(script);
+    let mut argv = vec![path];
+    argv.extend(args.iter().map(|arg| arg.to_string()));
+    argv.push(script.into());
+    argv
+}
+
+fn script_command(path: Option<String>, script: &str) -> CommandBuilder {
+    let argv = script_argv(path, script);
+    let mut command = CommandBuilder::new(&argv[0]);
+    command.args(&argv[1..]);
     if cfg!(unix) {
-        command.env("SHELL", path);
+        command.env("SHELL", &argv[0]);
     }
     command
 }
@@ -78,7 +85,7 @@ pub fn spawn(
             anyhow::ensure!(!argv.is_empty(), "command is empty");
             CommandBuilder::from_argv(argv.into_iter().map(Into::into).collect())
         }
-        Program::Script { path, script } => script_command(path, script),
+        Program::Script { path, script } => script_command(path, &script),
         Program::Shell { path, scripts: dir } => {
             scripts = dir;
             match path {

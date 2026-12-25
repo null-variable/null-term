@@ -345,6 +345,11 @@ pub fn is_dangerous(program: &Program, cx: &App) -> bool {
     host(program, cx).is_some_and(|host| host.danger)
 }
 
+pub fn acp_agents(cx: &App) -> &[config::AcpAgent] {
+    cx.try_global::<Settings>()
+        .map_or(&[], |settings| &settings.config.acp_agents)
+}
+
 pub fn snippets(cx: &App) -> &[config::Snippet] {
     cx.try_global::<Settings>()
         .map_or(&[], |settings| &settings.config.snippets)

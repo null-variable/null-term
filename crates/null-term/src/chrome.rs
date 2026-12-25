@@ -262,31 +262,6 @@ pub fn panel_header(shades: &Shades) -> Div {
         .whitespace_nowrap()
 }
 
-/// Tells that what a panel shows is only an example of the design.
-pub fn preview_notice(feature: &str, shades: &Shades) -> Div {
-    div()
-        .debug_selector(|| "preview-notice".into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(7.))
-        .bg(shades.yellow.opacity(0.1))
-        .border_b_1()
-        .border_color(shades.border)
-        .child(badge("In development", shades.yellow))
-        .child(
-            div()
-                .min_w_0()
-                .text_size(px(11.5))
-                .text_color(shades.muted)
-                .child(format!(
-                    "{feature} does not work yet. This is sample content."
-                )),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

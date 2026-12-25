@@ -9,6 +9,7 @@ mod worktree;
 
 pub use control::check_open;
 pub use output::{mask, secrets, shorten};
+pub use run::RISKY;
 
 use crate::{
     Mux, NewPane, agent_status,
@@ -141,9 +142,11 @@ impl ServerHandler for Server {
             Subject::Pane(pane) => {
                 format!("Tools for the terminal that you run in. Your own pane is {pane}.")
             }
-            Subject::Client(_) => "Tools for the terminal null-term. You run outside of it and \
+            Subject::Client(_) | Subject::Chat(_) => {
+                "Tools for the terminal null-term. You run outside of it and \
                                        have no pane of your own, so always name one."
-                .into(),
+                    .into()
+            }
         })
     }
 
@@ -383,7 +386,7 @@ impl Server {
     fn own(&self) -> Option<PaneId> {
         match self.subject {
             Subject::Pane(pane) => Some(pane),
-            Subject::Client(_) => None,
+            Subject::Client(_) | Subject::Chat(_) => None,
         }
     }
 

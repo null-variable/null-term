@@ -1,5 +1,5 @@
 {
-  "protocol": 42,
+  "protocol": 43,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -928,6 +928,19 @@
               "Recording"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Only a GUI may.",
+            "type": "object",
+            "properties": {
+              "Acp": {
+                "$ref": "#/$defs/AcpRequest"
+              }
+            },
+            "required": [
+              "Acp"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -988,7 +1001,8 @@
           "QuickToggled",
           "PermissionRequested",
           "PermissionResolved",
-          "TransferChanged"
+          "TransferChanged",
+          "ChatChanged"
         ]
       },
       "McpSettings": {
@@ -1722,6 +1736,118 @@
           }
         ]
       },
+      "AcpRequest": {
+        "oneOf": [
+          {
+            "description": "Answered with `Response::Chat` at once. `Event::ChatChanged` tells how it goes.",
+            "type": "object",
+            "properties": {
+              "Start": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "description": "For the user to read.",
+                    "type": "string"
+                  },
+                  "cmd": {
+                    "description": "Speaks ACP on its standard input and output.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "root": {
+                    "description": "The only directory whose files the agent gets through the mux.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "cmd",
+                  "root"
+                ]
+              }
+            },
+            "required": [
+              "Start"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Fails while the agent is still busy with the last one.",
+            "type": "object",
+            "properties": {
+              "Prompt": {
+                "type": "object",
+                "properties": {
+                  "chat": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "chat",
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "Prompt"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Stops the agent's turn, but not the conversation.",
+            "type": "object",
+            "properties": {
+              "Cancel": {
+                "type": "object",
+                "properties": {
+                  "chat": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "chat"
+                ]
+              }
+            },
+            "required": [
+              "Cancel"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Ends the agent and forgets the conversation.",
+            "type": "object",
+            "properties": {
+              "Close": {
+                "type": "object",
+                "properties": {
+                  "chat": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "chat"
+                ]
+              }
+            },
+            "required": [
+              "Close"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "Result_of_Response_or_MuxError": {
         "oneOf": [
           {
@@ -1828,6 +1954,13 @@
                     "items": {
                       "$ref": "#/$defs/Transfer"
                     }
+                  },
+                  "chats": {
+                    "description": "Oldest first.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Chat"
+                    }
                   }
                 },
                 "required": [
@@ -1835,12 +1968,27 @@
                   "panes",
                   "windows",
                   "permissions",
-                  "transfers"
+                  "transfers",
+                  "chats"
                 ]
               }
             },
             "required": [
               "State"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Chat": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Chat"
             ],
             "additionalProperties": false
           },
@@ -2200,6 +2348,21 @@
               "Client"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "The agent of a conversation, which uses ACP instead.",
+            "type": "object",
+            "properties": {
+              "Chat": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Chat"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -2291,6 +2454,230 @@
             ],
             "additionalProperties": false
           }
+        ]
+      },
+      "Chat": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ChatState"
+          },
+          "entries": {
+            "description": "Oldest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ChatEntry"
+            }
+          },
+          "plan": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/PlanStep"
+            }
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ChatUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "root",
+          "state",
+          "entries",
+          "plan"
+        ]
+      },
+      "ChatState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Starting",
+              "Running"
+            ]
+          },
+          {
+            "description": "Waits for a prompt.",
+            "type": "string",
+            "const": "Ready"
+          },
+          {
+            "description": "The agent is gone, for this reason.",
+            "type": "object",
+            "properties": {
+              "Failed": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Failed"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ChatEntry": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "User": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "User"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Agent": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Agent"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "What the agent thinks on the way to its answer.",
+            "type": "object",
+            "properties": {
+              "Thought": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Thought"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Tool": {
+                "$ref": "#/$defs/ToolUse"
+              }
+            },
+            "required": [
+              "Tool"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "From null-term, such as why a turn ended early.",
+            "type": "object",
+            "properties": {
+              "Notice": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Notice"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ToolUse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The agent's own name for this use.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ToolState"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "state",
+          "files"
+        ]
+      },
+      "ToolState": {
+        "type": "string",
+        "enum": [
+          "Pending",
+          "Running",
+          "Done",
+          "Failed"
+        ]
+      },
+      "PlanStep": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/PlanState"
+          }
+        },
+        "required": [
+          "text",
+          "state"
+        ]
+      },
+      "PlanState": {
+        "type": "string",
+        "enum": [
+          "Pending",
+          "Running",
+          "Done"
+        ]
+      },
+      "ChatUsage": {
+        "description": "Tokens in the context of the agent.",
+        "type": "object",
+        "properties": {
+          "used": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "used",
+          "size"
         ]
       },
       "Frame": {
@@ -3414,6 +3801,155 @@
             },
             "required": [
               "TransferChanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ChatChanged": {
+                "type": "object",
+                "properties": {
+                  "chat": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "change": {
+                    "$ref": "#/$defs/ChatChange"
+                  }
+                },
+                "required": [
+                  "chat",
+                  "change"
+                ]
+              }
+            },
+            "required": [
+              "ChatChanged"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ChatChange": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Closed"
+            ]
+          },
+          {
+            "description": "Replaces all that is known about the conversation, if it is not a new one.",
+            "type": "object",
+            "properties": {
+              "Opened": {
+                "$ref": "#/$defs/Chat"
+              }
+            },
+            "required": [
+              "Opened"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "State": {
+                "$ref": "#/$defs/ChatState"
+              }
+            },
+            "required": [
+              "State"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Replaces the entry at `index`, or adds it if it is the next one.",
+            "type": "object",
+            "properties": {
+              "Entry": {
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  "entry": {
+                    "$ref": "#/$defs/ChatEntry"
+                  }
+                },
+                "required": [
+                  "index",
+                  "entry"
+                ]
+              }
+            },
+            "required": [
+              "Entry"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Continues the text of the entry at `index` after its first `start` bytes.",
+            "type": "object",
+            "properties": {
+              "Text": {
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  "start": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  "more": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "start",
+                  "more"
+                ]
+              }
+            },
+            "required": [
+              "Text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Replaces the whole plan.",
+            "type": "object",
+            "properties": {
+              "Plan": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/PlanStep"
+                }
+              }
+            },
+            "required": [
+              "Plan"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Usage": {
+                "$ref": "#/$defs/ChatUsage"
+              }
+            },
+            "required": [
+              "Usage"
             ],
             "additionalProperties": false
           }

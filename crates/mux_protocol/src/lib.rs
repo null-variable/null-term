@@ -2,8 +2,13 @@
 //!
 //! postcard encodes by field order, so any change to these types needs a `PROTOCOL` bump.
 
+mod acp;
 mod layout;
 
+pub use acp::{
+    AcpRequest, Chat, ChatChange, ChatEntry, ChatId, ChatState, ChatUsage, PlanState, PlanStep,
+    ToolState, ToolUse,
+};
 pub use layout::{
     QUICK_WINDOW, SplitDir, SplitTree, Tab, TabId, WindowId, WindowMode, WindowState,
 };
@@ -13,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 42;
-pub const MIN_PROTOCOL: u16 = 42;
+pub const PROTOCOL: u16 = 43;
+pub const MIN_PROTOCOL: u16 = 43;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -219,6 +224,8 @@ pub enum Request {
     /// Only a GUI may. Other requests are answered in the meantime.
     Files(FilesRequest),
     Recording(RecordingRequest),
+    /// Only a GUI may.
+    Acp(AcpRequest),
 }
 
 /// About keeping what panes show in files. `Event::RecordingChanged` tells about the effect.
@@ -317,7 +324,10 @@ pub enum Response {
         permissions: Vec<PermissionRequest>,
         /// Those that are not over, oldest first.
         transfers: Vec<Transfer>,
+        /// Oldest first.
+        chats: Vec<Chat>,
     },
+    Chat(ChatId),
     Pane(PaneId),
     Frame(Frame),
     Text(String),
@@ -417,6 +427,10 @@ pub enum Event {
     },
     /// Sent a few times per second at most, and once when the transfer is over.
     TransferChanged(Transfer),
+    ChatChanged {
+        chat: ChatId,
+        change: ChatChange,
+    },
 }
 
 impl Event {
@@ -441,6 +455,7 @@ impl Event {
             Self::PermissionRequested(_) => EventKind::PermissionRequested,
             Self::PermissionResolved { .. } => EventKind::PermissionResolved,
             Self::TransferChanged(_) => EventKind::TransferChanged,
+            Self::ChatChanged { .. } => EventKind::ChatChanged,
         }
     }
 
@@ -463,7 +478,10 @@ impl Event {
             | Self::Exited { pane, .. } => Some(*pane),
             Self::PermissionRequested(request) => request.pane,
             Self::PermissionResolved { pane, .. } => *pane,
-            Self::LayoutChanged { .. } | Self::QuickToggled | Self::TransferChanged(_) => None,
+            Self::LayoutChanged { .. }
+            | Self::QuickToggled
+            | Self::TransferChanged(_)
+            | Self::ChatChanged { .. } => None,
         }
     }
 }
@@ -490,10 +508,11 @@ pub enum EventKind {
     PermissionRequested,
     PermissionResolved,
     TransferChanged,
+    ChatChanged,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -513,6 +532,7 @@ impl EventKind {
         Self::PermissionRequested,
         Self::PermissionResolved,
         Self::TransferChanged,
+        Self::ChatChanged,
     ];
 }
 
@@ -643,6 +663,8 @@ pub enum Subject {
     Pane(PaneId),
     /// An agent outside of null-term, by the name that it was paired with.
     Client(String),
+    /// The agent of a conversation, which uses ACP instead.
+    Chat(ChatId),
 }
 
 /// An agent outside of null-term that the user agreed to.

@@ -2,6 +2,7 @@
 //!
 //! Lock order: never take the state lock while holding a pane's terminal lock.
 
+mod acp;
 mod audit;
 mod coding;
 mod files;
@@ -73,6 +74,7 @@ struct State {
     /// Cancelled once the user takes back what a client of this name was allowed.
     paired: HashMap<String, CancellationToken>,
     files: files::Files,
+    chats: acp::Chats,
     /// The tokens of panes whose program may run already, but which are not in `panes` yet.
     starting: Vec<String>,
     stopping: bool,
@@ -394,6 +396,9 @@ fn run_mux(
     for pane in state.panes.values() {
         pane.kill();
     }
+    let chats = std::mem::take(&mut state.chats);
+    drop(state);
+    chats.end();
 }
 
 fn run(command: &[String]) {
@@ -564,6 +569,18 @@ impl Mux {
             Request::Files(_) => Err(MuxError::Denied {
                 reason: "only for the user".into(),
             }),
+            Request::Acp(request) => {
+                let role = {
+                    let state = self.state.lock().unwrap();
+                    state.clients.get(&client).map(|client| client.role)
+                };
+                if role != Some(ClientRole::Gui) {
+                    return Err(MuxError::Denied {
+                        reason: "only for the user".into(),
+                    });
+                }
+                self.handle_acp(request)
+            }
             Request::DecidePermission {
                 id,
                 decision,
@@ -580,7 +597,7 @@ impl Mux {
                 Ok(Response::Ok)
             }
             Request::GetState => {
-                let (tabs, windows, permissions, transfers, panes) = {
+                let (tabs, windows, permissions, transfers, chats, panes) = {
                     let state = self.state.lock().unwrap();
                     let panes: Vec<_> = state.panes.values().cloned().collect();
                     let permissions = state.permissions();
@@ -589,6 +606,7 @@ impl Mux {
                         state.windows.clone(),
                         permissions,
                         state.files.transfers(),
+                        state.chats.all(),
                         panes,
                     )
                 };
@@ -597,6 +615,7 @@ impl Mux {
                     windows,
                     permissions,
                     transfers,
+                    chats,
                     panes: panes
                         .iter()
                         .map(|pane| PaneInfo {
@@ -647,7 +666,9 @@ impl Mux {
                         recording,
                     };
                     if !mcp.enabled {
-                        state.end_requests(&mcp::disabled(), |_| true);
+                        state.end_requests(&mcp::disabled(), |request| {
+                            !matches!(request.from, Subject::Chat(_))
+                        });
                     }
                     state.panes.values().cloned().collect()
                 };

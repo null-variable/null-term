@@ -125,6 +125,10 @@ impl Mux {
             state.files.transfers().is_empty(),
             "files are still being transferred"
         );
+        ensure!(
+            state.chats.is_empty(),
+            "a conversation with an agent is open"
+        );
         let mut descriptors = vec![self.listener.lock()?];
         let mut panes = Vec::new();
         for pane in state.panes.values() {

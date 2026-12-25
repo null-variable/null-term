@@ -118,7 +118,7 @@ impl Mux {
         let mut state = self.state.lock().unwrap();
         let own = match wanted.from {
             Subject::Pane(pane) => Some(pane),
-            Subject::Client(_) => None,
+            Subject::Client(_) | Subject::Chat(_) => None,
         };
         for pane in wanted.pane.into_iter().chain(own) {
             if !state.panes.contains_key(&pane) {

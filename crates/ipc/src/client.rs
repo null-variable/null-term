@@ -1,5 +1,5 @@
 use mux_protocol::{
-    ClientRole, Envelope, Event, EventKind, MuxError, PROTOCOL, PaneId, PaneInfo,
+    ChatChange, ClientRole, Envelope, Event, EventKind, MuxError, PROTOCOL, PaneId, PaneInfo,
     PermissionRequest, Request, Response, Tab, Transfer, read_message, write_message,
 };
 use std::{
@@ -42,6 +42,9 @@ struct Resync {
     id: u64,
     /// What arrived since the request. The state may be older than these.
     heard: Vec<(EventKind, Option<PaneId>)>,
+    /// Those of `heard` about conversations. They build on each other, so they are repeated on top
+    /// of the state.
+    chats: Vec<Event>,
 }
 
 /// The events that would have led to this state.
@@ -119,18 +122,27 @@ impl Client {
                     Envelope::Response { id, body }
                         if resync.as_ref().is_some_and(|resync| resync.id == id) =>
                     {
-                        let heard = resync.take().map(|resync| resync.heard).unwrap_or_default();
+                        let (heard, changes) = resync
+                            .take()
+                            .map(|resync| (resync.heard, resync.chats))
+                            .unwrap_or_default();
                         if let Ok(Response::State {
                             tabs,
                             panes,
                             permissions,
                             transfers,
+                            chats,
                             ..
                         }) = body
                         {
                             events_for(tabs, panes, permissions, transfers)
                                 .into_iter()
                                 .filter(|event| !heard.contains(&(event.kind(), event.pane())))
+                                .chain(chats.into_iter().map(|chat| Event::ChatChanged {
+                                    chat: chat.id,
+                                    change: ChatChange::Opened(chat),
+                                }))
+                                .chain(changes)
                                 .for_each(|event| on_event(Some(event)));
                         }
                     }
@@ -152,6 +164,7 @@ impl Client {
                             resync = Some(Resync {
                                 id,
                                 heard: Vec::new(),
+                                chats: Vec::new(),
                             });
                         }
                         last_seq = seq;
@@ -159,6 +172,9 @@ impl Client {
                             let heard = (body.kind(), body.pane());
                             if !resync.heard.contains(&heard) {
                                 resync.heard.push(heard);
+                            }
+                            if matches!(body, Event::ChatChanged { .. }) {
+                                resync.chats.push(body.clone());
                             }
                         }
                         on_event(Some(body));
@@ -214,7 +230,7 @@ impl Drop for Client {
 mod tests {
     use super::*;
     use crate::Listener;
-    use mux_protocol::{GridSize, SplitTree};
+    use mux_protocol::{Chat, ChatEntry, ChatState, GridSize, SplitTree};
     use std::time::Duration;
 
     fn title(pane: PaneId, title: &str) -> Event {
@@ -231,11 +247,32 @@ mod tests {
             window: 4,
             layout: SplitTree::Pane(1),
         }];
+        // The state already has the change that is heard before it.
+        let chat = Chat {
+            id: 7,
+            name: "Test".into(),
+            root: "/".into(),
+            state: ChatState::Running,
+            entries: vec![ChatEntry::Agent("Hello".into())],
+            plan: Vec::new(),
+            usage: None,
+        };
+        let change = ChatChange::Text {
+            index: 0,
+            start: 3,
+            more: "lo".into(),
+        };
+        let mut repeated = chat.clone();
+        repeated.apply(change.clone());
+        assert_eq!(repeated, chat);
+        let said = Event::ChatChanged { chat: 7, change };
+        let heard = said.clone();
         let state = Response::State {
             tabs: tabs.clone(),
             windows: Vec::new(),
             permissions: Vec::new(),
             transfers: Vec::new(),
+            chats: vec![chat.clone()],
             panes: [(1, "stale"), (2, "two")]
                 .map(|(id, title)| PaneInfo {
                     id,
@@ -273,6 +310,8 @@ mod tests {
             assert_eq!(body, Request::GetState);
             let body = title(1, "newer");
             send(Envelope::Event { seq: 4, body });
+            let body = heard;
+            send(Envelope::Event { seq: 5, body });
             let body = Ok(state);
             send(Envelope::Response { id, body });
             // One gap asks once.
@@ -302,6 +341,7 @@ mod tests {
             title(1, "first"),
             Event::Bell { pane: 1 },
             title(1, "newer"),
+            said.clone(),
             process(1),
             encoding(1),
             recording(1),
@@ -320,6 +360,11 @@ mod tests {
             Event::LayoutChanged { tabs },
             Event::PaneDirty { pane: 1 },
             Event::PaneDirty { pane: 2 },
+            Event::ChatChanged {
+                chat: 7,
+                change: ChatChange::Opened(chat),
+            },
+            said,
         ] {
             let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
             assert_eq!(event, Some(expected));

@@ -166,6 +166,7 @@ pub fn request_card(
                 (Subject::Client(name), None) => {
                     format!("\"{name}\", which runs outside of null-term, asks for this.")
                 }
+                (Subject::Chat(_), _) => "The agent in the Agent Panel asks for this.".into(),
             },
         ))
         .child(

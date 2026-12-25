@@ -7,6 +7,7 @@ mod status_menu;
 pub use bars::short_path;
 
 use crate::{
+    agent_panel::{AgentPanel, LeavePanel},
     chrome::{NotReady, Shades, button, main_button, text},
     file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
@@ -238,6 +239,7 @@ pub struct Workspace {
     /// What the window was last told to show behind it.
     backdrop: WindowBackgroundAppearance,
     panel: Option<Panel>,
+    agent_panel: Entity<AgentPanel>,
     settings: Option<OpenSettingsScreen>,
     /// For the sidebar, read again when the settings change.
     hosts: Vec<Host>,
@@ -353,6 +355,18 @@ impl Workspace {
                 .unwrap_or(true)
         });
         let has_room = window.viewport_size().width >= px(ROOM_FOR_PANEL);
+        let agent_panel = cx.new(|cx| AgentPanel::new(client.clone(), cx));
+        cx.subscribe_in(
+            &agent_panel,
+            window,
+            |this, panel, _: &LeavePanel, window, cx| {
+                // Something else may have the keyboard by now.
+                if panel.focus_handle(cx).is_focused(window) {
+                    this.show_active(window, cx);
+                }
+            },
+        )
+        .detach();
         let mut this = Self {
             client,
             id,
@@ -374,6 +388,7 @@ impl Workspace {
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
             panel: (has_room && id != QUICK_WINDOW).then_some(Panel::Files),
+            agent_panel,
             settings: None,
             hosts: settings::hosts(cx),
             branch: None,
@@ -483,8 +498,12 @@ impl Workspace {
                     self.ask_attention(pane, cx);
                 }
             }
-            // `Permissions` and `Transfers` have them.
-            Some(Event::PermissionResolved { .. } | Event::TransferChanged(_)) => {}
+            // `Permissions`, `Transfers` and `Chats` have them.
+            Some(
+                Event::PermissionResolved { .. }
+                | Event::TransferChanged(_)
+                | Event::ChatChanged { .. },
+            ) => {}
             // Does not ask for attention, as every command would mark its tab.
             Some(Event::CommandFinished {
                 pane,
@@ -946,6 +965,9 @@ impl Workspace {
         let program = pane.map(|pane| &pane.program);
         let program = program.filter(|program| program.host.is_none());
         let dir = program.and_then(|program| program.cwd.clone());
+        // While `ssh` runs, the directory may be one of the host.
+        let local = program.filter(|program| program.ssh.is_empty());
+        let local = local.and_then(|program| program.cwd.clone());
         let browsed = self.browsed.as_ref();
         let browsed = browsed.filter(|(_, from)| Some(from) == dir.as_ref());
         let browsed = browsed.map(|(to, _)| to.clone());
@@ -964,11 +986,20 @@ impl Workspace {
             let folder = folder.or_else(|| has_files.then(|| read_folder(&dir))?);
             Some((agent::worktree::branch(&dir), folder))
         };
-        let search = async move { (repos::find(dirs), focused().unwrap_or_default()) };
+        let agent_root = move || {
+            let dir = local.filter(|dir| dir.is_dir())?;
+            Some(agent::worktree::root(&dir).unwrap_or(&dir).to_owned())
+        };
+        let search = async move {
+            let focused = focused().unwrap_or_default();
+            (repos::find(dirs), focused, agent_root())
+        };
         let search = cx.background_executor().spawn(search);
         self._folder_search = cx.spawn(async move |this, cx| {
-            let (repos, (branch, folder)) = search.await;
+            let (repos, (branch, folder), agent_root) = search.await;
             let _ = this.update(cx, |this, cx| {
+                this.agent_panel
+                    .update(cx, |panel, cx| panel.set_root(agent_root, cx));
                 if this.branch != branch || this.folder != folder || this.repos != repos {
                     this.repos = repos;
                     this.branch = branch;
@@ -1056,6 +1087,9 @@ impl Workspace {
 
     fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         self.panel = panel;
+        if panel != Some(Panel::Agent) {
+            self.agent_panel.update(cx, |_, cx| cx.emit(LeavePanel));
+        }
         self.ftp = None;
         self.find_folder(cx);
         cx.notify();
@@ -4919,7 +4953,8 @@ exec cat
         click("toggle-panel", cx);
         assert!(cx.debug_bounds("file-panel").is_some());
         click("panel-agent", cx);
-        assert!(cx.debug_bounds("preview-notice").is_some());
+        // There is none in the settings.
+        assert!(cx.debug_bounds("agent-start-0").is_none());
 
         assert!(cx.debug_bounds("not-ready").is_none());
         click("ftp", cx);
@@ -4939,6 +4974,114 @@ exec cat
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    /// Repeats what it is told, and ends when told to quit.
+    const ECHO_AGENT: &str = r#"
+import json, sys
+
+def send(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    if method == "initialize":
+        send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+    elif method == "session/new":
+        send(id=message["id"], result={"sessionId": "s"})
+    elif method == "session/prompt":
+        text = message["params"]["prompt"][0]["text"]
+        if text == "quit":
+            sys.exit()
+        content = {"type": "text", "text": "You said " + text}
+        update = {"sessionUpdate": "agent_message_chunk", "content": content}
+        send(method="session/update", params={"sessionId": "s", "update": update})
+        send(id=message["id"], result={"stopReason": "end_turn"})
+"#;
+
+    #[gpui::test]
+    fn the_agent_panel_talks_with_an_agent(cx: &mut TestAppContext) {
+        use mux_protocol::{ChatEntry, ChatState};
+
+        let dir = std::env::temp_dir().join(format!("nt-agent-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("agent.py");
+        std::fs::write(&script, ECHO_AGENT).unwrap();
+        let config = format!(
+            "[[acp_agents]]\nname = 'Echo'\ncommand = ['python3', '{}']",
+            script.display()
+        );
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("agent-panel", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let wait = |name: &'static str, is_there: bool, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_some() != is_there {
+                assert!(begin.elapsed() < PATIENCE, "wanted {name}: {is_there}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            wait(name, true, cx);
+            let bounds = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let is_typing = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |this, window, cx| {
+                this.agent_panel.focus_handle(cx).is_focused(window)
+            })
+        };
+
+        click("panel-agent", cx);
+        click("agent-start-0", cx);
+        // Only there once the agent waits for a prompt.
+        wait("agent-send", true, cx);
+        click("agent-input", cx);
+        assert!(is_typing(cx));
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        let answer = ChatEntry::Agent("You said hello".into());
+        let begin = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let chat = cx.update(|_, cx| crate::chats::all(cx)[0].clone());
+            if chat.state == ChatState::Ready && chat.entries.last() == Some(&answer) {
+                assert_eq!(chat.entries[0], ChatEntry::User("hello".into()));
+                break;
+            }
+            assert!(begin.elapsed() < PATIENCE, "{chat:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // The terminal gets the keyboard back, and the conversation stays.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_typing(cx));
+        click("agent-input", cx);
+        click("panel-files", cx);
+        assert!(!is_typing(cx));
+        click("panel-agent", cx);
+
+        click("agent-input", cx);
+        cx.simulate_input("quit");
+        cx.simulate_keystrokes("enter");
+        wait("agent-failed", true, cx);
+        assert!(!is_typing(cx));
+        click("agent-close", cx);
+        wait("agent-start-0", true, cx);
+        assert!(cx.update(|_, cx| crate::chats::all(cx).is_empty()));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

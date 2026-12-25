@@ -877,6 +877,7 @@ pub struct Config {
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
     pub snippets: Vec<Snippet>,
+    pub acp_agents: Vec<AcpAgent>,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
     pub confirm_paste: ConfirmPaste,
@@ -911,6 +912,34 @@ fn check_snippets(snippets: &[Snippet]) -> Result<(), String> {
     Ok(())
 }
 
+/// A coding agent for the Agent Panel.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcpAgent {
+    pub name: String,
+    /// The program and its arguments. It must speak the Agent Client Protocol on its standard
+    /// input and output.
+    pub command: Vec<String>,
+}
+
+fn check_acp_agents(agents: &[AcpAgent]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for AcpAgent { name, command } in agents {
+        if name.trim().is_empty() || !names.insert(name) {
+            return Err(format!(
+                "{FILE}: every ACP agent needs a name of its own, unlike \"{name}\""
+            ));
+        }
+        let has_program = command.first().is_some_and(|program| !program.is_empty());
+        if !has_program || command.iter().any(|arg| arg.contains('\0')) {
+            return Err(format!(
+                "{FILE}: the command of the ACP agent \"{name}\" must start with a program"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Default for Config {
     fn default() -> Self {
         // Built-in themes are not read from the directory.
@@ -932,6 +961,7 @@ struct ConfigFile {
     recording: Recording,
     hosts: Vec<Host>,
     snippets: Vec<Snippet>,
+    acp_agents: Vec<AcpAgent>,
     keys: KeysTable,
     /// Win over the default ones.
     #[schemars(with = "Vec<KeyBindingTable>")]
@@ -1542,6 +1572,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
     let terminal = terminal(file.terminal)?;
     hosts::check(&file.hosts)?;
     check_snippets(&file.snippets)?;
+    check_acp_agents(&file.acp_agents)?;
     if !APPROVAL_TIMEOUTS.contains(&file.mcp.approval_timeout_seconds) {
         let (start, end) = APPROVAL_TIMEOUTS.into_inner();
         return Err(format!(
@@ -1583,6 +1614,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         recording: file.recording,
         hosts: file.hosts,
         snippets: file.snippets,
+        acp_agents: file.acp_agents,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
         keybindings,
@@ -2126,6 +2158,21 @@ mod tests {
         assert_eq!(host.query_argv(), ["ssh", "-p", "2222", "-G", "web"]);
         host.danger = true;
         assert!(!host.uses_saved_password());
+    }
+
+    #[test]
+    fn acp_agents_have_a_name_and_a_program() {
+        let text = "[[acp_agents]]\nname = 'Gemini'\ncommand = ['gemini', '--acp']";
+        let agents = resolve(text, Path::new("")).unwrap().acp_agents;
+        assert_eq!(agents[0].command, ["gemini", "--acp"]);
+        for wrong in [
+            format!("{text}\n{text}"),
+            "[[acp_agents]]\nname = ''\ncommand = ['a']".into(),
+            "[[acp_agents]]\nname = 'a'\ncommand = []".into(),
+            "[[acp_agents]]\nname = 'a'\ncommand = ['']".into(),
+        ] {
+            assert!(resolve(&wrong, Path::new("")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

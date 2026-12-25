@@ -79,6 +79,7 @@ impl Drop for Record<'_> {
         let from = match &self.from {
             Subject::Pane(pane) => json!(pane),
             Subject::Client(name) => json!(name),
+            Subject::Chat(chat) => json!({ "chat": chat }),
         };
         let entry = json!({
             "time": now.to_string(),

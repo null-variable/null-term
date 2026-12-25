@@ -22,8 +22,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    Event, PaneId, PaneInfo, QUICK_WINDOW, Request, SpawnTarget, Tab, WindowId, WindowMode,
-    WindowState,
+    ChatChange, Event, PaneId, PaneInfo, QUICK_WINDOW, Request, SpawnTarget, Tab, WindowId,
+    WindowMode, WindowState,
 };
 use mux_protocol::{FORWARD_HOST, TELEPORT_HOST};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -38,6 +38,7 @@ pub struct State {
     pub windows: Vec<WindowState>,
     pub permissions: Vec<mux_protocol::PermissionRequest>,
     pub transfers: Vec<mux_protocol::Transfer>,
+    pub chats: Vec<mux_protocol::Chat>,
 }
 
 /// What is known about the program in a pane.
@@ -101,7 +102,11 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         windows: saved,
         permissions,
         transfers,
+        chats,
     } = state;
+    for chat in chats {
+        crate::chats::update(chat.id, ChatChange::Opened(chat), cx);
+    }
     for transfer in transfers {
         crate::transfers::update(transfer, cx);
     }
@@ -236,9 +241,13 @@ impl Windows {
             Some(Event::TransferChanged(transfer)) => {
                 cx.update(|cx| crate::transfers::update(transfer.clone(), cx));
             }
+            Some(Event::ChatChanged { chat, change }) => {
+                cx.update(|cx| crate::chats::update(*chat, change.clone(), cx));
+            }
             None => {
                 cx.update(crate::permissions::clear);
                 cx.update(crate::transfers::clear);
+                cx.update(crate::chats::clear);
                 self.set_quick_tabs(Vec::new(), cx);
                 if self.open.is_empty() {
                     cx.update(|cx| cx.quit());
