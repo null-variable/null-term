@@ -1,7 +1,7 @@
 //! Applies the user's settings, again whenever their files change.
 
 use crate::{keymap, picture, quick, windows::Program};
-use config::{Appearance, Conditions, Config, Host};
+use config::{Appearance, Changes, Conditions, Config, Host};
 use futures::{FutureExt, StreamExt, channel::mpsc};
 use gpui::{App, Global, SharedString, WindowAppearance};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -88,6 +88,7 @@ fn update(result: Result<Config, String>, cx: &mut App) {
             (settings.configure)(&config);
             let looks_change = settings.config.looks != config.looks;
             settings.config = config;
+            settings.previews = false;
             settings.problem = None;
             let copies = settings.config.copy_on_ctrl_c;
             let confirm = settings.config.confirm_paste;
@@ -115,9 +116,48 @@ pub fn themes(cx: &App) -> (Vec<String>, String) {
 /// Shows a theme everywhere until `end_preview` or `save_theme`.
 pub fn preview_theme(name: &str, cx: &mut App) {
     let dark = is_dark(cx);
+    preview(|dir| config::preview_theme(dir, name, dark), cx);
+}
+
+/// Shows the theme in use with other colors, until `end_preview` or `save_colors`.
+pub fn preview_colors(name: &str, changes: &Changes, cx: &mut App) {
+    preview(|dir| config::preview_colors(dir, name, changes), cx);
+}
+
+pub fn is_previewing(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_some_and(|settings| settings.previews)
+}
+
+/// The file of the theme as `save_colors` would write it.
+pub fn colors_text(name: &str, changes: &Changes, cx: &App) -> Result<String, String> {
+    let settings = cx.try_global::<Settings>();
+    let settings = settings.ok_or("The settings are not available")?;
+    config::colors_text(&settings.dir, name, changes)
+}
+
+/// Returns whether it worked. If not, `problem` says why.
+pub fn save_colors(name: &str, changes: &Changes, cx: &mut App) -> bool {
+    let dark = is_dark(cx);
+    save(|dir| config::save_colors(dir, name, changes, dark), cx)
+}
+
+/// Uses the theme in the file of another terminal from now on.
+pub fn import_theme(file: &Path, cx: &mut App) -> Result<(), String> {
+    let settings = cx.try_global::<Settings>();
+    let settings = settings.ok_or("The settings are not available")?;
+    let name = config::import_theme(file, &settings.dir)?;
+    save_theme(&name, cx);
+    Ok(())
+}
+
+fn preview(change: impl FnOnce(&Path) -> Result<Config, String>, cx: &mut App) {
+    if !cx.has_global::<Settings>() {
+        return;
+    }
     let settings = cx.global_mut::<Settings>();
     settings.previews = true;
-    match config::preview_theme(&settings.dir, name, dark) {
+    match change(&settings.dir) {
         Ok(config) => {
             settings.config.dark = config.dark;
             settings.config.light = config.light;

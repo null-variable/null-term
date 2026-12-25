@@ -177,6 +177,11 @@ pub fn themes(dir: &Path) -> Vec<String> {
 }
 
 pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {
+    load_with(name, None, dir)
+}
+
+/// `text` takes the place of what the theme `name` has.
+pub fn load_with(name: &str, text: Option<&str>, dir: &Path) -> Result<Colors, String> {
     // From the theme itself to the built-in one it builds on.
     let mut names = Vec::new();
     let mut chain = Vec::new();
@@ -187,7 +192,8 @@ pub fn load(name: &str, dir: &Path) -> Result<Colors, String> {
         }
         let file = format!("themes/{name}.toml");
         let built_in = built_in(&name);
-        let theme: ThemeFile = match built_in {
+        let given = text.filter(|_| names.is_empty()).or(built_in);
+        let theme: ThemeFile = match given {
             Some(text) => crate::parse(text, &file)?,
             None => {
                 let text = fs::read_to_string(dir.join(&file))

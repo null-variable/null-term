@@ -20,6 +20,7 @@ use crate::{
     settings::{self, Settings},
     settings_screen::settings_screen,
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
+    theme_editor::ThemeEditor,
     transfers::Transfers,
     update::{self, Status, Update},
     windows::{Program, Programs},
@@ -224,6 +225,7 @@ struct OpenSettingsScreen {
     previous: Option<FocusHandle>,
     /// The names of all themes, and of the one in use.
     themes: (Vec<String>, String),
+    editor: Entity<ThemeEditor>,
     /// The paired agents, while the page about MCP is open.
     clients: Option<Vec<PairedClient>>,
 }
@@ -824,6 +826,7 @@ impl Workspace {
             focus,
             previous,
             themes: settings::themes(cx),
+            editor: cx.new(ThemeEditor::new),
             clients: None,
         });
         cx.notify();
@@ -941,6 +944,7 @@ impl Workspace {
                     shades,
                     top,
                     &screen.themes,
+                    &screen.editor,
                     screen.clients.as_deref(),
                 )),
         )
@@ -3487,6 +3491,64 @@ mod tests {
         click("host-delete", cx);
         cx.run_until_parked();
         assert!(password::load(&new).is_err());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_theme_editor_shows_changes_and_saves_them(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-theme-editor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "appearance.theme = \"null-dark\"\n").unwrap();
+        let (client, mux) = start("theme-editor", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let red = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, cx| {
+                let pane = this.panes.values().next().unwrap();
+                pane.view.read(cx).look().colors.palette[1]
+            })
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let old = red(cx);
+
+        // Closing the settings takes back what is not saved.
+        cx.dispatch_action(OpenSettings);
+        click("swatch-1", cx);
+        click("theme-shade", cx);
+        assert_ne!(red(cx), old);
+        click("theme-revert", cx);
+        assert_eq!(red(cx), old);
+        click("theme-shade", cx);
+        let picked = red(cx);
+        assert_ne!(picked, old);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(red(cx), old);
+
+        cx.dispatch_action(OpenSettings);
+        click("swatch-1", cx);
+        click("theme-shade", cx);
+        click("theme-copy", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert!(copied.unwrap().contains(&format!("#{picked:06x}")));
+        click("theme-save", cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(red(cx), picked);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved, "appearance.theme = \"null-dark-custom\"\n");
+        assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

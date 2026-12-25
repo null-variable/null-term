@@ -1,11 +1,16 @@
 //! Reads `config.toml` and the theme files next to it.
 
+mod edit;
 mod export;
 mod hosts;
 mod import;
 mod schema;
 mod theme;
 
+pub use edit::{
+    Changes, READABLE, Slot, colors_text, generate_palette, oklch_text, parse_color,
+    preview_colors, readable, save_colors,
+};
 use encoding_rs::Encoding;
 pub use export::export_theme;
 pub use hosts::{Host, HostKind, all_hosts};
@@ -22,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub use theme::{Colors, contrast, desaturate, mix, themes};
+pub use theme::{Colors, built_in, contrast, desaturate, mix, themes};
 use toml::{Table, Value};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, TableLike, TomlError};
 
@@ -687,6 +692,21 @@ impl Looks {
     /// The name of the theme where neither the profile nor a rule names one.
     pub fn theme(&self, dark: bool) -> &str {
         self.theme.name(dark)
+    }
+
+    /// What applies outside of panes, in the dark and in the light mode.
+    fn outside(&self) -> (Arc<Appearance>, Arc<Appearance>) {
+        let outside = |dark| {
+            Arc::new(self.appearance(&Conditions {
+                dark,
+                focused: None,
+                process: "",
+                cwd: None,
+                host: None,
+                host_tags: &[],
+            }))
+        };
+        (outside(true), outside(false))
     }
 
     /// Later rules win over earlier ones, and all of them over the profile.
@@ -1440,17 +1460,7 @@ fn check_profile(profile: &Profile) -> Result<(), String> {
 fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
     let file: ConfigFile = parse(text, FILE)?;
     let looks = looks(file.appearance, &parse(text, FILE)?, dir)?;
-    let outside = |dark| {
-        Arc::new(looks.appearance(&Conditions {
-            dark,
-            focused: None,
-            process: "",
-            cwd: None,
-            host: None,
-            host_tags: &[],
-        }))
-    };
-    let (dark, light) = (outside(true), outside(false));
+    let (dark, light) = looks.outside();
     let terminal = terminal(file.terminal)?;
     hosts::check(&file.hosts)?;
     if !APPROVAL_TIMEOUTS.contains(&file.mcp.approval_timeout_seconds) {

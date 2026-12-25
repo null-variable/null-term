@@ -19,6 +19,7 @@ mod remote_files;
 mod settings;
 mod settings_screen;
 mod tabs;
+mod theme_editor;
 mod transfers;
 mod update;
 mod windows;

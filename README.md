@@ -23,6 +23,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. Those panes get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.
 
+## Theme editor
+
+`Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click.
+
 ## Recordings
 
 `Pane: Start or Stop Recording` in the command palette keeps what the focused pane shows in an asciicast v2 file. `Recording: Play` lists the recordings and plays one in a new tab; `null-term play <file>` does so in any terminal. Pauses are cut to 2 seconds. A recording of a larger pane wraps differently when it plays in a smaller one.
