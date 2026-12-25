@@ -5,7 +5,7 @@ use crate::{
     chrome::{Shades, badge, button, main_button, not_ready, section, text},
     keymap, settings,
     teleport::{self, Node},
-    workspace::{Connect, ConnectNode},
+    workspace::{Connect, ConnectNode, ToggleForward},
 };
 use config::{Host, HostKind};
 use gpui::{
@@ -46,7 +46,10 @@ impl EventEmitter<PaletteEvent> for Palette {}
 impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
-        entries.extend(settings::hosts(cx).into_iter().map(connect));
+        let hosts = settings::hosts(cx);
+        let forwards: Vec<_> = hosts.iter().flat_map(toggle_forwards).collect();
+        entries.extend(hosts.into_iter().map(connect));
+        entries.extend(forwards);
         entries.extend(teleport::get(cx).nodes.into_iter().map(connect_node));
         Self::new("Run a command", COMMANDS, entries, 0, cx)
     }
@@ -180,6 +183,18 @@ fn connect(host: Host) -> Entry {
         title: title.into(),
         action: Some(Box::new(Connect(host))),
     }
+}
+
+/// One for each port that the host forwards.
+fn toggle_forwards(host: &Host) -> Vec<Entry> {
+    let entries = host.forwards.iter().map(|forward| Entry {
+        title: format!("forward: {} {forward}", host.name).into(),
+        action: Some(Box::new(ToggleForward {
+            host: host.clone(),
+            forward: forward.clone(),
+        })),
+    });
+    entries.collect()
 }
 
 /// Like `connect`, with the labels.
@@ -402,6 +417,7 @@ mod tests {
             allow_plain_ftp: false,
             record: false,
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            forwards: Vec::new(),
             ssh_options: Vec::new(),
             sftp_command: None,
         };

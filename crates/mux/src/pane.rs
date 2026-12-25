@@ -780,6 +780,7 @@ fn show_end(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>, code:
     let message = format!("{LEAVE_MODES}{message}");
     let events = pane.term.lock().advance(message.as_bytes());
     pane.ended.send_replace(Some(code));
+    mux.update_ssh(&pane, |ssh| ssh.set_args(None));
     mux.pane_changed(&pane, events);
     true
 }

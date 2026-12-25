@@ -39,8 +39,9 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, RecordingRequest,
-    Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
+    AgentState, Event, FORWARD_HOST, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW,
+    RecordingRequest, Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode,
+    WindowState,
 };
 use std::{
     collections::HashMap,
@@ -103,6 +104,15 @@ pub struct Unpair(pub String);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct Connect(pub Host);
+
+/// Opens a tab that forwards the port over the host, or closes the one that does.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct ToggleForward {
+    pub host: Host,
+    /// As in the settings.
+    pub forward: String,
+}
 
 /// Opens a tab on the Teleport node. Asks for the login if there are several.
 #[derive(Clone, PartialEq, Action)]
@@ -173,6 +183,11 @@ const INITIAL_SIZE: GridSize = GridSize {
     rows: 24,
     cell_px: (8, 16),
 };
+
+/// The host name of the pane that forwards the port.
+fn forward_name(host: &Host, forward: &str) -> String {
+    format!("{FORWARD_HOST}{} {forward}", host.name)
+}
 
 /// Asks for the user's shell, in the directory of the pane `cwd_from`.
 pub fn spawn_shell(target: SpawnTarget, cwd_from: Option<PaneId>) -> Request {
@@ -643,7 +658,9 @@ impl Workspace {
             let pane = self.panes.get(id).filter(|_| is_chosen);
             pane.is_some_and(|pane| {
                 let is_agreed = !pane.program.is_teleport() || broadcast.agreed.contains(id);
-                is_agreed && !settings::is_dangerous(&pane.program, cx)
+                is_agreed
+                    && !pane.program.is_forward()
+                    && !settings::is_dangerous(&pane.program, cx)
             })
         };
         tab.layout.panes().into_iter().filter(is_target).collect()
@@ -787,7 +804,9 @@ impl Workspace {
         };
         let (id, focused) = (tab.id, tab.focused);
         let program = self.panes.get(&focused).map(|pane| &pane.program);
-        let Some(program) = program.filter(|program| !settings::is_dangerous(program, cx)) else {
+        let is_open =
+            |program: &&Program| !program.is_forward() && !settings::is_dangerous(program, cx);
+        let Some(program) = program.filter(is_open) else {
             return;
         };
         let is_in = self.broadcast_targets(tab, cx).contains(&focused);
@@ -820,7 +839,9 @@ impl Workspace {
         let panes = self.tabs.active().map(|tab| tab.layout.panes());
         let tagged = panes.into_iter().flatten().filter_map(|id| {
             let program = &self.panes.get(&id)?.program;
-            let is_open = !program.is_teleport() && !settings::is_dangerous(program, cx);
+            let is_open = !program.is_teleport()
+                && !program.is_forward()
+                && !settings::is_dangerous(program, cx);
             is_open.then(|| (id, settings::host_tags(program, cx).to_vec()))
         });
         tagged.collect()
@@ -1284,6 +1305,44 @@ impl Workspace {
             self.open_ftp(to, window, cx);
             return;
         }
+        self.spawn_ssh(to, to.argv(), to.name.clone(), window, cx);
+    }
+
+    /// The panes of this window that forward the port.
+    fn forwarding(&self, host: &Host, forward: &str) -> Vec<PaneId> {
+        let name = forward_name(host, forward);
+        let panes = self.panes.iter();
+        let panes = panes.filter(|(_, pane)| pane.program.host.as_ref() == Some(&name));
+        panes.map(|(id, _)| *id).collect()
+    }
+
+    fn toggle_forward(
+        &mut self,
+        ToggleForward { host, forward }: &ToggleForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panes = self.forwarding(host, forward);
+        if !panes.is_empty() {
+            let request = Request::ClosePanes { panes, force: true };
+            self.client.request(request, |_| {});
+            return;
+        }
+        // The settings only have valid ones.
+        if let Some(argv) = host.forward_argv(forward) {
+            self.spawn_ssh(host, argv, forward_name(host, forward), window, cx);
+        }
+    }
+
+    /// Opens a tab for an `ssh` to the host. `name` is what the pane gets as its host.
+    fn spawn_ssh(
+        &mut self,
+        to: &Host,
+        argv: Vec<String>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let env = match to.uses_saved_password().then(|| password::environment(to)) {
             Some(Ok(env)) => env,
             Some(Err(error)) => {
@@ -1298,10 +1357,10 @@ impl Workspace {
         };
         let request = Request::SpawnPane {
             target,
-            cmd: Some(to.argv()),
+            cmd: Some(argv),
             cwd: None,
             cwd_from: None,
-            host: Some(to.name.clone()),
+            host: Some(name),
             env,
             size: INITIAL_SIZE,
         };
@@ -2438,6 +2497,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
             .on_action(cx.listener(|this, Connect(host): &Connect, window, cx| {
                 this.connect(host, window, cx);
+            }))
+            .on_action(cx.listener(|this, forward: &ToggleForward, window, cx| {
+                this.toggle_forward(forward, window, cx);
             }))
             .on_action(cx.listener(|this, node: &ConnectNode, window, cx| {
                 this.connect_node(node, window, cx);
@@ -4082,6 +4144,53 @@ exec cat
         wait_for(&workspace, cx, &[1], (0, 0));
         click("panel-files", cx);
         wait("remote-hello.txt", false, cx);
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn forwarded_ports_are_turned_on_and_off(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-forward-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Nothing answers there.
+        let settings = "[[hosts]]\nname = \"nt-ports\"\ntarget = \"me@127.0.0.1\"\nport = 1\n\
+                        forwards = [\"L 18080:localhost:80\", \"D 11080\"]\n";
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let (client, mux) = start("forward", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        click("forward-1", cx);
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        let pane = workspace.read_with(cx, |this, _| {
+            let host = &this.hosts[0];
+            assert!(this.forwarding(host, &host.forwards[0]).is_empty());
+            let panes = this.forwarding(host, &host.forwards[1]);
+            assert_eq!(panes.len(), 1);
+            assert!(this.panes[&panes[0]].program.is_forward());
+            panes[0]
+        });
+        // What went wrong stays to be read, but does not count as on.
+        wait_for_text(&client, pane, "The connection failed", cx);
+        let start = Instant::now();
+        while !workspace.read_with(cx, |this, _| this.panes[&pane].program.ssh.is_empty()) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        click("forward-1", cx);
+        wait_for(&workspace, cx, &[1], (0, 0));
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

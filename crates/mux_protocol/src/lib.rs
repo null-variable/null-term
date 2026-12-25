@@ -17,6 +17,8 @@ pub const PROTOCOL: u16 = 41;
 pub const MIN_PROTOCOL: u16 = 41;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
+/// Starts the host name of a pane that only forwards a port.
+pub const FORWARD_HOST: &str = "forward:";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub type PaneId = u64;

@@ -21,11 +21,11 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use ipc::Client;
-use mux_protocol::TELEPORT_HOST;
 use mux_protocol::{
     Event, PaneId, PaneInfo, QUICK_WINDOW, Request, SpawnTarget, Tab, WindowId, WindowMode,
     WindowState,
 };
+use mux_protocol::{FORWARD_HOST, TELEPORT_HOST};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub type Events = UnboundedReceiver<Option<Event>>;
@@ -61,6 +61,12 @@ impl Program {
     /// Whether input goes to a Teleport node, also if the user typed `tsh`.
     pub fn is_teleport(&self) -> bool {
         self.name == "tsh" || self.teleport_host().is_some()
+    }
+
+    /// Whether the pane only forwards a port, so that input is at most a password.
+    pub fn is_forward(&self) -> bool {
+        let host = self.host.as_deref();
+        host.is_some_and(|host| host.starts_with(FORWARD_HOST))
     }
 
     /// The host name of a pane that was opened for a Teleport node.

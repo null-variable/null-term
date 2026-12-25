@@ -31,6 +31,18 @@ With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and t
 
 `+` next to the hosts in the sidebar also saves FTP servers. A click on one, or `ftp:` in the command palette, shows its files in the file panel. The connection is encrypted with explicit TLS. For a server without it, choose `Connect without encryption`, or set `allow_plain_ftp = true` for the host in `config.toml`: everybody on the way can then read the password and the files, and the panel says so. The panel asks for the password unless it is saved in the keychain of the system. Without a user, like `ftp.example.com`, it logs in as `anonymous`.
 
+## Port forwarding
+
+Set `forwards` for an SSH host in `config.toml`, written like the options of `ssh`:
+
+```toml
+[[hosts]]
+name = "web"
+forwards = ["L 8080:localhost:80", "R 9000:localhost:3000", "D 1080"]
+```
+
+`L` opens a port here that leads to the host, `R` one there that leads here, and `D` a SOCKS proxy. A click in the sidebar, or `forward:` in the command palette, turns one on in a tab of its own, where `ssh` can ask for a password. Another click closes the tab. If the connection ends with an error, the dot in the sidebar turns yellow and the tab tells why.
+
 ## Theme editor
 
 `Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click.

@@ -2,7 +2,7 @@
 
 use super::{
     Connect, ConnectNode, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast,
-    ToggleFilePanel, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
+    ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
     agent_panel::agent_panel,
@@ -438,7 +438,52 @@ impl Workspace {
             .child(section("FTP", shades))
             .child(soon("ftp", "FTP servers", "FTP"))
             .child(section("Port Forward", shades))
-            .child(soon("port-forward", "Forwarded ports", "Port forwarding"))
+            .children(self.forward_items(shades))
+    }
+
+    /// A click turns one on or off.
+    fn forward_items(&self, shades: &Shades) -> Vec<AnyElement> {
+        let forwards = self.hosts.iter().flat_map(|host| {
+            let forwards = host.forwards.iter();
+            forwards.map(move |forward| (host, forward))
+        });
+        let items = forwards.enumerate().map(|(index, (host, forward))| {
+            let panes = self.forwarding(host, forward);
+            // One that failed stays open to tell why. Windows does not know which `ssh` runs.
+            let runs = |pane| cfg!(windows) || !self.panes[pane].program.ssh.is_empty();
+            let color = if panes.iter().any(runs) {
+                shades.green
+            } else if panes.is_empty() {
+                shades.dim
+            } else {
+                shades.yellow
+            };
+            let toggle = ToggleForward {
+                host: host.clone(),
+                forward: forward.clone(),
+            };
+            side_item(("forward", index), false, false, shades)
+                .debug_selector(move || format!("forward-{index}"))
+                .child(dot(color))
+                .child(
+                    text(12.5, shades.foreground, forward.clone())
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(aside(host.name.clone(), shades.muted))
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(toggle.boxed_clone(), cx);
+                })
+                .into_any_element()
+        });
+        let items: Vec<_> = items.collect();
+        if !items.is_empty() {
+            return items;
+        }
+        let none = text(12., shades.muted, "No forwarded ports")
+            .px(px(16.))
+            .py(px(4.));
+        vec![none.into_any_element()]
     }
 
     fn teleport_items(&self, shades: &Shades, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -41,6 +41,11 @@ pub struct Host {
     /// For the rules for the appearance, and to search for.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Ports that the sidebar forwards over `ssh`, written as for its options: `L 8080:localhost:80`
+    /// for a port here that leads to the host, `R 9000:localhost:3000` for one there that leads
+    /// here, and `D 1080` for a SOCKS proxy.
+    #[serde(default)]
+    pub forwards: Vec<String>,
     /// More arguments for `ssh`, from one that the user typed.
     #[serde(skip)]
     pub ssh_options: Vec<String>,
@@ -77,6 +82,7 @@ impl Host {
             allow_plain_ftp: false,
             record: false,
             tags: Vec::new(),
+            forwards: Vec::new(),
             ssh_options: Vec::new(),
             sftp_command: None,
         }
@@ -237,6 +243,20 @@ impl Host {
         argv
     }
 
+    /// The program that only forwards the port, with its arguments. `None` if `forward` is not
+    /// written as in the settings.
+    pub fn forward_argv(&self, forward: &str) -> Option<Vec<String>> {
+        let (kind, ports) = split_forward(forward)?;
+        let mut argv = self.options();
+        // Ends when it cannot do its work, rather than look as if it did.
+        for option in ["ExitOnForwardFailure=yes", "ServerAliveInterval=15"] {
+            argv.extend(["-o".into(), option.into()]);
+        }
+        argv.extend(["-N".into(), format!("-{kind}"), ports.into()]);
+        argv.push(self.target().into());
+        Some(argv)
+    }
+
     fn options(&self) -> Vec<String> {
         let mut argv = vec!["ssh".to_owned()];
         if let Some(port) = self.port {
@@ -267,6 +287,34 @@ impl Host {
         argv.extend(command);
         argv
     }
+}
+
+/// The option of `ssh` and its value.
+fn split_forward(forward: &str) -> Option<(&str, &str)> {
+    let (kind, ports) = forward.split_once(' ')?;
+    if ports.contains(|char: char| char.is_whitespace() || char.is_control()) {
+        return None;
+    }
+    // The colons of an IPv6 address are in brackets.
+    let mut is_address = false;
+    let parts = ports.split(|char| {
+        match char {
+            '[' => is_address = true,
+            ']' => is_address = false,
+            _ => {}
+        }
+        char == ':' && !is_address
+    });
+    let parts: Vec<_> = parts.collect();
+    let is_port = |port: &str| port.parse::<NonZeroU16>().is_ok();
+    let is_valid = match (kind, &*parts) {
+        ("D", [port] | [_, port]) => is_port(port),
+        ("L" | "R", [from, host, to] | [_, from, host, to]) => {
+            is_port(from) && !host.is_empty() && is_port(to)
+        }
+        _ => false,
+    };
+    is_valid.then_some((kind, ports))
 }
 
 /// Whether what `-o` sets would get in the way of another connection to the host.
@@ -319,7 +367,26 @@ pub(crate) fn check(hosts: &[Host]) -> Result<(), String> {
         if has_blank_command {
             return Err(format!("{FILE}: the host \"{name}\" has no valid command"));
         }
+        let mut forwards = HashSet::new();
+        for forward in &host.forwards {
+            if split_forward(forward).is_none() {
+                return Err(format!(
+                    "{FILE}: \"{forward}\" of the host \"{name}\" is not like \"L 8080:localhost:80\", \
+                     \"R 9000:localhost:3000\" or \"D 1080\""
+                ));
+            }
+            if !forwards.insert(forward) {
+                return Err(format!(
+                    "{FILE}: the host \"{name}\" has \"{forward}\" twice"
+                ));
+            }
+        }
         match host.kind {
+            HostKind::Ftp if !host.forwards.is_empty() => {
+                return Err(format!(
+                    "{FILE}: the host \"{name}\" is for FTP, which cannot forward ports"
+                ));
+            }
             HostKind::Ssh if host.allow_plain_ftp => {
                 return Err(format!(
                     "{FILE}: the host \"{name}\" needs kind = \"ftp\" for allow_plain_ftp"

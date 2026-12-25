@@ -14,7 +14,7 @@ use terminal_view::TextInput;
 
 pub enum HostFormEvent {
     /// The host is saved, and the user wants to use it now.
-    Connect(Host),
+    Connect(Box<Host>),
     Close,
 }
 
@@ -120,6 +120,9 @@ impl HostForm {
         host.allow_plain_ftp = is_ftp && self.plain_ftp;
         host.identity_file = (!is_ftp && !key.is_empty()).then_some(key);
         host.command = host.command.filter(|_| !is_ftp);
+        if is_ftp {
+            host.forwards.clear();
+        }
         host.save_password = self.save_password && !host.danger;
         let is_kept = (self.old.as_ref())
             .is_some_and(|old| old.uses_saved_password() && old.address() == host.address());
@@ -176,7 +179,7 @@ impl HostForm {
 
     fn finish(&mut self, host: Host, connect: bool, cx: &mut Context<Self>) {
         cx.emit(if connect {
-            HostFormEvent::Connect(host)
+            HostFormEvent::Connect(Box::new(host))
         } else {
             HostFormEvent::Close
         });

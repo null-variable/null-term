@@ -1289,6 +1289,7 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         allow_plain_ftp,
         record,
         tags,
+        forwards,
         ssh_options: _,
         sftp_command: _,
     } = host;
@@ -1308,6 +1309,10 @@ fn fill_host(table: &mut dyn TableLike, host: &Host) {
         (
             "tags",
             (!tags.is_empty()).then(|| Array::from_iter(tags).into()),
+        ),
+        (
+            "forwards",
+            (!forwards.is_empty()).then(|| Array::from_iter(forwards).into()),
         ),
     ];
     for (key, value) in values {
@@ -2090,6 +2095,44 @@ mod tests {
         assert_eq!(host.query_argv(), ["ssh", "-p", "2222", "-G", "web"]);
         host.danger = true;
         assert!(!host.uses_saved_password());
+    }
+
+    #[test]
+    fn hosts_forward_ports() {
+        let mut host = Host::named("web".into());
+        host.port = std::num::NonZeroU16::new(2222);
+        host.forwards = [
+            "L 8080:localhost:80",
+            "L [::1]:8081:[fe80::1]:80",
+            "R 9000:localhost:3000",
+            "D 1080",
+        ]
+        .map(String::from)
+        .into();
+        let text = with_host("", &host, None).unwrap();
+        assert_eq!(resolve(&text, Path::new("")).unwrap().hosts, [host.clone()]);
+        let argv = host.forward_argv(&host.forwards[0]).unwrap();
+        assert_eq!(argv[..3], ["ssh", "-p", "2222"]);
+        assert_eq!(
+            argv[argv.len() - 4..],
+            ["-N", "-L", "8080:localhost:80", "web"]
+        );
+        // A session on the host does not take the ports.
+        assert_eq!(host.argv(), ["ssh", "-p", "2222", "web"]);
+        for wrong in [
+            "forwards = ['8080:localhost:80']",
+            "forwards = ['X 8080:localhost:80']",
+            "forwards = ['L 8080']",
+            "forwards = ['L 0:localhost:80']",
+            "forwards = ['L 8080::80']",
+            "forwards = ['D 1080 -v']",
+            "forwards = ['D 70000']",
+            "forwards = ['D 1080', 'D 1080']",
+            "kind = 'ftp'\nforwards = ['D 1080']",
+        ] {
+            let text = format!("[[hosts]]\nname = 'a'\n{wrong}");
+            assert!(resolve(&text, Path::new("")).is_err(), "{wrong}");
+        }
     }
 
     #[test]
