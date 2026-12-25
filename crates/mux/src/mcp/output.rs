@@ -1,7 +1,7 @@
 //! Makes terminal text fit to hand to an agent.
 
 use regex::{Captures, Regex};
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 const MAX_BYTES: usize = 64 * 1024;
 const MASK: &str = "[masked]";
@@ -28,6 +28,15 @@ static SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("the pattern is valid")
 });
+
+/// Where `mask` would change the text.
+pub fn secrets(text: &str) -> impl Iterator<Item = Range<usize>> {
+    SECRETS.captures_iter(text).map(|found| {
+        let all = found.get_match();
+        let start = found.name("keep").map_or(all.start(), |kept| kept.end());
+        start..all.end()
+    })
+}
 
 pub fn mask(text: &str) -> String {
     let masked = SECRETS.replace_all(text, |found: &Captures| {

@@ -14,7 +14,7 @@ mod permission;
 mod recording;
 mod send;
 
-pub use recording::recordings;
+pub use recording::{export_recording, recordings};
 
 use ipc::{Listener, Stream};
 use mux_protocol::{

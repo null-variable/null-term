@@ -31,7 +31,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 49] = [
+const COMMANDS: [(&str, &str); 50] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -56,6 +56,7 @@ const COMMANDS: [(&str, &str); 49] = [
     ),
     ("pane::record", "Pane: Start or Stop Recording"),
     ("recording::play", "Recording: Play"),
+    ("recording::export", "Recording: Export without Secrets"),
     ("pane::focus_left", "Pane: Focus Left"),
     ("pane::focus_right", "Pane: Focus Right"),
     ("pane::focus_up", "Pane: Focus Up"),
@@ -194,6 +195,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "pane::broadcast_select" => Box::new(SelectForBroadcast),
         "pane::record" => Box::new(ToggleRecording),
         "recording::play" => Box::new(ChooseRecording),
+        "recording::export" => Box::new(ChooseExport),
         "pane::focus_left" => Box::new(FocusLeft),
         "pane::focus_right" => Box::new(FocusRight),
         "pane::focus_up" => Box::new(FocusUp),

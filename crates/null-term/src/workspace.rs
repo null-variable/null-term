@@ -69,6 +69,7 @@ actions!(
         SelectForBroadcast,
         ToggleRecording,
         ChooseRecording,
+        ChooseExport,
         ToggleQuickTerminal,
         TogglePalette,
         SelectTheme,
@@ -127,6 +128,10 @@ struct LaunchAgent {
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 struct PlayRecording(PathBuf);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct ExportRecording(PathBuf);
 
 /// Sends the selection or the last command of the focused pane to the agent in this one.
 #[derive(Clone, PartialEq, Action)]
@@ -667,7 +672,13 @@ impl Workspace {
         .detach();
     }
 
-    fn choose_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_recording(
+        &mut self,
+        prompt: &'static str,
+        action: fn(PathBuf) -> Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let files = ipc::socket_path().and_then(|socket| mux::recordings(&socket));
         let files = files.unwrap_or_else(|error| {
             eprintln!("could not list the recordings: {error}");
@@ -676,14 +687,49 @@ impl Workspace {
         let choices = files.into_iter().map(|(ended, file)| {
             let ended = ended.to_zoned_datetime(jiff::tz::TimeZone::system());
             let title = ended.strftime("%b %-d, %Y %H:%M:%S").to_string();
-            (title, Box::new(PlayRecording(file)) as Box<dyn Action>)
+            (title, action(file))
         });
         let choices = choices.collect();
         self.open_palette(
-            |cx| Palette::choose("Play a recording", "Recordings", choices, cx),
+            |cx| Palette::choose(prompt, "Recordings", choices, cx),
             window,
             cx,
         );
+    }
+
+    fn export_recording(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let file = file.to_owned();
+        let name = file.file_name().map(|name| name.to_string_lossy());
+        let home = std::env::home_dir().unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&home, name.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(chosen) = chosen.await else { return };
+            let result = match chosen {
+                Ok(None) => return,
+                Ok(Some(to)) => {
+                    let export = async move { mux::export_recording(&file, &to) };
+                    let exported = cx.background_executor().spawn(export).await;
+                    exported.map_err(|error| error.to_string())
+                }
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let _ = this.update_in(cx, |_, window, cx| {
+                let (level, title, detail) = match &result {
+                    Ok(()) => (
+                        PromptLevel::Info,
+                        "The recording is exported",
+                        "Known kinds of secrets are masked. Watch it once before you share it.",
+                    ),
+                    Err(error) => (
+                        PromptLevel::Warning,
+                        "Could not export the recording",
+                        error.as_str(),
+                    ),
+                };
+                drop(window.prompt(level, title, Some(detail), &["OK"], cx));
+            });
+        })
+        .detach();
     }
 
     fn play_recording(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -2396,8 +2442,18 @@ impl Render for Workspace {
                 this.toggle_recording(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ChooseRecording, window, cx| {
-                this.choose_recording(window, cx);
+                let play = |file| Box::new(PlayRecording(file)) as Box<dyn Action>;
+                this.choose_recording("Play a recording", play, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ChooseExport, window, cx| {
+                let export = |file| Box::new(ExportRecording(file)) as Box<dyn Action>;
+                this.choose_recording("Export a recording", export, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, recording: &ExportRecording, window, cx| {
+                    this.export_recording(&recording.0, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, recording: &PlayRecording, window, cx| {
                 this.play_recording(&recording.0, window, cx);
             }))
@@ -3621,6 +3677,24 @@ exec cat
         cx.simulate_click(bounds.center(), Modifiers::none());
         wait_for_file(false, cx);
         assert!(cx.debug_bounds("status-recording").is_none());
+
+        let mut recording = std::fs::read_to_string(&file).unwrap();
+        recording += "[99.0,\"o\",\"TOKEN=abc\"]\n";
+        std::fs::write(&file, recording).unwrap();
+        let exported = file.with_file_name("exported.cast");
+        cx.dispatch_action(ExportRecording(file.clone()));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(exported.clone()));
+        let start = Instant::now();
+        while !cx.has_pending_prompt() {
+            assert!(start.elapsed() < PATIENCE, "the export did not end");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        cx.simulate_prompt_answer("OK");
+        let text = std::fs::read_to_string(&exported).unwrap();
+        assert!(text.contains("TOKEN=***"), "{text}");
+        assert!(!text.contains("abc"), "{text}");
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

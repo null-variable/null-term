@@ -1,6 +1,10 @@
 //! Keeps what a pane shows in a file: asciicast v2, with a marker where a shell command ended.
 //! What the user types is only in there as far as programs show it.
 
+mod export;
+
+pub use export::export_recording;
+
 use crate::{Mux, io_error, pane::Pane};
 use jiff::{SignedDuration, Timestamp};
 use mux_protocol::{Event, GridSize, MuxError};

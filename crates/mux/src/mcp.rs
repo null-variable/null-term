@@ -8,7 +8,7 @@ mod watch;
 mod worktree;
 
 pub use control::check_open;
-pub use output::{mask, shorten};
+pub use output::{mask, secrets, shorten};
 
 use crate::{
     Mux, NewPane, agent_status,
