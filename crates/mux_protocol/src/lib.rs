@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 41;
-pub const MIN_PROTOCOL: u16 = 41;
+pub const PROTOCOL: u16 = 42;
+pub const MIN_PROTOCOL: u16 = 42;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -144,6 +144,12 @@ pub enum Request {
         /// Without it, the last command that ended, with its output.
         range: Option<TextRange>,
         to: PaneId,
+    },
+    /// Types the user's answer into the agent in a pane and submits it. Fails if no agent is ready
+    /// for text there.
+    ReplyToAgent {
+        pane: PaneId,
+        text: String,
     },
     /// Finds up to 1000 matches in the scrollback and on the screen, nearest first: those that
     /// start at `from` or later, or going backward those that start before it. Other requests are

@@ -756,6 +756,10 @@ impl Mux {
                 self.send_to_agent(from, range, to)?;
                 Ok(Response::Ok)
             }
+            Request::ReplyToAgent { pane, text } => {
+                self.reply_to_agent(pane, &text)?;
+                Ok(Response::Ok)
+            }
             Request::Recording(RecordingRequest::Start { pane }) => {
                 let target = self.pane(pane)?;
                 self.start_recording(&target)?;

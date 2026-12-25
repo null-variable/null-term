@@ -77,7 +77,7 @@ command = "ping -c 3 {{host}}"
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.
 
-When an agent asks for permission while another app is in front, the system notification has buttons to allow it once or deny it. Requests that are too long to show in full, or that need a decision every time, can only be allowed in the app.
+When an agent asks for permission while another app is in front, the system notification has buttons to allow it once or deny it. Requests that are too long to show in full, or that need a decision every time, can only be allowed in the app. On macOS, the notification of an agent that is done or needs input also has a Reply button, which sends your message to the agent.
 
 `null-term mcp install claude` or `null-term mcp install codex` adds the MCP server to the settings of that agent. It works for agents that run in a pane of null-term. `null-term mcp install cursor` does the same for Cursor, which runs outside of it, once you allow that in the app; `null-term mcp clients` lists such agents and `null-term mcp unpair cursor` ends it, as does Settings > MCP · Permissions. Reading other panes and running commands asks you first, unless `[mcp]` in `config.toml` says otherwise. `mux.audit.log` in `~/.local/state/null-term` (`%LOCALAPPDATA%\null-term` on Windows) lists what agents did in the last 30 days.
 

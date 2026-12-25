@@ -1,5 +1,5 @@
 {
-  "protocol": 41,
+  "protocol": 42,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -608,6 +608,33 @@
             },
             "required": [
               "SendToAgent"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Types the user's answer into the agent in a pane and submits it. Fails if no agent is ready\nfor text there.",
+            "type": "object",
+            "properties": {
+              "ReplyToAgent": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "ReplyToAgent"
             ],
             "additionalProperties": false
           },

@@ -698,7 +698,7 @@ fn the_last_command_is_typed_into_an_agent() {
 
     let open = |state: &str, modes: &str| {
         let script = format!(
-            "stty -echo -icanon; printf '\\033]7501;state={state}:app=demo\\007{modes}ready'; \
+            "stty -echo -icanon -icrnl; printf '\\033]7501;state={state}:app=demo\\007{modes}ready'; \
              exec cat -v"
         );
         let pane = spawn(&client, &["/bin/sh", "-c", &script]);
@@ -721,6 +721,18 @@ fn the_last_command_is_typed_into_an_agent() {
     wait_for_text(&client, agent, "(exit code 2)^[[201~");
     wait_for_text(&client, agent, "^[[200~$ make");
     wait_for_text(&client, agent, "broken");
+
+    let reply = |pane, text: &str| {
+        let text = text.into();
+        client.call(Request::ReplyToAgent { pane, text })
+    };
+    for pane in [plain, unready, asking] {
+        assert!(reply(pane, "yes").is_err());
+    }
+    let agent = open("idle", "\\033[?2004h");
+    assert!(reply(agent, " \n").is_err(), "there is no text");
+    assert_eq!(reply(agent, "yes\x1b[201~\r").unwrap(), Response::Ok);
+    wait_for_text(&client, agent, "^[[200~yes[201~^[[201~^M");
 }
 
 #[test]

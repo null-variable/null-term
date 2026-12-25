@@ -33,6 +33,19 @@ impl Mux {
             return Err(busy("there is no text to send"));
         }
 
+        self.paste_to_agent(to, &text, "")
+    }
+
+    /// The user wrote the text without seeing the pane, so it must not answer anything else.
+    pub(crate) fn reply_to_agent(&self, to: PaneId, text: &str) -> Result<(), MuxError> {
+        let text = without_keys(text);
+        if text.is_empty() {
+            return Err(busy("there is no text to send"));
+        }
+        self.paste_to_agent(to, &text, "\r")
+    }
+
+    fn paste_to_agent(&self, to: PaneId, text: &str, end: &str) -> Result<(), MuxError> {
         let target = self.pane(to)?;
         check_open(&target)?;
         let status = agent_status(&target.activity.lock().unwrap());
@@ -48,7 +61,8 @@ impl Mux {
         if !target.term.lock().modes().bracketed_paste {
             return Err(busy("the agent is not ready for pasted text"));
         }
-        self.input(&target, format!("\x1b[200~{text}\x1b[201~").into_bytes());
+        let data = format!("\x1b[200~{text}\x1b[201~{end}");
+        self.input(&target, data.into_bytes());
         Ok(())
     }
 }
@@ -75,11 +89,15 @@ fn describe(command: &str, exit_code: Option<i64>, output: &str) -> String {
     parts.join("\n")
 }
 
-/// Without secrets, and without what could act like a key or end the paste early.
+/// Also without secrets.
 fn fit(text: &str) -> String {
+    shorten(&mask(&without_keys(text)))
+}
+
+/// Without what could act like a key or end the paste early.
+fn without_keys(text: &str) -> String {
     let is_kept = |char: &char| !char.is_control() || matches!(char, '\n' | '\t');
-    let text: String = text.trim_end().chars().filter(is_kept).collect();
-    shorten(&mask(&text))
+    text.trim_end().chars().filter(is_kept).collect()
 }
 
 #[cfg(test)]

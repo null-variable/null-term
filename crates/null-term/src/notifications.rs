@@ -1,5 +1,8 @@
 //! Shows the system's notifications and brings their pane to the front when clicked.
 
+#[cfg(target_os = "macos")]
+mod reply;
+
 use crate::{
     permissions,
     quick::{self, Order},
@@ -23,6 +26,8 @@ const DENY: &str = "deny";
 /// Call before opening windows.
 pub fn init(client: Arc<Client>, cx: &mut App) {
     cx.set_app_identity(APP_ID, "null-term");
+    #[cfg(target_os = "macos")]
+    let replying = client.clone();
     cx.on_system_notification_response(move |response, cx| {
         if let Some(id) = response.tag.strip_prefix(PERMISSION) {
             let Ok(id) = id.parse() else { return };
@@ -43,6 +48,8 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
             Err(_) => cx.activate(true),
         }
     });
+    #[cfg(target_os = "macos")]
+    reply::init(replying, cx);
 }
 
 /// None if the user has to look at the request in the app. Systems may offer the buttons on the
@@ -135,10 +142,15 @@ pub fn show(event: &Event, pane_title: &str, cx: &App) {
                 (pane.unwrap_or_default().into(), Vec::new())
             }
         };
+        let (title, body) = (shorten(&title), shorten(&body));
+        #[cfg(target_os = "macos")]
+        if reply::is_wanted(event) && reply::show(&tag, &title, &body, cx) {
+            return;
+        }
         cx.show_system_notification(SystemNotification {
             tag,
-            title: shorten(&title).into(),
-            body: shorten(&body).into(),
+            title: title.into(),
+            body: body.into(),
             actions,
         });
     }
