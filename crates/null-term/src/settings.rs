@@ -345,6 +345,11 @@ pub fn is_dangerous(program: &Program, cx: &App) -> bool {
     host(program, cx).is_some_and(|host| host.danger)
 }
 
+pub fn snippets(cx: &App) -> &[config::Snippet] {
+    cx.try_global::<Settings>()
+        .map_or(&[], |settings| &settings.config.snippets)
+}
+
 /// The hosts to connect to, with those that `ssh` knows now.
 pub fn hosts(cx: &App) -> Vec<Host> {
     cx.try_global::<Settings>()

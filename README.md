@@ -43,6 +43,18 @@ forwards = ["L 8080:localhost:80", "R 9000:localhost:3000", "D 1080"]
 
 `L` opens a port here that leads to the host, `R` one there that leads here, and `D` a SOCKS proxy. A click in the sidebar, or `forward:` in the command palette, turns one on in a tab of its own, where `ssh` can ask for a password. Another click closes the tab. If the connection ends with an error, the dot in the sidebar turns yellow and the tab tells why.
 
+## Snippets
+
+Save commands that you use often in `config.toml`:
+
+```toml
+[[snippets]]
+name = "ping"
+command = "ping -c 3 {{host}}"
+```
+
+`snippet:` in the command palette types one at the prompt, and you press Enter to run it. `{{host}}` becomes the host of the pane, or `localhost`. With broadcast input on, each of its panes gets the command for its own host.
+
 ## Theme editor
 
 `Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click.

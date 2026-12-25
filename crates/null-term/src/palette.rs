@@ -5,7 +5,7 @@ use crate::{
     chrome::{Shades, badge, button, main_button, not_ready, section, text},
     keymap, settings,
     teleport::{self, Node},
-    workspace::{Connect, ConnectNode, ToggleForward},
+    workspace::{Connect, ConnectNode, InsertSnippet, ToggleForward},
 };
 use config::{Host, HostKind};
 use gpui::{
@@ -46,6 +46,10 @@ impl EventEmitter<PaletteEvent> for Palette {}
 impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
+        entries.extend(settings::snippets(cx).iter().map(|snippet| Entry {
+            title: format!("snippet: {}", snippet.name).into(),
+            action: Some(Box::new(InsertSnippet(snippet.command.clone()))),
+        }));
         let hosts = settings::hosts(cx);
         let forwards: Vec<_> = hosts.iter().flat_map(toggle_forwards).collect();
         entries.extend(hosts.into_iter().map(connect));

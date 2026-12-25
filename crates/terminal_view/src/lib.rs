@@ -785,6 +785,15 @@ impl TerminalView {
         });
     }
 
+    /// Types a command here, but not in the peers. The user looks at it and presses Enter.
+    pub fn type_command(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_type(window, cx)
+            && let Some(data) = input::command(text, self.grid.modes)
+        {
+            self.send_input(data, cx);
+        }
+    }
+
     fn copy_selection(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         self.take_selected(cx, |text, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text));

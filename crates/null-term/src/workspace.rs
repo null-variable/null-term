@@ -105,6 +105,11 @@ pub struct Unpair(pub String);
 #[action(namespace = workspace, no_json)]
 pub struct Connect(pub Host);
 
+/// Types the command of a snippet, also in the panes that share their input.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct InsertSnippet(pub String);
+
 /// Opens a tab that forwards the port over the host, or closes the one that does.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -1308,6 +1313,43 @@ impl Workspace {
         self.spawn_ssh(to, to.argv(), to.name.clone(), window, cx);
     }
 
+    /// Each pane gets the command for its own host.
+    fn insert_snippet(&self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let mut panes = self.broadcast_targets(tab, cx);
+        if !panes.contains(&tab.focused) {
+            panes = vec![tab.focused];
+        }
+        for pane in panes.iter().filter_map(|id| self.panes.get(id)) {
+            if pane.program.is_forward() {
+                continue;
+            }
+            let server = self.server(&pane.program);
+            // Only fails for zeros, which no name has.
+            let server = shlex::try_quote(&server).unwrap_or_default();
+            let command = command.replace("{{host}}", &server);
+            pane.view
+                .update(cx, |view, cx| view.type_command(&command, window, cx));
+        }
+    }
+
+    /// The name of the computer that input for the program goes to.
+    fn server(&self, program: &Program) -> String {
+        let hop = program.ssh.iter().rev();
+        let hop = hop.filter_map(|args| Host::of_ssh(args, None)).next();
+        let name = program.host.as_deref();
+        if let Some((_, _, node)) = name.and_then(teleport::split_host_name) {
+            return node.into();
+        }
+        let known = self.hosts.iter().find(|host| Some(&*host.name) == name);
+        match hop.as_ref().or(known) {
+            Some(host) => host.server().into(),
+            None => name.unwrap_or("localhost").into(),
+        }
+    }
+
     /// The panes of this window that forward the port.
     fn forwarding(&self, host: &Host, forward: &str) -> Vec<PaneId> {
         let name = forward_name(host, forward);
@@ -2498,6 +2540,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, Connect(host): &Connect, window, cx| {
                 this.connect(host, window, cx);
             }))
+            .on_action(cx.listener(|this, snippet: &InsertSnippet, window, cx| {
+                this.insert_snippet(&snippet.0, window, cx);
+            }))
             .on_action(cx.listener(|this, forward: &ToggleForward, window, cx| {
                 this.toggle_forward(forward, window, cx);
             }))
@@ -3544,6 +3589,11 @@ mod tests {
         for pane in [from, peer] {
             wait_for_text(&client, pane, "typedpasted", cx);
         }
+        cx.simulate_keystrokes("enter");
+        cx.dispatch_action(InsertSnippet("to-{{host}}".into()));
+        for pane in [from, peer] {
+            wait_for_text(&client, pane, "to-localhost", cx);
+        }
         let text = screen_after(danger, "m1", cx);
         assert!(
             !text.contains("typed") && !text.contains("pasted"),
@@ -3557,6 +3607,8 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("only");
         wait_for_text(&client, danger, "only", cx);
+        cx.dispatch_action(InsertSnippet("-{{host}}".into()));
+        wait_for_text(&client, danger, "only-nt-web", cx);
         let text = screen_after(peer, "m2", cx);
         assert!(!text.contains("only"), "{text}");
 

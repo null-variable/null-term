@@ -876,11 +876,39 @@ pub struct Config {
     pub recording: Recording,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
+    pub snippets: Vec<Snippet>,
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
     pub confirm_paste: ConfirmPaste,
     /// The defaults, then the user's. Later ones win.
     pub keybindings: Vec<KeyBinding>,
+}
+
+/// A command that the command palette types at the prompt, without running it.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Snippet {
+    pub name: String,
+    /// One line. `{{host}}` becomes the host of the pane, or `localhost`.
+    pub command: String,
+}
+
+fn check_snippets(snippets: &[Snippet]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for Snippet { name, command } in snippets {
+        if name.trim().is_empty() || !names.insert(name) {
+            return Err(format!(
+                "{FILE}: every snippet needs a name of its own, unlike \"{name}\""
+            ));
+        }
+        // A line break would run the command.
+        if command.trim().is_empty() || command.contains(char::is_control) {
+            return Err(format!(
+                "{FILE}: the command of the snippet \"{name}\" must be one line"
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Default for Config {
@@ -903,6 +931,7 @@ struct ConfigFile {
     teleport: Teleport,
     recording: Recording,
     hosts: Vec<Host>,
+    snippets: Vec<Snippet>,
     keys: KeysTable,
     /// Win over the default ones.
     #[schemars(with = "Vec<KeyBindingTable>")]
@@ -1512,6 +1541,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
     let (dark, light) = looks.outside();
     let terminal = terminal(file.terminal)?;
     hosts::check(&file.hosts)?;
+    check_snippets(&file.snippets)?;
     if !APPROVAL_TIMEOUTS.contains(&file.mcp.approval_timeout_seconds) {
         let (start, end) = APPROVAL_TIMEOUTS.into_inner();
         return Err(format!(
@@ -1552,6 +1582,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         teleport: file.teleport,
         recording: file.recording,
         hosts: file.hosts,
+        snippets: file.snippets,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
         keybindings,
@@ -2095,6 +2126,21 @@ mod tests {
         assert_eq!(host.query_argv(), ["ssh", "-p", "2222", "-G", "web"]);
         host.danger = true;
         assert!(!host.uses_saved_password());
+    }
+
+    #[test]
+    fn snippets_are_one_line_with_a_name() {
+        let text = "[[snippets]]\nname = 'ping'\ncommand = 'ping {{host}}'";
+        let snippets = resolve(text, Path::new("")).unwrap().snippets;
+        assert_eq!(snippets[0].command, "ping {{host}}");
+        for wrong in [
+            format!("{text}\n{text}"),
+            "[[snippets]]\nname = ''\ncommand = 'ls'".into(),
+            "[[snippets]]\nname = 'a'\ncommand = ' '".into(),
+            "[[snippets]]\nname = 'a'\ncommand = \"ls\\n\"".into(),
+        ] {
+            assert!(resolve(&wrong, Path::new("")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

@@ -198,6 +198,12 @@ impl Host {
         self.target.as_deref().unwrap_or(&self.name)
     }
 
+    /// The target without the user.
+    pub fn server(&self) -> &str {
+        let target = self.target();
+        target.rsplit_once('@').map_or(target, |(_, server)| server)
+    }
+
     pub fn uses_saved_password(&self) -> bool {
         self.save_password && !self.danger
     }
