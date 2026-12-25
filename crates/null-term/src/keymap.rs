@@ -31,7 +31,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 50] = [
+const COMMANDS: [(&str, &str); 51] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -54,6 +54,7 @@ const COMMANDS: [(&str, &str); 50] = [
         "pane::broadcast_select",
         "Pane: Add to or Remove from Broadcast",
     ),
+    ("pane::broadcast_tag", "Pane: Broadcast to Hosts by Tag"),
     ("pane::record", "Pane: Start or Stop Recording"),
     ("recording::play", "Recording: Play"),
     ("recording::export", "Recording: Export without Secrets"),
@@ -193,6 +194,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "pane::move_to_new_window" => Box::new(MoveToNewWindow),
         "pane::broadcast" => Box::new(ToggleBroadcast),
         "pane::broadcast_select" => Box::new(SelectForBroadcast),
+        "pane::broadcast_tag" => Box::new(ChooseBroadcastTag),
         "pane::record" => Box::new(ToggleRecording),
         "recording::play" => Box::new(ChooseRecording),
         "recording::export" => Box::new(ChooseExport),

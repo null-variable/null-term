@@ -21,7 +21,7 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 ## Broadcast input
 
-`Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.
+`Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead, and `Pane: Broadcast to Hosts by Tag` those in the tab whose host has a tag that you choose. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.
 
 ## Teleport
 

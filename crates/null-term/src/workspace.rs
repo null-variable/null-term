@@ -67,6 +67,7 @@ actions!(
         MoveToNewWindow,
         ToggleBroadcast,
         SelectForBroadcast,
+        ChooseBroadcastTag,
         ToggleRecording,
         ChooseRecording,
         ChooseExport,
@@ -128,6 +129,11 @@ struct LaunchAgent {
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 struct PlayRecording(PathBuf);
+
+/// Broadcasts to the panes of the tab whose hosts have this tag.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct BroadcastToTag(String);
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -807,6 +813,50 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The panes of the tab that a broadcast by tag may reach, with the tags of their hosts.
+    fn tagged_panes(&self, cx: &App) -> Vec<(PaneId, Vec<String>)> {
+        let panes = self.tabs.active().map(|tab| tab.layout.panes());
+        let tagged = panes.into_iter().flatten().filter_map(|id| {
+            let program = &self.panes.get(&id)?.program;
+            let is_open = !program.is_teleport() && !settings::is_dangerous(program, cx);
+            is_open.then(|| (id, settings::host_tags(program, cx).to_vec()))
+        });
+        tagged.collect()
+    }
+
+    fn choose_broadcast_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tagged = self.tagged_panes(cx).into_iter();
+        let tags: std::collections::BTreeSet<_> = tagged.flat_map(|(_, tags)| tags).collect();
+        let choices = tags.into_iter().map(|tag| {
+            let action: Box<dyn Action> = Box::new(BroadcastToTag(tag.clone()));
+            (tag, action)
+        });
+        let choices = choices.collect();
+        self.open_palette(
+            |cx| Palette::choose("Broadcast to hosts with a tag", "Tags in Tab", choices, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn broadcast_to_tag(&mut self, tag: &String, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.active().map(|tab| tab.id) else {
+            return;
+        };
+        let tagged = self.tagged_panes(cx).into_iter();
+        let chosen: Vec<_> = tagged
+            .filter(|(_, tags)| tags.contains(tag))
+            .map(|(id, _)| id)
+            .collect();
+        self.broadcast = (!chosen.is_empty()).then_some(Broadcast {
+            tab,
+            chosen: Some(chosen),
+            agreed: Vec::new(),
+        });
+        self.apply_looks(cx);
+        cx.notify();
     }
 
     /// Takes the pane out of the broadcast in its tab, or adds it.
@@ -2438,6 +2488,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectForBroadcast, window, cx| {
                 this.select_for_broadcast(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ChooseBroadcastTag, window, cx| {
+                this.choose_broadcast_tag(window, cx);
+            }))
+            .on_action(cx.listener(|this, tag: &BroadcastToTag, _, cx| {
+                this.broadcast_to_tag(&tag.0, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleRecording, window, cx| {
                 this.toggle_recording(window, cx);
             }))
@@ -3356,7 +3412,8 @@ mod tests {
     fn broadcast_input_skips_dangerous_hosts(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("nt-broadcast-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let settings = "[[hosts]]\nname = \"nt-web\"\ndanger = true\n";
+        let settings = "[[hosts]]\nname = \"nt-web\"\ndanger = true\ntags = [\"db\", \"live\"]\n\
+                        [[hosts]]\nname = \"nt-db\"\ntags = [\"db\"]\n";
         std::fs::write(dir.join("config.toml"), settings).unwrap();
         let (client, mux) = start("broadcast", cx);
         cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
@@ -3451,7 +3508,7 @@ mod tests {
         assert!(!text.contains("alone"), "{text}");
 
         // Only the chosen panes of the tab, which a dangerous one cannot become.
-        let third = spawn(beside(SplitDir::Right), None);
+        let third = spawn(beside(SplitDir::Right), Some("nt-db"));
         let start = Instant::now();
         while !workspace.read_with(cx, |this, _| this.panes.contains_key(&third)) {
             assert!(start.elapsed() < PATIENCE, "the pane did not arrive");
@@ -3483,6 +3540,21 @@ mod tests {
             cx.run_until_parked();
         }
         assert!(cx.debug_bounds("status-broadcast").is_none());
+
+        // By tag, which does not reach the dangerous host either.
+        for (tag, expected) in [("db", vec![third]), ("live", vec![])] {
+            cx.dispatch_action(BroadcastToTag(tag.into()));
+            cx.run_until_parked();
+            let targets = workspace.read_with(cx, |this, cx| {
+                this.broadcast_targets(this.tabs.active().unwrap(), cx)
+            });
+            assert_eq!(targets, expected, "{tag}");
+        }
+        cx.dispatch_action(ChooseBroadcastTag);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-broadcast").is_some());
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

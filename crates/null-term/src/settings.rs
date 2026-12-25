@@ -326,7 +326,7 @@ pub fn look(focused: bool, program: &Program, cx: &App) -> Appearance {
         process: &program.name,
         cwd: program.cwd.as_deref(),
         host: program.host.as_deref(),
-        host_tags: host(program, cx).map_or(&[], |host| &host.tags),
+        host_tags: host_tags(program, cx),
     })
 }
 
@@ -335,6 +335,10 @@ fn host<'a>(program: &Program, cx: &'a App) -> Option<&'a Host> {
     let name = program.host.as_ref()?;
     let hosts = &cx.try_global::<Settings>()?.config.hosts;
     hosts.iter().find(|host| host.name == *name)
+}
+
+pub fn host_tags<'a>(program: &Program, cx: &'a App) -> &'a [String] {
+    host(program, cx).map_or(&[], |host| &host.tags)
 }
 
 pub fn is_dangerous(program: &Program, cx: &App) -> bool {
