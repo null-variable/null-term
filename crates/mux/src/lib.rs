@@ -73,6 +73,8 @@ struct State {
     /// Cancelled once the user takes back what a client of this name was allowed.
     paired: HashMap<String, CancellationToken>,
     files: files::Files,
+    /// The tokens of panes whose program may run already, but which are not in `panes` yet.
+    starting: Vec<String>,
     stopping: bool,
 }
 
@@ -852,7 +854,7 @@ impl Mux {
         ));
         let origin = pane::Origin {
             id,
-            token,
+            token: token.clone(),
             is_shell: matches!(run, Run::Shell),
             host,
             stays: matches!(run, Run::Script(_)),
@@ -865,8 +867,14 @@ impl Mux {
                 scripts: self.scripts.as_deref().filter(|_| integrates),
             },
         };
-        let pty = pty::spawn(program, cwd, &env, size).map_err(io_error)?;
-        Pane::start(self, origin, pty, size, target);
+        self.state.lock().unwrap().starting.push(token.clone());
+        let started = pty::spawn(program, cwd, &env, size)
+            .map(|pty| Pane::start(self, origin, pty, size, target));
+        let mut state = self.state.lock().unwrap();
+        state.starting.retain(|other| *other != token);
+        drop(state);
+        self.changed.notify_all();
+        started.map_err(io_error)?;
         Ok(id)
     }
 
@@ -877,7 +885,10 @@ impl Mux {
                 reason: "MCP bridges can only open MCP".into(),
             });
         };
-        let mut state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap();
+        // A program can get here before its pane is in the state.
+        let is_starting = |state: &mut State| state.starting.contains(&token);
+        let mut state = self.changed.wait_while(state, is_starting).unwrap();
         if !state.settings.mcp.enabled {
             return Err(mcp::disabled());
         }
