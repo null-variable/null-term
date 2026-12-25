@@ -65,6 +65,7 @@ actions!(
         FocusDown,
         MoveToNewWindow,
         ToggleBroadcast,
+        SelectForBroadcast,
         ToggleRecording,
         ChooseRecording,
         ToggleQuickTerminal,
@@ -168,8 +169,7 @@ pub struct Workspace {
     titlebar: Titlebar,
     tabs: Tabs,
     panes: HashMap<PaneId, PaneView>,
-    /// The tab whose panes all get what is typed into one of them.
-    broadcast: Option<TabId>,
+    broadcast: Option<Broadcast>,
     /// The agent that was last sent something.
     last_agent: Option<PaneId>,
     /// A pane this window opened, whose layout has not arrived yet.
@@ -217,6 +217,13 @@ pub struct Workspace {
 enum Panel {
     Files,
     Agent,
+}
+
+/// Has panes of a tab get what is typed into one of them.
+struct Broadcast {
+    tab: TabId,
+    /// All of the tab, also later ones, if there is no choice.
+    chosen: Option<Vec<PaneId>>,
 }
 
 struct OpenSettingsScreen {
@@ -511,8 +518,15 @@ impl Workspace {
             }
         }
         self.tabs.update(tabs);
-        let is_open = |id: &TabId| self.tabs.list().iter().any(|tab| tab.id == *id);
-        self.broadcast = self.broadcast.filter(is_open);
+        self.broadcast = self.broadcast.take().and_then(|mut broadcast| {
+            let mut tabs = self.tabs.list().iter();
+            let open = tabs.find(|tab| tab.id == broadcast.tab)?.layout.panes();
+            if let Some(chosen) = &mut broadcast.chosen {
+                chosen.retain(|pane| open.contains(pane));
+            }
+            let is_empty = broadcast.chosen.as_ref().is_some_and(Vec::is_empty);
+            (!is_empty).then_some(broadcast)
+        });
         if let Some(pane) = self.opening
             && self.tabs.focus(pane)
         {
@@ -572,14 +586,17 @@ impl Workspace {
 
     /// The panes that share their input. Dangerous ones never do.
     fn broadcast_targets(&self, tab: &OpenTab, cx: &App) -> Vec<PaneId> {
-        if self.broadcast != Some(tab.id) {
+        let broadcast = self.broadcast.as_ref();
+        let Some(broadcast) = broadcast.filter(|broadcast| broadcast.tab == tab.id) else {
             return Vec::new();
-        }
-        let is_safe = |id: &PaneId| {
-            let pane = self.panes.get(id);
+        };
+        let chosen = broadcast.chosen.as_ref();
+        let is_target = |id: &PaneId| {
+            let is_chosen = chosen.is_none_or(|chosen| chosen.contains(id));
+            let pane = self.panes.get(id).filter(|_| is_chosen);
             pane.is_some_and(|pane| !settings::is_dangerous(&pane.program, cx))
         };
-        tab.layout.panes().into_iter().filter(is_safe).collect()
+        tab.layout.panes().into_iter().filter(is_target).collect()
     }
 
     fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -661,7 +678,32 @@ impl Workspace {
 
     fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
         let active = self.tabs.active().map(|tab| tab.id);
-        self.broadcast = active.filter(|_| self.broadcast != active);
+        let old = self.broadcast.take().map(|broadcast| broadcast.tab);
+        let tab = active.filter(|_| old != active);
+        self.broadcast = tab.map(|tab| Broadcast { tab, chosen: None });
+        self.apply_looks(cx);
+        cx.notify();
+    }
+
+    /// Takes the focused pane out of the broadcast, or adds it.
+    fn select_for_broadcast(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let (id, focused) = (tab.id, tab.focused);
+        let program = self.panes.get(&focused).map(|pane| &pane.program);
+        if program.is_none_or(|program| settings::is_dangerous(program, cx)) {
+            return;
+        }
+        let mut chosen = self.broadcast_targets(tab, cx);
+        match chosen.iter().position(|pane| *pane == focused) {
+            Some(index) => drop(chosen.remove(index)),
+            None => chosen.push(focused),
+        }
+        self.broadcast = (!chosen.is_empty()).then_some(Broadcast {
+            tab: id,
+            chosen: Some(chosen),
+        });
         self.apply_looks(cx);
         cx.notify();
     }
@@ -2081,6 +2123,9 @@ impl Render for Workspace {
                 this.add_worktree(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| this.toggle_broadcast(cx)))
+            .on_action(cx.listener(|this, _: &SelectForBroadcast, _, cx| {
+                this.select_for_broadcast(cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleRecording, window, cx| {
                 this.toggle_recording(window, cx);
             }))
@@ -2569,7 +2614,11 @@ mod tests {
             if shown {
                 return frame.scroll.offset;
             }
-            assert!(start.elapsed() < PATIENCE, "{text} is not on screen");
+            assert!(
+                start.elapsed() < PATIENCE,
+                "{text} is not on screen:\n{}",
+                screen(client, pane)
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -3078,6 +3127,40 @@ mod tests {
         wait_for_text(&client, from, "alone", cx);
         let text = screen_after(peer, "m3", cx);
         assert!(!text.contains("alone"), "{text}");
+
+        // Only the chosen panes of the tab, which a dangerous one cannot become.
+        let third = spawn(beside(SplitDir::Right), None);
+        let start = Instant::now();
+        while !workspace.read_with(cx, |this, _| this.panes.contains_key(&third)) {
+            assert!(start.elapsed() < PATIENCE, "the pane did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        for pane in [danger, peer, from] {
+            focus(pane, cx);
+            cx.dispatch_action(SelectForBroadcast);
+            cx.run_until_parked();
+        }
+        // On a line of its own, as the panes are too narrow for more.
+        for pane in [from, peer, danger, third] {
+            let data = b"\r".to_vec();
+            client.call(Request::Input { pane, data }).unwrap();
+        }
+        cx.simulate_input("chosen");
+        for pane in [from, peer] {
+            wait_for_text(&client, pane, "chosen", cx);
+        }
+        for pane in [danger, third] {
+            let text = screen_after(pane, "m4", cx);
+            assert!(!text.contains("chosen"), "{text}");
+        }
+        for pane in [from, peer] {
+            assert!(cx.debug_bounds("status-broadcast").is_some());
+            focus(pane, cx);
+            cx.dispatch_action(SelectForBroadcast);
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("status-broadcast").is_none());
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

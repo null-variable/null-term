@@ -2,7 +2,7 @@
 //! themes.
 
 use crate::{
-    chrome::{NotReady, Shades, badge, button, main_button, not_ready, section, text},
+    chrome::{Shades, badge, button, main_button, not_ready, section, text},
     keymap, settings,
     workspace::Connect,
 };
@@ -46,11 +46,6 @@ impl Palette {
     pub fn commands(cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
         entries.extend(settings::hosts(cx).into_iter().map(connect));
-        let planned = ["Broadcast: Send Input to Selected Panes"];
-        entries.extend(planned.into_iter().map(|title| Entry {
-            title: title.into(),
-            action: Some(Box::new(NotReady(title.into()))),
-        }));
         Self::new("Run a command", COMMANDS, entries, 0, cx)
     }
 
@@ -218,9 +213,6 @@ impl Render for Palette {
             let Entry { title, action } = &self.entries[*entry];
             let keys = action.as_ref();
             let keys = keys.and_then(|action| shortcut(action.as_ref(), window, cx));
-            let is_planned = action
-                .as_ref()
-                .is_some_and(|action| action.as_any().is::<NotReady>());
             let is_selected = index == self.selected;
             let line = div().absolute().left_0().top_0().bottom_0().w(px(2.));
             div()
@@ -239,7 +231,6 @@ impl Render for Palette {
                 .hover(|row| row.text_color(shades.accent))
                 .on_click(cx.listener(move |this, _, _, cx| this.run(index, cx)))
                 .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-                .children(is_planned.then(|| badge("Soon", shades.yellow)))
                 .children(keys.map(|keys| {
                     text(10.5, shades.muted, keys)
                         .flex_none()

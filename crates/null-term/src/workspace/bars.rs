@@ -503,7 +503,10 @@ impl Workspace {
             });
         let tab = self.tabs.active();
         let targets = tab.map_or(0, |tab| self.broadcast_targets(tab, cx).len());
-        let broadcast = tab.filter(|tab| self.broadcast == Some(tab.id)).map(|_| {
+        let broadcast = self.broadcast.as_ref();
+        let broadcast =
+            broadcast.filter(|broadcast| tab.is_some_and(|tab| tab.id == broadcast.tab));
+        let broadcast = broadcast.map(|_| {
             text(11.5, shades.yellow, format!("Broadcast: {targets}"))
                 .id("status-broadcast")
                 .debug_selector(|| "status-broadcast".into())
