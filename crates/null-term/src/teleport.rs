@@ -56,6 +56,18 @@ pub struct Node {
     pub port: Option<NonZeroU16>,
 }
 
+impl Login {
+    /// The names to choose from. Before a request, there may be none, and `tsh` takes the name on
+    /// this computer then.
+    pub fn names(&self) -> Vec<String> {
+        if !self.logins.is_empty() {
+            return self.logins.clone();
+        }
+        let name = env::var(if cfg!(windows) { "USERNAME" } else { "USER" });
+        name.into_iter().filter(|name| is_word(name)).collect()
+    }
+}
+
 /// What `tsh` last told.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Teleport {
@@ -237,6 +249,16 @@ pub fn nodes(program: &PathBuf) -> Result<Vec<Node>> {
     parse_nodes(&output)
 }
 
+/// The nodes that the user can ask for access to. Call only while logged in, like `nodes`.
+pub fn requestable(program: &PathBuf, known: &[Node]) -> Result<Vec<Node>> {
+    let args = ["request", "search", "--kind=node", "--format=json"];
+    let (output, problem) = run(program, &args)?;
+    if output.trim().is_empty() {
+        bail!("tsh request search: {}", problem.trim());
+    }
+    parse_requestable(&output, known)
+}
+
 /// Call only while logged in, like `nodes`.
 fn clusters(program: &PathBuf) -> Result<Vec<String>> {
     let (output, problem) = run(program, &["clusters", "--format=json"])?;
@@ -344,6 +366,28 @@ fn parse_nodes(json: &str) -> Result<Vec<Node>> {
             .and_then(|(_, port)| port.parse().ok());
         let name = name.to_owned();
         found.push(Node { name, labels, port });
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+/// Leaves out those in `known`, as `tsh` lists the nodes that need no request too.
+fn parse_requestable(json: &str, known: &[Node]) -> Result<Vec<Node>> {
+    const UNKNOWN: &str = "tsh request search printed something unknown";
+    let nodes: Vec<Value> = serde_json::from_str(json).context(UNKNOWN)?;
+    let mut found = Vec::new();
+    for node in nodes {
+        let name = node["Hostname"].as_str().context(UNKNOWN)?;
+        if !is_word(name) || known.iter().any(|known| known.name == name) {
+            continue;
+        }
+        let labels = node["Labels"].as_str().unwrap_or_default().split(',');
+        let labels = labels.filter(|label| !label.is_empty());
+        found.push(Node {
+            name: name.to_owned(),
+            labels: labels.map(str::to_owned).collect(),
+            port: None,
+        });
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
@@ -503,6 +547,27 @@ mod tests {
         assert_eq!(parse_clusters(json).unwrap(), ["main", "leaf"]);
         assert!(parse_clusters(r#"[{"name": "x"}]"#).is_err());
         assert!(parse_clusters("ERROR").is_err());
+    }
+
+    #[test]
+    fn requestable_teleport_nodes_leave_out_the_known_ones() {
+        let json = r#"[
+            {"Name": "id-2", "Hostname": "web-2", "Labels": "app=web,env=prod", "ResourceID": "/main/node/id-2"},
+            {"Name": "id-1", "Hostname": "web-1", "Labels": "", "ResourceID": "/main/node/id-1"},
+            {"Name": "id-3", "Hostname": "-oX=y", "Labels": "", "ResourceID": "/main/node/id-3"},
+            {"Name": "id-4", "Hostname": "db-1", "Labels": "", "ResourceID": "/main/node/id-4"}
+        ]"#;
+        let node = |name: &str, labels: &[&str]| Node {
+            name: name.into(),
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            port: None,
+        };
+        let found = parse_requestable(json, &[node("web-1", &[])]).unwrap();
+        let expected = [node("db-1", &[]), node("web-2", &["app=web", "env=prod"])];
+        assert_eq!(found, expected);
+        assert!(parse_requestable("[]", &[]).unwrap().is_empty());
+        assert!(parse_requestable(r#"[{"Name": "x"}]"#, &[]).is_err());
+        assert!(parse_requestable("ERROR", &[]).is_err());
     }
 
     #[test]

@@ -219,6 +219,8 @@ pub struct Workspace {
     /// The directory that the user went to in the File Panel, and the one of the pane at the time.
     browsed: Option<(PathBuf, PathBuf)>,
     _folder_search: Task<()>,
+    /// Looks for the Teleport nodes that the user can ask for access to.
+    access_search: Option<Task<()>>,
     /// The File Panels for hosts, by their names.
     remote_files: HashMap<String, Entity<RemoteFiles>>,
     /// The feature that the user tried although it is not there yet.
@@ -344,6 +346,7 @@ impl Workspace {
             folder: None,
             browsed: None,
             _folder_search: Task::ready(()),
+            access_search: None,
             remote_files: HashMap::new(),
             not_ready: None,
             _toast: Task::ready(()),
@@ -1184,7 +1187,8 @@ impl Workspace {
         else {
             return;
         };
-        let name = match (&to.login, &login.logins[..]) {
+        let logins = login.names();
+        let name = match (&to.login, &logins[..]) {
             (Some(name), _) | (None, [name]) => name,
             (None, names) => {
                 let choices = names.iter().map(|name| {
@@ -1221,6 +1225,63 @@ impl Workspace {
             size: INITIAL_SIZE,
         };
         self.spawn(request, None, window, cx);
+    }
+
+    /// Lets the user choose a node to ask for access to. `tsh ssh` does the rest in the pane: it
+    /// asks for the reason, waits for the approval and connects.
+    fn request_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let teleport = teleport::get(cx);
+        let Some(program) = teleport.program else {
+            return;
+        };
+        if self.access_search.is_some() {
+            return;
+        }
+        let search = async move { teleport::requestable(&program, &teleport.nodes) };
+        let search = cx.background_executor().spawn(search);
+        self.access_search = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = search.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.access_search = None;
+                cx.notify();
+                let (title, detail) = match result {
+                    Ok(nodes) if !nodes.is_empty() => {
+                        // The user went on to something else.
+                        if this.is_covered() {
+                            return;
+                        }
+                        let choices = nodes.into_iter().map(|node| {
+                            let mut title = node.name.clone();
+                            if !node.labels.is_empty() {
+                                title += &format!(" ({})", node.labels.join(", "));
+                            }
+                            let action: Box<dyn Action> = Box::new(ConnectNode {
+                                node: node.name,
+                                login: None,
+                            });
+                            (title, action)
+                        });
+                        let choices = choices.collect();
+                        this.open_palette(
+                            |cx| {
+                                Palette::choose("Request access to a node", "Teleport", choices, cx)
+                            },
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
+                    Ok(_) => ("There are no other nodes to request", None),
+                    Err(error) => (
+                        "Could not look for nodes to request",
+                        Some(format!("{error:#}")),
+                    ),
+                };
+                // There is nothing to decide, so nobody waits for the answer.
+                drop(window.prompt(PromptLevel::Info, title, detail.as_deref(), &["OK"], cx));
+            });
+        }));
+        cx.notify();
     }
 
     fn choose_cluster(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3347,7 +3408,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nt-teleport-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("tsh");
-        std::fs::write(&program, "#!/bin/sh\necho \"$@\"\nexec cat\n").unwrap();
+        let script = r#"#!/bin/sh
+if [ "$1" = request ]; then
+    echo '[{"Hostname": "web-1", "Labels": ""}, {"Hostname": "web-9", "Labels": "env=dev"}]'
+    exit
+fi
+echo "$@"
+exec cat
+"#;
+        std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
         let (client, mux) = start("teleport", cx);
         let window = wait_for_windows(cx, 1)[0];
@@ -3467,6 +3536,17 @@ mod tests {
         cx.simulate_keystrokes("enter");
         let shell = find(cx, &|id, _| !old.contains(&id));
         wait_for_text(&client, shell, "login --proxy=tp.example.com:443 leaf", cx);
+
+        let old: Vec<_> = workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
+        let bounds = cx.debug_bounds("teleport-request").expect("no request");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        // The node, then the login.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        let asked = find(cx, &|id, _| !old.contains(&id));
+        wait_for_text(&client, asked, "ssh --cluster=main me@web-9", cx);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

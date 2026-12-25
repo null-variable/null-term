@@ -515,6 +515,16 @@ impl Workspace {
                         });
                     items.push(item.into_any_element());
                 }
+                let label = if self.access_search.is_some() {
+                    "Looking for nodes…"
+                } else {
+                    "Request access…"
+                };
+                let request = side_item("teleport-request", false, false, shades)
+                    .debug_selector(|| "teleport-request".into())
+                    .child(text(12., shades.muted, label))
+                    .on_click(cx.listener(|this, _, window, cx| this.request_access(window, cx)));
+                items.push(request.into_any_element());
                 return items;
             }
         };
