@@ -40,8 +40,7 @@ use gpui::{
 use ipc::Client;
 use mux_protocol::{
     AgentState, Event, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW, RecordingRequest,
-    Request, Response, SpawnTarget, SplitDir, TELEPORT_HOST, Tab, TabId, WindowId, WindowMode,
-    WindowState,
+    Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{
     collections::HashMap,
@@ -292,7 +291,11 @@ impl Workspace {
         cx.observe_global::<Permissions>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<Transfers>(|_, cx| cx.notify()).detach();
-        cx.observe_global::<Teleport>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Teleport>(|this, cx| {
+            this.find_remote_files(cx);
+            cx.notify();
+        })
+        .detach();
         if id == QUICK_WINDOW {
             cx.observe_window_activation(window, |this, window, cx| {
                 let left = !window.is_window_active() && !this.asking;
@@ -842,8 +845,11 @@ impl Workspace {
     }
 
     /// The host that the focused pane is on, also if the user typed `ssh` there.
-    fn remote_host(&self) -> Option<Host> {
+    fn remote_host(&self, cx: &App) -> Option<Host> {
         let program = &self.panes.get(&self.focused_pane()?)?.program;
+        if let Some(name) = program.teleport_host() {
+            return cx.try_global::<Teleport>()?.host(name);
+        }
         let args = program.ssh.first();
         let typed = args.and_then(|args| Host::of_ssh(args, program.cwd.as_deref()));
         let first = if let Some(name) = &program.host {
@@ -868,14 +874,14 @@ impl Workspace {
         if self.panel != Some(Panel::Files) {
             return;
         }
-        let Some(host) = self.remote_host() else {
+        let Some(host) = self.remote_host(cx) else {
             return;
         };
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
         let Some(program) = pane.map(|pane| &pane.program) else {
             return;
         };
-        let runs_ssh = !program.ssh.is_empty();
+        let runs_ssh = !program.ssh.is_empty() || program.teleport_host().is_some();
         // Where a typed `ssh` runs is a directory of this computer.
         let cwd = program.cwd.clone();
         let cwd = cwd.filter(|_| program.host.is_some() && host.sftp_command.is_none());
@@ -1205,7 +1211,7 @@ impl Workspace {
             )),
             cwd: None,
             cwd_from: None,
-            host: Some(format!("{TELEPORT_HOST}{}", to.node)),
+            host: Some(teleport::host_name(name, &to.node)),
             env: Vec::new(),
             size: INITIAL_SIZE,
         };
@@ -3326,9 +3332,12 @@ mod tests {
         let node = teleport::Node {
             name: "web-1".into(),
             labels: vec!["env=prod".into()],
+            port: None,
         };
         let teleport = Teleport {
             program: Some(program),
+            // Without the file, `ssh` ends before it looks for the node.
+            ssh_config: Some(dir.join("missing")),
             status: Some(teleport::Status::LoggedIn(login)),
             nodes: vec![node],
             ..Teleport::default()
@@ -3359,6 +3368,14 @@ mod tests {
         };
         let node = find(cx, &|_, program| program.is_teleport());
         wait_for_text(&client, node, "ssh --cluster=main me@web-1", cx);
+        workspace.update(cx, |this, cx| {
+            this.panel = Some(Panel::Files);
+            this.find_remote_files(cx);
+            let files = this.remote_files.get("tsh:me@web-1").expect("no files");
+            let target = files.read(cx).host().target.clone();
+            assert_eq!(target.as_deref(), Some("me@web-1.main"));
+            this.panel = None;
+        });
 
         let request = Request::SpawnPane {
             target: SpawnTarget::Split {

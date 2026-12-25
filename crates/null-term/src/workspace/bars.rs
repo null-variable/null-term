@@ -15,7 +15,7 @@ use gpui::{
     Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use mux_protocol::{AgentState, PaneId, TELEPORT_HOST};
+use mux_protocol::{AgentState, PaneId};
 use std::path::Path;
 use terminal_view::{CopyCommandOutput, InsertCommand};
 
@@ -71,7 +71,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let open = self.panel?;
-        let remote = self.remote_host();
+        let remote = self.remote_host(cx);
         let remote = remote.and_then(|host| self.remote_files.get(&host.name));
         let panel = match (open, remote) {
             (Panel::Files, Some(remote)) => remote.clone().into_any_element(),
@@ -460,9 +460,11 @@ impl Workspace {
                 }
                 let more = teleport.nodes.len().saturating_sub(MAX_NODES);
                 for node in teleport.nodes.into_iter().take(MAX_NODES) {
-                    let host = format!("{TELEPORT_HOST}{}", node.name);
-                    let mut panes = self.panes.values();
-                    let is_open = panes.any(|pane| pane.program.host.as_ref() == Some(&host));
+                    let is_open = self.panes.values().any(|pane| {
+                        let host = pane.program.teleport_host();
+                        let place = host.and_then(teleport::split_host_name);
+                        place.is_some_and(|(_, name)| name == node.name)
+                    });
                     let color = if is_open { shades.green } else { shades.dim };
                     let id = SharedString::from(format!("node-{}", node.name));
                     let label = node.labels.first().cloned().unwrap_or_default();

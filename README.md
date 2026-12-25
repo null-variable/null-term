@@ -25,7 +25,7 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 ## Teleport
 
-With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and the status bar shows when the login ends. A click on a node, or `tsh:` in the command palette, opens it in a new tab. `Log in` types `tsh login` into a new shell. Panes on nodes join broadcast input only after you agree, and agents always have to ask before they type there. If `tsh` is not found, set `tsh_path` under `[teleport]` in `config.toml`.
+With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and the status bar shows when the login ends. A click on a node, or `tsh:` in the command palette, opens it in a new tab. The file panel shows the files of the node, over SFTP with the SSH settings that `tsh config` prints. `Log in` types `tsh login` into a new shell. Panes on nodes join broadcast input only after you agree, and agents always have to ask before they type there. If `tsh` is not found, set `tsh_path` under `[teleport]` in `config.toml`.
 
 ## Theme editor
 

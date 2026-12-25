@@ -3,13 +3,16 @@
 
 use crate::settings;
 use anyhow::{Context, Result, bail};
+use config::Host;
 use futures::{StreamExt, channel::mpsc, future::select};
 use gpui::{App, Global, SharedString};
 use jiff::Timestamp;
+use mux_protocol::TELEPORT_HOST;
 use serde_json::Value;
 use std::{
-    env,
-    path::PathBuf,
+    env, fs,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -49,6 +52,8 @@ pub struct Node {
     pub name: String,
     /// Like `env=prod`, sorted.
     pub labels: Vec<String>,
+    /// `None` if the node does not tell, as when it reaches the cluster through a tunnel.
+    pub port: Option<NonZeroU16>,
 }
 
 /// What `tsh` last told.
@@ -58,11 +63,41 @@ pub struct Teleport {
     pub program: Option<PathBuf>,
     pub status: Option<Status>,
     pub nodes: Vec<Node>,
+    /// The settings with which `ssh` gets to the nodes.
+    pub ssh_config: Option<PathBuf>,
     pub problem: Option<SharedString>,
     pub ends_soon: bool,
 }
 
 impl Global for Teleport {}
+
+impl Teleport {
+    /// What `ssh` connects to for the files of a pane with this host name.
+    pub fn host(&self, name: &str) -> Option<Host> {
+        let (login, node) = split_host_name(name)?;
+        let Some(Status::LoggedIn(Login { cluster, .. })) = &self.status else {
+            return None;
+        };
+        let config = self.ssh_config.as_ref()?.to_str()?;
+        let known = self.nodes.iter().find(|known| known.name == node);
+        Some(Host {
+            target: Some(format!("{login}@{node}.{cluster}")),
+            port: known.and_then(|node| node.port),
+            ssh_options: vec!["-F".into(), config.into()],
+            ..Host::named(name.into())
+        })
+    }
+}
+
+/// The host name of a pane on the node.
+pub fn host_name(login: &str, node: &str) -> String {
+    format!("{TELEPORT_HOST}{login}@{node}")
+}
+
+/// The login and the node in what `host_name` returns.
+pub fn split_host_name(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix(TELEPORT_HOST)?.split_once('@')
+}
 
 struct Refresh(mpsc::UnboundedSender<()>);
 
@@ -120,9 +155,17 @@ fn ask(program: Option<PathBuf>, old: Teleport, is_due: bool) -> Teleport {
     };
     if matches!(status, Status::LoggedIn(_)) {
         let is_same = old.status.as_ref() == Some(&status);
+        // It stays right for as long as the login does.
+        new.ssh_config = old.ssh_config.filter(|_| is_same);
         if is_same && !is_due {
             (new.nodes, new.problem) = (old.nodes, old.problem);
         } else {
+            if new.ssh_config.is_none() {
+                match ssh_config_path().and_then(|file| write_ssh_config(program, file)) {
+                    Ok(file) => new.ssh_config = Some(file),
+                    Err(error) => new.problem = Some(format!("{error:#}").into()),
+                }
+            }
             match nodes(program) {
                 Ok(nodes) => new.nodes = nodes,
                 Err(error) => {
@@ -176,6 +219,24 @@ pub fn nodes(program: &PathBuf) -> Result<Vec<Node>> {
         bail!("tsh ls: {}", problem.trim());
     }
     parse_nodes(&output)
+}
+
+fn ssh_config_path() -> Result<PathBuf> {
+    let socket = ipc::socket_path().context("no place for the SSH settings of Teleport")?;
+    Ok(socket.with_extension("teleport.ssh_config"))
+}
+
+/// Call only while logged in. Returns `file`.
+fn write_ssh_config(program: &PathBuf, file: PathBuf) -> Result<PathBuf> {
+    let (output, problem) = run(program, &["config"])?;
+    if !output.lines().any(|line| line.starts_with("Host ")) {
+        bail!("tsh config: {}", problem.trim());
+    }
+    let dir = file.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)
+        .and_then(|()| fs::write(&file, output))
+        .context("could not save the SSH settings of Teleport")?;
+    Ok(file)
 }
 
 /// What it printed, and what it complained about.
@@ -239,8 +300,12 @@ fn parse_nodes(json: &str) -> Result<Vec<Node>> {
             .filter_map(|(key, value)| Some(format!("{key}={}", value.as_str()?)))
             .collect();
         labels.sort();
+        let addr = node["spec"]["addr"].as_str().unwrap_or_default();
+        let port = addr
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok());
         let name = name.to_owned();
-        found.push(Node { name, labels });
+        found.push(Node { name, labels, port });
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
@@ -314,6 +379,64 @@ mod tests {
     }
 
     #[test]
+    fn files_of_teleport_nodes_come_over_ssh() {
+        let mut teleport = Teleport {
+            status: Some(parse_status(STATUS, "2026-01-01T00:00:00Z".parse().unwrap()).unwrap()),
+            nodes: vec![Node {
+                name: "web-1".into(),
+                labels: Vec::new(),
+                port: NonZeroU16::new(22),
+            }],
+            ssh_config: Some("/state/tsh config".into()),
+            ..Teleport::default()
+        };
+        let name = host_name("me", "web-1");
+        assert_eq!(split_host_name(&name), Some(("me", "web-1")));
+        let host = teleport.host(&name).unwrap();
+        assert_eq!(host.name, name);
+        let expected = [
+            "ssh",
+            "-p",
+            "22",
+            "-F",
+            "/state/tsh config",
+            "-o",
+            "BatchMode=yes",
+        ];
+        let argv = host.sftp_argv();
+        assert_eq!(argv[..7], expected);
+        assert_eq!(argv[7..], ["-s", "me@web-1.main", "sftp"]);
+        let other = teleport.host(&host_name("me", "web-2")).unwrap();
+        assert_eq!(other.port, None);
+        assert_eq!(teleport.host("web-1"), None);
+        teleport.status = Some(Status::LoggedOut);
+        assert_eq!(teleport.host(&name), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_settings_of_teleport_are_saved() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = env::temp_dir().join(format!("nt-tsh-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("tsh");
+        let file = dir.join("state").join("ssh_config");
+        let write = |script: &str| {
+            fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        write("echo 'not logged in' >&2; exit 1");
+        let error = write_ssh_config(&program, file.clone()).unwrap_err();
+        assert_eq!(error.to_string(), "tsh config: not logged in");
+        assert!(!file.exists());
+        write("[ \"$*\" = config ] && echo 'Host *.main'");
+        assert_eq!(write_ssh_config(&program, file.clone()).unwrap(), file);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Host *.main\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn logging_in_again_needs_no_typing() {
         let call = if cfg!(windows) { "& " } else { "" };
         let input = |proxy| login_input("/bin/tsh", proxy);
@@ -335,6 +458,8 @@ mod tests {
         let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, ["db-1", "web-2"]);
         assert_eq!(nodes[0].labels, ["app=db", "env=prod"]);
+        assert_eq!(nodes[0].port, NonZeroU16::new(3022));
+        assert_eq!(nodes[1].port, None);
         assert_eq!(parse_nodes("[]").unwrap(), []);
         assert!(parse_nodes(r#"[{"name": "x"}]"#).is_err());
         assert!(parse_nodes("ERROR").is_err());

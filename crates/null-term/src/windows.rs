@@ -60,8 +60,13 @@ pub struct Program {
 impl Program {
     /// Whether input goes to a Teleport node, also if the user typed `tsh`.
     pub fn is_teleport(&self) -> bool {
+        self.name == "tsh" || self.teleport_host().is_some()
+    }
+
+    /// The host name of a pane that was opened for a Teleport node.
+    pub fn teleport_host(&self) -> Option<&str> {
         let host = self.host.as_deref();
-        self.name == "tsh" || host.is_some_and(|host| host.starts_with(TELEPORT_HOST))
+        host.filter(|host| host.starts_with(TELEPORT_HOST))
     }
 }
 
