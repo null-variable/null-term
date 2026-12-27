@@ -89,6 +89,7 @@ struct Settings {
     encoding: String,
     mcp: McpSettings,
     recording: RecordingSettings,
+    keep_alive: bool,
 }
 
 impl Default for Settings {
@@ -100,6 +101,7 @@ impl Default for Settings {
             encoding: "UTF-8".into(),
             mcp: McpSettings::default(),
             recording: RecordingSettings::default(),
+            keep_alive: false,
         }
     }
 }
@@ -273,6 +275,11 @@ impl State {
         }
     }
 
+    /// Whether the sessions go on without a GUI for as long as there are any.
+    fn keeps_sessions(&self) -> bool {
+        self.settings.keep_alive && !(self.panes.is_empty() && self.chats.is_empty())
+    }
+
     fn has_gui(&self) -> bool {
         self.clients
             .values()
@@ -324,7 +331,8 @@ enum Held {
     Bell,
 }
 
-/// Serves clients until a GUI asks for shutdown or none has been attached for `grace`.
+/// Serves clients until a GUI asks for shutdown or none has been attached for `grace`, unless the
+/// settings keep the sessions.
 pub fn serve(listener: Listener, socket: PathBuf, grace: Duration) {
     run_mux(listener, socket, State::default(), grace, |_| {});
 }
@@ -372,7 +380,8 @@ fn run_mux(
 
     let mut state = mux.state.lock().unwrap();
     while !state.stopping {
-        if state.has_gui() {
+        // An expected GUI that does not come still has to be replaced.
+        if state.has_gui() || state.fallback.is_none() && state.keeps_sessions() {
             state = mux.changed.wait(state).unwrap();
             continue;
         }
@@ -669,6 +678,7 @@ impl Mux {
                 encoding,
                 mcp,
                 recording,
+                keep_alive,
             } => {
                 let coding = find_encoding(&encoding)?;
                 if scrollback > MAX_SCROLLBACK {
@@ -686,6 +696,7 @@ impl Mux {
                         encoding,
                         mcp,
                         recording,
+                        keep_alive,
                     };
                     if !mcp.enabled {
                         state.end_requests(&mcp::disabled(), |request| {

@@ -861,6 +861,14 @@ impl Default for Recording {
     }
 }
 
+/// The process that runs the sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mux {
+    /// Whether the sessions go on after the last window closes or the app quits.
+    pub keep_alive: bool,
+}
+
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -874,6 +882,7 @@ pub struct Config {
     pub update: Update,
     pub teleport: Teleport,
     pub recording: Recording,
+    pub mux: Mux,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
     pub snippets: Vec<Snippet>,
@@ -976,6 +985,7 @@ struct ConfigFile {
     update: Update,
     teleport: Teleport,
     recording: Recording,
+    mux: Mux,
     hosts: Vec<Host>,
     snippets: Vec<Snippet>,
     acp_agents: Vec<AcpAgent>,
@@ -1642,6 +1652,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         update: file.update,
         teleport: file.teleport,
         recording: file.recording,
+        mux: file.mux,
         hosts: file.hosts,
         snippets: file.snippets,
         acp_agents: file.acp_agents,
@@ -2519,6 +2530,15 @@ mod tests {
         for wrong in ["keep_days = 0", "max_megabytes = 0", "agent = true"] {
             assert!(load(&format!("[recording]\n{wrong}")).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn sessions_can_outlive_the_windows() {
+        let load =
+            |text: &str| load_files("mux", &[(FILE, text)]).map(|config| config.mux.keep_alive);
+        assert_eq!(load(""), Ok(false));
+        assert_eq!(load("[mux]\nkeep_alive = true"), Ok(true));
+        assert!(load("[mux]\nkeep = true").is_err());
     }
 
     #[test]

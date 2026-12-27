@@ -315,6 +315,16 @@ struct PaneView {
     _focus: Subscription,
 }
 
+/// Whether there is no other window, besides the quick terminal.
+fn is_last(window: &Window, cx: &App) -> bool {
+    let own = window.window_handle();
+    let mut others = cx.windows().into_iter().filter(|other| *other != own);
+    !others.any(|other| {
+        let other = other.downcast::<Workspace>();
+        other.is_some_and(|other| other.read(cx).is_ok_and(|other| other.id != QUICK_WINDOW))
+    })
+}
+
 impl Workspace {
     pub fn new(
         client: Arc<Client>,
@@ -1688,12 +1698,17 @@ impl Workspace {
         }
     }
 
-    /// Closes the panes instead, after which the mux's layout closes the window.
+    /// Closes the panes instead, after which the mux's layout closes the window. The last window
+    /// leaves them running if the settings say so.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let tabs = self.tabs.list().iter();
         let panes: Vec<_> = tabs.flat_map(|tab| tab.layout.panes()).collect();
         if self.disconnected || panes.is_empty() {
             return true;
+        }
+        if settings::keeps_sessions(cx) && self.id != QUICK_WINDOW && is_last(window, cx) {
+            quick::order(quick::Order::Leave, cx);
+            return false;
         }
         self.closing = true;
         self.close(panes, window, cx);
@@ -3091,6 +3106,50 @@ mod tests {
         wait_for_windows(cx, 0);
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn closing_the_last_window_can_keep_its_sessions(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-keep-alive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), "[mux]\nkeep_alive = true\n").unwrap();
+        let (client, mux) = start("keep-alive", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let first = wait_for_windows(cx, 1)[0];
+        let (workspace, mut in_first) = enter(first, cx);
+        wait_for(&workspace, &mut in_first, &[1], (0, 0));
+        in_first.simulate_keystrokes(key("cmd-n", "ctrl-shift-n"));
+        let windows = wait_for_windows(cx, 2);
+        let second = windows.into_iter().find(|window| *window != first).unwrap();
+        let (other, mut in_second) = enter(second, cx);
+        wait_for(&other, &mut in_second, &[1], (0, 0));
+
+        // Only the last window stands for the whole app.
+        assert!(!in_second.simulate_close());
+        assert_eq!(wait_for_windows(cx, 1), [first]);
+
+        assert!(!in_first.simulate_close());
+        let pane = workspace.update(cx, |this, _| this.focused_pane().unwrap());
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let Response::State { panes, windows, .. } = client.call(Request::GetState).unwrap()
+            else {
+                panic!("not the state");
+            };
+            assert_eq!(panes.iter().map(|pane| pane.id).collect::<Vec<_>>(), [pane]);
+            // Saved for the next start, just before the app quits.
+            if windows.len() == 1 {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "the window was not saved");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!workspace.update(cx, |this, _| this.is_closing()));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

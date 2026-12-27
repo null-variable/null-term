@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 46;
-pub const MIN_PROTOCOL: u16 = 46;
+pub const PROTOCOL: u16 = 47;
+pub const MIN_PROTOCOL: u16 = 47;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -76,6 +76,8 @@ pub enum Request {
         encoding: String,
         mcp: McpSettings,
         recording: RecordingSettings,
+        /// Whether open sessions go on without any GUI, until `Shutdown`.
+        keep_alive: bool,
     },
     /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
     SetEncoding {

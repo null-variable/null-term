@@ -314,6 +314,8 @@ impl Pane {
                     // Its program is gone since before the mux was replaced.
                     let _ = dismissed.recv();
                     let pane = mux.state.lock().unwrap().remove_pane(id, code);
+                    // The mux may have gone on only for this one.
+                    mux.changed.notify_all();
                     // Dropped only now, after the state lock is released.
                     drop(pane);
                 } else {
@@ -755,6 +757,8 @@ fn wait_for_exit(
         let _ = dismissed.recv();
     }
     let pane = mux.state.lock().unwrap().remove_pane(id, code);
+    // The mux may have gone on only for this one.
+    mux.changed.notify_all();
     // Dropped only now, after the state lock is released.
     drop(pane);
 }

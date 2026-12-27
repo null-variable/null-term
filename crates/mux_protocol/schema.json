@@ -1,5 +1,5 @@
 {
-  "protocol": 46,
+  "protocol": 47,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -184,6 +184,10 @@
                   },
                   "recording": {
                     "$ref": "#/$defs/RecordingSettings"
+                  },
+                  "keep_alive": {
+                    "description": "Whether open sessions go on without any GUI, until `Shutdown`.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -191,7 +195,8 @@
                   "shell_integration",
                   "encoding",
                   "mcp",
-                  "recording"
+                  "recording",
+                  "keep_alive"
                 ]
               }
             },

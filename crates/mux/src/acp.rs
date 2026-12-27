@@ -78,8 +78,6 @@ impl Chats {
         self.0.values().map(|open| open.chat.clone()).collect()
     }
 
-    /// Only a handoff has to know.
-    #[cfg(unix)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

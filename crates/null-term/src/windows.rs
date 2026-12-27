@@ -302,6 +302,14 @@ impl Windows {
             }
             Order::Reveal(_) => {}
             Order::Restart => self.restart(cx).await,
+            Order::Leave => {
+                self.save_windows(cx).await;
+                // Without it, the version that is ready waits until the sessions have ended.
+                if !cx.update(|cx| update::ends_sessions(cx)) {
+                    update::hand_off(&self.client, cx).await;
+                }
+                cx.update(|cx| cx.quit());
+            }
         }
     }
 
@@ -311,6 +319,18 @@ impl Windows {
             cx.update(|cx| cx.restart());
             return;
         }
+        self.save_windows(cx).await;
+        if !update::hand_off(&self.client, cx).await {
+            return;
+        }
+        cx.update(|cx| {
+            cx.set_global(Restarting);
+            cx.restart();
+        });
+    }
+
+    /// Has the next GUI open the windows the same way.
+    async fn save_windows(&self, cx: &mut AsyncApp) {
         let windows = self
             .open
             .iter()
@@ -328,13 +348,6 @@ impl Windows {
         if let Ok(Err(error)) = response.await {
             eprintln!("the windows will open in other places: {error}");
         }
-        if !update::hand_off(&self.client, cx).await {
-            return;
-        }
-        cx.update(|cx| {
-            cx.set_global(Restarting);
-            cx.restart();
-        });
     }
 
     async fn show_quick(&mut self, cx: &mut AsyncApp) {

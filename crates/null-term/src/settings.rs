@@ -381,6 +381,12 @@ pub fn notifications(cx: &App) -> config::Notifications {
         .unwrap_or_default()
 }
 
+/// Whether the sessions go on without the app.
+pub fn keeps_sessions(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_some_and(|settings| settings.config.mux.keep_alive)
+}
+
 pub fn mcp(cx: &App) -> config::Mcp {
     cx.try_global::<Settings>()
         .map(|settings| settings.config.mcp)

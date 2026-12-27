@@ -91,6 +91,8 @@ The first of these agents also suggests shell commands. Type `#` and what you wa
 | `/`, then `n` | Find, find next |
 | `q` | Quit |
 
+With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after you quit or close the last window, and are there again at the next start. `App: Quit and End All Sessions` in the command palette ends them too. They do not survive a restart of the computer.
+
 ## Agents
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.

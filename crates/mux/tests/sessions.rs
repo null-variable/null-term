@@ -442,6 +442,7 @@ fn settings_apply_to_open_and_new_panes() {
             encoding: "UTF-8".into(),
             mcp: Default::default(),
             recording: Default::default(),
+            keep_alive: false,
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -551,6 +552,7 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
             hosts: vec!["web".into()],
             ..Default::default()
         },
+        keep_alive: false,
     };
     client.call(configure).unwrap();
     let dir = std::env::temp_dir().join(format!("nt-record-agent-{}", std::process::id()));
@@ -800,6 +802,7 @@ fn new_shells_start_where_another_one_is() {
                 encoding: "UTF-8".into(),
                 mcp: Default::default(),
                 recording: Default::default(),
+                keep_alive: false,
             };
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();
@@ -1254,6 +1257,38 @@ fn a_failed_connection_stays_until_a_key_or_closing() {
     }
     // The host's shell ended with the status of its last command, so there is nothing to explain.
     wait_for_end(connect("exit 1"), 1);
+}
+
+#[test]
+fn kept_sessions_outlive_the_gui_until_the_last_one_ends() {
+    let grace = Duration::from_millis(300);
+    let (socket, mux) = start("keep-alive", grace);
+    let (client, events) = attach(&socket);
+    let pane = spawn(&client, &["/bin/cat"]);
+    client
+        .call(Request::Configure {
+            shell: None,
+            scrollback: 100,
+            shell_integration: false,
+            encoding: "UTF-8".into(),
+            mcp: mux_protocol::McpSettings::default(),
+            recording: mux_protocol::RecordingSettings::default(),
+            keep_alive: true,
+        })
+        .unwrap();
+    drop((client, events));
+    thread::sleep(grace * 3);
+    assert!(!mux.is_finished());
+
+    let (client, events) = attach(&socket);
+    client
+        .call(Request::ClosePanes {
+            panes: vec![pane],
+            force: true,
+        })
+        .unwrap();
+    drop((client, events));
+    wait_for_end(mux);
 }
 
 #[test]

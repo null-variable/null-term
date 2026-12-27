@@ -22,12 +22,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-actions!(app, [Quit, Restart]);
+actions!(app, [Quit, QuitAll, Restart]);
 
 /// Set once the app quits only to start again, so that the mux keeps the sessions.
 pub struct Restarting;
 
 impl Global for Restarting {}
+
+/// Set once the app quits together with the sessions, whatever the settings say.
+struct EndingSessions;
+
+impl Global for EndingSessions {}
 
 const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -80,7 +85,17 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         };
         settings::init(dir, configure, cx);
     }
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| {
+        if settings::keeps_sessions(cx) {
+            quick::order(Order::Leave, cx);
+        } else {
+            cx.quit();
+        }
+    });
+    cx.on_action(|_: &QuitAll, cx| {
+        cx.set_global(EndingSessions);
+        cx.quit();
+    });
     cx.on_action(|_: &Restart, cx| quick::order(Order::Restart, cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && !quick::has_tabs(cx) {
@@ -88,13 +103,23 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         }
     })
     .detach();
-    // Quitting ends the sessions. A crash skips this, and the mux waits for a new GUI.
+    // Quitting ends the sessions, unless the settings keep them. A crash skips this, and the mux
+    // waits for a new GUI.
     let quitting = client.clone();
     cx.on_app_quit(move |cx| {
-        let fallback = update::install(cx);
+        let restarts = cx.has_global::<Restarting>();
+        let keeps = !restarts && settings::keeps_sessions(cx) && !cx.has_global::<EndingSessions>();
+        // The next start could not reach the sessions with a version that the mux does not know.
+        let fallback = if keeps && !update::speaks_to_mux(cx) {
+            None
+        } else {
+            update::install(cx)
+        };
         let (done, response) = oneshot::channel();
-        let request = if cx.has_global::<Restarting>() {
+        let request = if restarts {
             fallback.map(|fallback| Request::ExpectGui { fallback })
+        } else if keeps {
+            None
         } else {
             Some(Request::Shutdown)
         };
@@ -142,6 +167,7 @@ fn configure(config: &config::Config) -> Request {
             keep_days: config.recording.keep_days,
             max_megabytes: config.recording.max_megabytes,
         },
+        keep_alive: config.mux.keep_alive,
     }
 }
 

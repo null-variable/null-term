@@ -22,6 +22,8 @@ pub enum Order {
     Reveal(PaneId),
     /// Starts the app again, with the same windows and programs.
     Restart,
+    /// Quits the app, while the programs go on.
+    Leave,
 }
 
 pub struct Quick {

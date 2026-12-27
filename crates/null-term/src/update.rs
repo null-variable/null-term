@@ -198,17 +198,21 @@ fn put_in(versions: &Path, app: &Path, unpacked: &Path, version: &str) -> Result
     Ok(old)
 }
 
-/// Whether the version that is ready can start only once all sessions have ended. Windows cannot
-/// move them to another mux.
-pub fn ends_sessions(cx: &App) -> bool {
-    let speaks_to_mux = !matches!(
+/// Whether the next start reaches the mux as it is, also with the version that is ready.
+pub fn speaks_to_mux(cx: &App) -> bool {
+    !matches!(
         status(cx),
         Status::Ready {
             speaks_to_mux: false,
             ..
         }
-    );
-    cfg!(windows) && !speaks_to_mux
+    )
+}
+
+/// Whether the version that is ready can start only once all sessions have ended. Windows cannot
+/// move them to another mux.
+pub fn ends_sessions(cx: &App) -> bool {
+    cfg!(windows) && !speaks_to_mux(cx)
 }
 
 /// Installs the version that is ready and has the mux go on as that, if it cannot talk to the mux

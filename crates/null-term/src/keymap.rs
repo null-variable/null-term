@@ -1,7 +1,7 @@
 //! Turns the key bindings in the settings into GPUI's.
 
 use crate::{
-    gui::{Quit, Restart},
+    gui::{Quit, QuitAll, Restart},
     workspace::*,
 };
 use config::{Command, Config};
@@ -31,7 +31,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 51] = [
+const COMMANDS: [(&str, &str); 52] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::next", "Tab: Next"),
@@ -98,6 +98,7 @@ const COMMANDS: [(&str, &str); 51] = [
     ("settings::open_file", "Settings: Open config.toml"),
     ("app::restart", "App: Restart"),
     ("app::quit", "App: Quit"),
+    ("app::quit_all", "App: Quit and End All Sessions"),
 ];
 
 /// Binds the default keys.
@@ -170,6 +171,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         // Leaves the key to the program.
         "none" => Box::new(NoAction {}),
         "app::quit" => Box::new(Quit),
+        "app::quit_all" => Box::new(QuitAll),
         "app::restart" => Box::new(Restart),
         "palette::toggle" => Box::new(TogglePalette),
         "quick_terminal::toggle" => Box::new(ToggleQuickTerminal),
