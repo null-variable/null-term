@@ -4,6 +4,7 @@
 mod agent_panel;
 mod chats;
 mod chrome;
+mod eyedropper;
 mod file_panel;
 mod gui;
 mod host_form;

@@ -1,7 +1,8 @@
 //! Edits the theme in use. Every pane shows the changes at once, but only saving keeps them.
 
 use crate::{
-    chrome::{Shades, badge, button, main_button, not_ready, text},
+    chrome::{Shades, badge, button, main_button, text},
+    eyedropper,
     settings::{self, Settings},
 };
 use config::{Appearance, Changes, Colors, READABLE, Slot, contrast};
@@ -46,6 +47,9 @@ pub struct ThemeEditor {
     problem: Option<SharedString>,
     /// The theme next to the one in use, as its file has it.
     compared: Option<(String, Arc<Appearance>)>,
+    /// Whether the mouse was pressed on the eyedropper and is still down.
+    #[cfg(windows)]
+    picks: bool,
 }
 
 impl ThemeEditor {
@@ -74,6 +78,8 @@ impl ThemeEditor {
             hue_bounds: Rc::default(),
             problem: None,
             compared: None,
+            #[cfg(windows)]
+            picks: false,
         };
         this.show_selected(cx);
         this
@@ -378,10 +384,7 @@ impl ThemeEditor {
             .debug_selector(|| "theme-generate".into())
             .px(px(8.))
             .on_click(cx.listener(|this, _, _, cx| this.generate(cx)));
-        let eyedropper = not_ready(
-            button("theme-pick", "Eyedropper", shades).px(px(8.)),
-            "The eyedropper",
-        );
+        let eyedropper = Self::eyedropper(shades, cx);
         div()
             .flex()
             .flex_none()
@@ -396,6 +399,58 @@ impl ThemeEditor {
                     .child(text(11.5, shades.muted, config::oklch_text(color)))
                     .child(div().flex().gap(px(6.)).child(eyedropper).child(generate)),
             )
+    }
+
+    #[cfg(not(windows))]
+    fn eyedropper(shades: &Shades, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("theme-pick", "Eyedropper", shades)
+            .px(px(8.))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.spawn(async move |this, cx| {
+                    let picked = eyedropper::pick().await;
+                    let _ = this.update(cx, |this, cx| match picked {
+                        Ok(Some(color)) => this.take(color, cx),
+                        Ok(None) => {}
+                        Err(problem) => {
+                            this.problem = Some(problem.into());
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }))
+    }
+
+    /// Windows has no eyedropper of its own. The window gets the mouse until the button is up,
+    /// also outside of it.
+    #[cfg(windows)]
+    fn eyedropper(shades: &Shades, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("theme-pick", "Drag to pick", shades)
+            .px(px(8.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.picks = true),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.picks = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if std::mem::take(&mut this.picks)
+                        && let Some(color) = eyedropper::under_mouse()
+                    {
+                        this.take(color, cx);
+                    }
+                }),
+            )
+    }
+
+    /// Gives the selected one a color from the screen.
+    fn take(&mut self, color: u32, cx: &mut Context<Self>) {
+        self.change([(self.selected, color)], cx);
+        self.show_selected(cx);
     }
 
     /// How well a color reads on the background, with a button that repairs it.

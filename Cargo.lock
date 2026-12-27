@@ -4143,6 +4143,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "anyhow",
+ "ashpd 0.13.13",
  "block2 0.6.2",
  "config",
  "crossterm",

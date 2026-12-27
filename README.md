@@ -73,7 +73,7 @@ The first of these agents also suggests shell commands. Type `#` and what you wa
 
 ## Theme editor
 
-`Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click. `Compare Themes` shows sample output in another theme next to the one in use.
+`Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click. `Eyedropper` takes a color from anywhere on the screen; on Windows, drag from `Drag to pick` to the color. `Compare Themes` shows sample output in another theme next to the one in use.
 
 ## Recordings
 
