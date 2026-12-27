@@ -5,7 +5,7 @@ use crate::{
     chrome::{Shades, badge, button, main_button, section, text},
     keymap, settings,
     teleport::{self, Node},
-    workspace::{Connect, ConnectNode, InsertSnippet, InsertSuggestion, ToggleForward},
+    workspace::{Connect, ConnectNode, InsertSnippet, InsertSuggestion, OpenRemote, ToggleForward},
 };
 use config::{AcpAgent, Host, HostKind};
 use futures::channel::oneshot;
@@ -78,8 +78,11 @@ impl Palette {
         }));
         let hosts = settings::hosts(cx);
         let forwards: Vec<_> = hosts.iter().flat_map(toggle_forwards).collect();
+        let with_shell = hosts.iter().filter(|host| host.kind == HostKind::Ssh);
+        let remotes: Vec<_> = with_shell.map(open_remote).collect();
         entries.extend(hosts.into_iter().map(connect));
         entries.extend(forwards);
+        entries.extend(remotes);
         entries.extend(teleport::get(cx).nodes.into_iter().map(connect_node));
         let agent = settings::acp_agents(cx).first().cloned();
         let asker = agent.zip(pane).map(|(agent, pane)| Asker {
@@ -414,6 +417,13 @@ fn connect(host: Host) -> Entry {
     Entry {
         title: title.into(),
         action: Some(Box::new(Connect(host))),
+    }
+}
+
+fn open_remote(host: &Host) -> Entry {
+    Entry {
+        title: format!("remote: {} (sessions that stay on the host)", host.name).into(),
+        action: Some(Box::new(OpenRemote(host.name.clone()))),
     }
 }
 

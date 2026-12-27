@@ -1,7 +1,7 @@
 use crate::{
     keymap, notifications,
     quick::{self, Order},
-    settings, teleport, update,
+    remote, settings, teleport, update,
     windows::{self, Events, State},
     workspace::spawn_shell,
 };
@@ -36,14 +36,21 @@ impl Global for EndingSessions {}
 
 const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn run() -> Result<()> {
-    let socket = ipc::socket_path()?;
-    let (client, events) = connect_or_start_mux(|| connect(&socket))?;
+/// Shows the sessions of this computer, or those of the host with this name.
+pub fn run(host: Option<&str>) -> Result<()> {
+    let (client, events) = match host {
+        Some(name) => remote::connect(name)?,
+        None => {
+            let socket = ipc::socket_path()?;
+            connect_or_start_mux(|| connect(&socket))?
+        }
+    };
+    let is_remote = host.is_some();
     // The first shell needs the settings before the app runs. With a mistake in them, the mux keeps
     // what it has.
     if let Some(Ok(config)) = config::dir().map(|dir| config::load(&dir)) {
         client
-            .call(configure(&config))
+            .call(configure(&config, is_remote))
             .context("could not apply the settings")?;
     }
     let state = attach(&client)?;
@@ -61,7 +68,12 @@ pub fn run() -> Result<()> {
             });
         }
     });
-    app.run(move |cx| start(client, state, events, cx));
+    app.run(move |cx| {
+        if is_remote {
+            cx.set_global(remote::Remote);
+        }
+        start(client, state, events, cx);
+    });
     Ok(())
 }
 
@@ -75,10 +87,11 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     terminal_view::init(cx);
     keymap::init(cx);
     notifications::init(client.clone(), cx);
+    let is_remote = remote::is_remote(cx);
     if let Some(dir) = config::dir() {
         let client = client.clone();
         let configure = move |config: &config::Config| {
-            client.request(configure(config), |result| {
+            client.request(configure(config, is_remote), |result| {
                 if let Err(error) = result {
                     eprintln!("could not apply the settings: {error}");
                 }
@@ -136,15 +149,20 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     .detach();
 
     windows::open(client, state, events, cx);
+    // The app for this computer does the rest.
+    if is_remote {
+        return;
+    }
     quick::init(cx);
     update::init(cx);
     teleport::init(cx);
 }
 
-fn configure(config: &config::Config) -> Request {
+fn configure(config: &config::Config, is_remote: bool) -> Request {
     let (terminal, mcp) = (&config.terminal, config.mcp);
     Request::Configure {
-        shell: terminal.shell.clone(),
+        // The path is one of this computer.
+        shell: terminal.shell.clone().filter(|_| !is_remote),
         scrollback: terminal.scrollback,
         shell_integration: terminal.shell_integration,
         encoding: terminal.encoding.clone(),
@@ -168,7 +186,8 @@ fn configure(config: &config::Config) -> Request {
             keep_days: config.recording.keep_days,
             max_megabytes: config.recording.max_megabytes,
         },
-        keep_alive: config.mux.keep_alive,
+        // A lost connection must not end the sessions of a host.
+        keep_alive: config.mux.keep_alive || is_remote,
         restore_scrollback: config.mux.restore_scrollback,
     }
 }
@@ -238,6 +257,10 @@ pub fn connect(socket: &Path) -> io::Result<(Client, Events)> {
     let client = Client::connect(socket, ClientRole::Gui, move |event| {
         let _ = sender.unbounded_send(event);
     })?;
+    subscribe(client, events)
+}
+
+pub fn subscribe(client: Client, events: Events) -> io::Result<(Client, Events)> {
     client.call(Request::Subscribe {
         panes: PaneFilter::All,
         events: EventKind::ALL.to_vec(),

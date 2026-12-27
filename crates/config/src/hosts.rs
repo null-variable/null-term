@@ -249,6 +249,19 @@ impl Host {
         argv
     }
 
+    /// The program that leads to the mux on the host, with its arguments. Like `sftp_argv`, it has
+    /// no terminal to ask for a password in.
+    pub fn mux_argv(&self) -> Vec<String> {
+        let mut argv = self.options();
+        if !self.uses_saved_password() {
+            argv.extend(["-o".into(), "BatchMode=yes".into()]);
+        }
+        // Tells when the host is gone, as nothing else would.
+        argv.extend(["-o".into(), "ServerAliveInterval=15".into(), "-T".into()]);
+        argv.extend([self.target().into(), "null-term mux --stdio".into()]);
+        argv
+    }
+
     /// The program that only forwards the port, with its arguments. `None` if `forward` is not
     /// written as in the settings.
     pub fn forward_argv(&self, forward: &str) -> Option<Vec<String>> {
@@ -475,6 +488,11 @@ mod tests {
             "sftp",
         ];
         assert_eq!(files, batch);
+        let mux = host("name = 'web'\nport = 2222\ncommand = 'top'").mux_argv();
+        assert_eq!(
+            mux.join(" "),
+            "ssh -p 2222 -o BatchMode=yes -o ServerAliveInterval=15 -T web null-term mux --stdio"
+        );
         let files = host("name = 'web'\nsave_password = true").sftp_argv();
         assert_eq!(files, ["ssh", "-s", "web", "sftp"]);
         let full = host(

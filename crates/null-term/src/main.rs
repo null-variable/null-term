@@ -49,7 +49,8 @@ fn main() -> Result<()> {
         return password::answer(&host, question);
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => gui::run(),
+        [] => gui::run(None),
+        ["remote", host] => gui::run(Some(host)),
         ["mux"] => run_mux(),
         // Runs on a host, started by `ssh`.
         ["mux", "--stdio"] => remote::relay(),
@@ -82,7 +83,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: null-term [mux | play <file> | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
+            "usage: null-term [remote <host> | mux | play <file> | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
         ),
     }
 }

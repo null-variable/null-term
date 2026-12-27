@@ -17,6 +17,7 @@ use crate::{
     permissions::{self, Permissions},
     picture,
     quick::{self, Order},
+    remote,
     remote_files::RemoteFiles,
     settings::{self, Settings},
     settings_screen::settings_screen,
@@ -102,6 +103,11 @@ pub struct ActivateTab(pub usize);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct Unpair(pub String);
+
+/// Shows the sessions of the mux on the host with this name, in an app of their own.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenRemote(pub String);
 
 /// Opens a tab on the host.
 #[derive(Clone, PartialEq, Action)]
@@ -996,7 +1002,8 @@ impl Workspace {
         let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
         // The directory of a host is not one of this computer.
         let program = pane.map(|pane| &pane.program);
-        let program = program.filter(|program| program.host.is_none());
+        let is_remote = remote::is_remote(cx);
+        let program = program.filter(|program| program.host.is_none() && !is_remote);
         let dir = program.and_then(|program| program.cwd.clone());
         // While `ssh` runs, the directory may be one of the host.
         let local = program.filter(|program| program.ssh.is_empty());
@@ -1008,7 +1015,7 @@ impl Workspace {
         let panes = self.tabs.list().iter().flat_map(|tab| tab.layout.panes());
         let dirs = panes.filter_map(|id| {
             let program = &self.panes.get(&id)?.program;
-            let is_local = program.host.is_none() && program.ssh.is_empty();
+            let is_local = program.host.is_none() && program.ssh.is_empty() && !is_remote;
             Some((id, program.cwd.clone().filter(|_| is_local)?))
         });
         let dirs = dirs.collect();
@@ -1376,6 +1383,22 @@ impl Workspace {
         self.spawn(spawn_shell(target, self.focused_pane()), None, window, cx);
     }
 
+    /// Tells the user if that app ends with an error, as when the host has no null-term.
+    fn open_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = name.to_owned();
+        let running = cx
+            .background_executor()
+            .spawn(async move { remote::open(&name) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(error) = running.await else { return };
+            let _ = this.update_in(cx, |_, window, cx| {
+                let (title, detail) = ("Could not show the sessions", format!("{error:#}"));
+                drop(window.prompt(PromptLevel::Warning, title, Some(&detail), &["OK"], cx));
+            });
+        })
+        .detach();
+    }
+
     fn connect(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
         if to.kind == HostKind::Ftp {
             self.open_ftp(to, window, cx);
@@ -1456,7 +1479,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let env = match to.uses_saved_password().then(|| password::environment(to)) {
+        // The keychain is not on the host that `ssh` would run on.
+        let has_password = to.uses_saved_password() && !remote::is_remote(cx);
+        let env = match has_password.then(|| password::environment(to)) {
             Some(Ok(env)) => env,
             Some(Err(error)) => {
                 // `ssh` asks in the terminal then.
@@ -2666,6 +2691,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, Connect(host): &Connect, window, cx| {
                 this.connect(host, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, OpenRemote(name): &OpenRemote, window, cx| {
+                    this.open_remote(name, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, snippet: &InsertSnippet, window, cx| {
                 this.insert_snippet(&snippet.0, window, cx);
             }))

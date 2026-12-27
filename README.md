@@ -95,6 +95,8 @@ With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after yo
 
 `Tab: New with Another Shell` in the command palette lists the shells of the computer. On Windows, these include the Linux distributions of WSL.
 
+`remote: <host>` in the command palette, or `null-term remote <host>`, shows sessions that run on an SSH host and go on there when the connection ends. The same version of null-term has to be installed on the host, where `ssh <host> null-term` finds it. Logging in needs a key or a saved password. The file panel and the list of repositories stay empty in these windows.
+
 ## Agents
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.

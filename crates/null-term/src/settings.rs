@@ -383,8 +383,10 @@ pub fn notifications(cx: &App) -> config::Notifications {
 
 /// Whether the sessions go on without the app.
 pub fn keeps_sessions(cx: &App) -> bool {
-    cx.try_global::<Settings>()
-        .is_some_and(|settings| settings.config.mux.keep_alive)
+    crate::remote::is_remote(cx)
+        || cx
+            .try_global::<Settings>()
+            .is_some_and(|settings| settings.config.mux.keep_alive)
 }
 
 pub fn mcp(cx: &App) -> config::Mcp {
