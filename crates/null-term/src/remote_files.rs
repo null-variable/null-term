@@ -3,16 +3,19 @@
 use crate::{
     chrome::{Shades, button, main_button, panel_header, right_panel, text},
     file_panel::{WIDTH, size_text},
-    password,
+    password, settings,
     transfers::{self, Transfers},
 };
 use config::{Host, HostKind};
-use futures::channel::oneshot;
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    relative,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
+    px, relative,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -20,6 +23,7 @@ use mux_protocol::{
     TransferId, TransferState,
 };
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -51,8 +55,28 @@ pub struct RemoteFiles {
     asking: Option<Asking>,
     /// Uploads that change what the listing shows once they are over.
     uploads: Vec<TransferId>,
+    edits: Vec<Edit>,
     problem: Option<SharedString>,
 }
+
+/// A file of the host that is open in an editor here. Each save goes back to the host.
+// shortcut: the copy stays in the temporary directory, as an editor may still have it open.
+struct Edit {
+    path: String,
+    local: PathBuf,
+    /// What the host had when the two were last the same.
+    theirs: Option<RemoteFile>,
+    /// The state of the copy that came from the host or was last sent there.
+    saved: Option<Stamp>,
+    /// Whether something is under way, after which the copy is looked at again.
+    busy: bool,
+    /// With whether it was among all transfers yet. Cancelled ones vanish from there.
+    transfer: Option<(TransferId, bool)>,
+    /// Set once the copy is there.
+    watching: Option<Task<()>>,
+}
+
+type Stamp = (SystemTime, u64);
 
 enum Link {
     None,
@@ -85,6 +109,7 @@ impl RemoteFiles {
     ) -> Self {
         cx.observe_global::<Transfers>(|this, cx| {
             this.check_uploads(cx);
+            this.check_edits(cx);
             cx.notify();
         })
         .detach();
@@ -106,6 +131,7 @@ impl RemoteFiles {
             naming: None,
             asking: None,
             uploads: Vec::new(),
+            edits: Vec::new(),
             problem: None,
         }
     }
@@ -370,19 +396,241 @@ impl RemoteFiles {
         let request = FilesRequest::Copy {
             remote,
             direction,
-            local,
+            local: local.clone(),
             path,
             replace,
         };
+        self.send(request, cx, move |this, result, cx| {
+            let mut edits = this.edits.iter_mut();
+            let edit = edits.find(|edit| edit.local == local);
+            match result {
+                Ok(Response::Transfer(id)) => {
+                    if let Some(edit) = edit {
+                        edit.busy = true;
+                        edit.transfer = Some((id, false));
+                    }
+                    if direction == Direction::Upload {
+                        this.uploads.push(id);
+                    }
+                    // It may be over already.
+                    this.check_uploads(cx);
+                    this.check_edits(cx);
+                }
+                Ok(_) => {}
+                Err(problem) => {
+                    if let Some(edit) = edit {
+                        edit.busy = false;
+                    }
+                    this.fail(problem);
+                }
+            }
+        });
+    }
+
+    fn find_edit(&mut self, path: &str) -> Option<&mut Edit> {
+        self.edits.iter_mut().find(|edit| edit.path == path)
+    }
+
+    /// Opens the selected file in an editor, and sends it back whenever it is saved.
+    fn edit(&mut self, cx: &mut Context<Self>) {
+        let Some((file, path)) = self.selected().filter(|(file, _)| !file.is_dir) else {
+            return;
+        };
+        let file = file.clone();
+        self.problem = None;
+        if self.find_edit(&path).is_none() {
+            let dir = match private_dir() {
+                Ok(dir) => dir,
+                Err(error) => {
+                    self.fail(format!("Could not make a place for the file: {error}"));
+                    cx.notify();
+                    return;
+                }
+            };
+            self.edits.push(Edit {
+                path: path.clone(),
+                local: dir.join(local_name(&file.name)),
+                theirs: None,
+                saved: None,
+                busy: false,
+                transfer: None,
+                watching: None,
+            });
+        }
+        let Some(edit) = self.find_edit(&path) else {
+            return;
+        };
+        let now = stamp(&edit.local);
+        let is_changed = now.is_some() && now != edit.saved;
+        let is_current = now.is_some() && edit.theirs.as_ref() == Some(&file);
+        if edit.watching.is_some() && (edit.busy || is_changed || is_current) {
+            open_in_editor(edit.local.clone(), cx);
+        } else if !edit.busy {
+            edit.busy = true;
+            self.look(path, cx, |this, path, found, cx| {
+                this.copy_edit(path, Direction::Download, found, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Finds out what the host has at `path` now.
+    fn look(
+        &mut self,
+        path: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &str, Option<RemoteFile>, &mut Context<Self>) + 'static,
+    ) {
+        let Link::Ready(remote) = self.link else {
+            if let Some(edit) = self.find_edit(&path) {
+                edit.busy = false;
+                // The next save tries again.
+                edit.saved = None;
+            }
+            self.fail(format!("{path} was not copied: not connected"));
+            return;
+        };
+        let (dir, name) = path.rsplit_once('/').unwrap_or_default();
+        let (dir, name) = (if dir.is_empty() { "/" } else { dir }, name.to_owned());
+        let request = FilesRequest::List {
+            remote,
+            path: dir.into(),
+        };
         self.send(request, cx, move |this, result, cx| match result {
-            Ok(Response::Transfer(id)) if direction == Direction::Upload => {
-                this.uploads.push(id);
-                // It may be over already.
-                this.check_uploads(cx);
+            Ok(Response::Listing(listing)) => {
+                let found = listing.files.into_iter().find(|file| file.name == name);
+                then(this, &path, found, cx);
             }
             Ok(_) => {}
-            Err(problem) => this.fail(problem),
+            Err(problem) => {
+                if let Some(edit) = this.find_edit(&path) {
+                    edit.busy = false;
+                    // The next save tries again.
+                    edit.saved = None;
+                }
+                this.fail(format!("{name} was not copied: {problem}"));
+            }
         });
+    }
+
+    /// `found` is what the host has now. An upload only replaces what the user has seen.
+    fn copy_edit(
+        &mut self,
+        path: &str,
+        direction: Direction,
+        found: Option<RemoteFile>,
+        cx: &mut Context<Self>,
+    ) {
+        let Link::Ready(remote) = self.link else {
+            return;
+        };
+        let Some(edit) = self.find_edit(path) else {
+            return;
+        };
+        let replace = match direction {
+            Direction::Download => {
+                edit.theirs = found;
+                true
+            }
+            Direction::Upload => found.is_some() && found == edit.theirs,
+        };
+        let local = edit.local.clone();
+        self.copy(remote, direction, local, path.into(), replace, cx);
+    }
+
+    /// Goes on with the edits whose transfers are over.
+    fn check_edits(&mut self, cx: &mut Context<Self>) {
+        let mut ended = Vec::new();
+        for edit in &mut self.edits {
+            let Some((id, seen)) = &mut edit.transfer else {
+                continue;
+            };
+            let all = transfers::all(cx);
+            let transfer = all.iter().find(|transfer| transfer.id == *id);
+            let is_over = transfer.map_or(*seen, |transfer| transfer.state.is_over());
+            *seen |= transfer.is_some();
+            if is_over {
+                let done = transfer.filter(|transfer| transfer.state == TransferState::Done);
+                ended.push((edit.path.clone(), *id, done.map(|done| done.direction)));
+                edit.transfer = None;
+                edit.busy = false;
+            }
+        }
+        for (path, id, done) in ended {
+            match done {
+                Some(Direction::Download) => {
+                    transfers::dismiss(id, cx);
+                    self.open_edit(&path, cx);
+                }
+                Some(Direction::Upload) => {
+                    // Or every save would leave a line in the list.
+                    transfers::dismiss(id, cx);
+                    if let Some(edit) = self.find_edit(&path) {
+                        edit.busy = true;
+                    }
+                    self.look(path, cx, |this, path, found, cx| {
+                        if let Some(edit) = this.find_edit(path) {
+                            edit.theirs = found;
+                            edit.busy = false;
+                        }
+                        this.send_edit(path, cx);
+                    });
+                }
+                None => self.send_edit(&path, cx),
+            }
+        }
+    }
+
+    /// The copy has arrived.
+    fn open_edit(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(edit) = self.find_edit(path) else {
+            return;
+        };
+        edit.saved = stamp(&edit.local);
+        let local = edit.local.clone();
+        if edit.watching.is_none() {
+            let (sender, mut changes) = mpsc::unbounded();
+            let watcher = settings::watch(local.parent().unwrap_or(&local), move || {
+                let _ = sender.unbounded_send(());
+            });
+            let watcher = match watcher {
+                Ok(watcher) => watcher,
+                Err(error) => {
+                    self.fail(format!("Could not watch the file for changes: {error}"));
+                    return;
+                }
+            };
+            let path = path.to_owned();
+            edit.watching = Some(cx.spawn(async move |this, cx| {
+                let _watcher = watcher;
+                while changes.next().await.is_some() {
+                    cx.background_executor().timer(settings::SETTLE).await;
+                    while let Some(Some(())) = changes.next().now_or_never() {}
+                    let sent = this.update(cx, |this, cx| this.send_edit(&path, cx));
+                    if sent.is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+        open_in_editor(local, cx);
+    }
+
+    /// Sends the copy to the host if it was saved since the last time.
+    fn send_edit(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(edit) = self.find_edit(path) else {
+            return;
+        };
+        let now = stamp(&edit.local);
+        if edit.busy || edit.watching.is_none() || now.is_none() || now == edit.saved {
+            return;
+        }
+        edit.saved = now;
+        edit.busy = true;
+        self.look(path.into(), cx, |this, path, found, cx| {
+            this.copy_edit(path, Direction::Upload, found, cx);
+        });
+        cx.notify();
     }
 
     fn check_uploads(&mut self, cx: &mut Context<Self>) {
@@ -582,10 +830,15 @@ impl RemoteFiles {
                 })),
             )
             .when(is_file, |tools| {
-                tools.child(
-                    tool("files-download", "↓ Download")
-                        .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
-                )
+                tools
+                    .child(
+                        tool("files-download", "↓ Download")
+                            .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
+                    )
+                    .child(
+                        tool("files-edit", "Edit")
+                            .on_click(cx.listener(|this, _, _, cx| this.edit(cx))),
+                    )
             })
             .when(selected.is_some(), |tools| {
                 tools
@@ -793,6 +1046,44 @@ impl RemoteFiles {
             .children(bar)
             .children(reason.map(|reason| text(11.5, shades.muted, reason).whitespace_normal()))
     }
+}
+
+fn stamp(file: &Path) -> Option<Stamp> {
+    let data = fs::metadata(file).ok()?;
+    Some((data.modified().ok()?, data.len()))
+}
+
+/// Only the user can read what is in it.
+fn private_dir() -> io::Result<PathBuf> {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    let time = time.unwrap_or_default().as_nanos();
+    let name = format!("null-term-edit-{}-{time}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir)?;
+    Ok(dir)
+}
+
+/// The host must not choose a place outside of the directory.
+fn local_name(name: &str) -> String {
+    let is_special = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
+    name.replace(is_special, "_")
+}
+
+/// The system would run some files of the host instead of showing them.
+#[cfg(windows)]
+fn open_in_editor(file: PathBuf, _: &gpui::App) {
+    if let Err(error) = std::process::Command::new("notepad.exe").arg(&file).spawn() {
+        eprintln!("cannot open {}: {error}", file.display());
+    }
+}
+
+#[cfg(not(windows))]
+fn open_in_editor(file: PathBuf, cx: &gpui::App) {
+    settings::open_text(file, cx);
 }
 
 impl Render for RemoteFiles {

@@ -14,7 +14,7 @@ use std::{
 };
 
 /// Editors save in several steps, between which the file can be missing or empty.
-const SETTLE: Duration = Duration::from_millis(100);
+pub const SETTLE: Duration = Duration::from_millis(100);
 
 /// Observers hear about every change to how something looks.
 pub struct Settings {
@@ -65,7 +65,10 @@ pub fn init(dir: PathBuf, configure: impl Fn(&config::Config) + 'static, cx: &mu
     .detach();
 }
 
-fn watch(dir: &Path, changed: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
+pub fn watch(
+    dir: &Path,
+    changed: impl Fn() + Send + 'static,
+) -> notify::Result<RecommendedWatcher> {
     // Only a directory that exists can be watched.
     fs::create_dir_all(dir)?;
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -292,7 +295,7 @@ pub fn open(cx: &mut App) {
 
 /// Without an app for TOML files, macOS would not open one, so this asks for the text editor.
 #[cfg(all(target_os = "macos", not(test)))]
-fn open_text(path: PathBuf, cx: &App) {
+pub fn open_text(path: PathBuf, cx: &App) {
     let opening = async move {
         let status = std::process::Command::new("open")
             .arg("-t")
@@ -306,7 +309,7 @@ fn open_text(path: PathBuf, cx: &App) {
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
-fn open_text(path: PathBuf, cx: &App) {
+pub fn open_text(path: PathBuf, cx: &App) {
     cx.open_with_system(&path);
 }
 

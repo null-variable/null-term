@@ -3704,6 +3704,46 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
 
+        let until = |what: &str,
+                     cx: &mut VisualTestContext,
+                     is_so: &dyn Fn(&mut VisualTestContext) -> bool| {
+            let begin = Instant::now();
+            while !is_so(cx) {
+                assert!(begin.elapsed() < PATIENCE, "{what}");
+                cx.executor().advance_clock(settings::SETTLE);
+                cx.run_until_parked();
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let old = remote.join("old.txt");
+        click("files-edit", cx);
+        until("no editor opened", cx, &|cx| cx.opened_path().is_some());
+        let copy = cx.opened_path().unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"old");
+        for text in ["edited", "edited again"] {
+            std::fs::write(&copy, text).unwrap();
+            until("the save did not reach the host", cx, &|_| {
+                std::fs::read(&old).unwrap_or_default() == text.as_bytes()
+            });
+        }
+        until("the uploads stay in the list", cx, &|cx| {
+            cx.update(|_, cx| {
+                let mut all = crate::transfers::all(cx).iter();
+                !all.any(|one| one.local == copy)
+            })
+        });
+        // What somebody else wrote in the meantime stays until the user says otherwise.
+        std::fs::write(&old, "written by somebody else").unwrap();
+        std::fs::write(&copy, "mine").unwrap();
+        until("nobody asked about the changed file", cx, &|cx| {
+            cx.update(|_, cx| {
+                let mut all = crate::transfers::all(cx).iter();
+                all.any(|one| one.local == copy && one.state == mux_protocol::TransferState::Exists)
+            })
+        });
+        assert_eq!(std::fs::read(&old).unwrap(), b"written by somebody else");
+        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+
         click("files-rename", cx);
         cx.simulate_input("2");
         cx.simulate_keystrokes("enter");
