@@ -1,5 +1,5 @@
 {
-  "protocol": 53,
+  "protocol": 54,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -2673,8 +2673,25 @@
           },
           {
             "description": "There is a file with that name, which was not to be replaced.",
-            "type": "string",
-            "const": "Exists"
+            "type": "object",
+            "properties": {
+              "Exists": {
+                "type": "object",
+                "properties": {
+                  "is_newer": {
+                    "description": "Whether the file to copy is known to have changed after the one that is there.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "is_newer"
+                ]
+              }
+            },
+            "required": [
+              "Exists"
+            ],
+            "additionalProperties": false
           },
           {
             "type": "object",

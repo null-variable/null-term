@@ -116,8 +116,21 @@ async fn files_arrive_whole_and_replace_only_when_told() {
     fs::set_permissions(&to, fs::Permissions::from_mode(0o640)).unwrap();
     symlink("big", there.join("link")).unwrap();
     let link = text(&there.join("link"));
-    let sent = remote.upload(&from, &link, false, &never, |_, _| {}).await;
-    assert_eq!(sent.unwrap(), Outcome::Exists);
+    let changed = |file: &Path, seconds| {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    changed(&to, 1_000_000_000);
+    for (seconds, is_newer) in [
+        (999_999_999, false),
+        (1_000_000_000, false),
+        (1_000_000_001, true),
+    ] {
+        changed(&from, seconds);
+        let sent = remote.upload(&from, &link, false, &never, |_, _| {}).await;
+        assert_eq!(sent.unwrap(), Outcome::Exists { is_newer });
+    }
     assert_eq!(fs::read(&to).unwrap(), b"old");
     let sent = remote.upload(&from, &link, true, &never, |_, _| {}).await;
     assert_eq!(sent.unwrap(), Outcome::Done);
@@ -134,7 +147,12 @@ async fn files_arrive_whole_and_replace_only_when_told() {
     let got = remote
         .download(&text(&to), &back, false, &never, |_, _| {})
         .await;
-    assert_eq!(got.unwrap(), Outcome::Exists);
+    assert_eq!(got.unwrap(), Outcome::Exists { is_newer: false });
+    changed(&back, 1_000_000_000);
+    let got = remote
+        .download(&text(&to), &back, false, &never, |_, _| {})
+        .await;
+    assert_eq!(got.unwrap(), Outcome::Exists { is_newer: true });
 
     // Nothing is left of what was given up.
     let cancel = Control::default();

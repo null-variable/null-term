@@ -249,7 +249,8 @@ async fn files_arrive_whole_and_replace_only_when_told() {
 
         let to = "/home/b.txt";
         let sent = remote.upload(&from, to, false, &never, progress).await;
-        assert_eq!(sent.unwrap(), Outcome::Exists);
+        // The file on the server is from 2020, which old servers do not tell.
+        assert_eq!(sent.unwrap(), Outcome::Exists { is_newer: !is_old });
         assert_eq!(server.get(to).unwrap(), b"12345");
         let sent = remote.upload(&from, to, true, &never, progress).await;
         assert_eq!(sent.unwrap(), Outcome::Done);
@@ -258,7 +259,7 @@ async fn files_arrive_whole_and_replace_only_when_told() {
 
         fs::write(&back, "old").unwrap();
         let got = remote.download(to, &back, false, &never, progress).await;
-        assert_eq!(got.unwrap(), Outcome::Exists);
+        assert_eq!(got.unwrap(), Outcome::Exists { is_newer: false });
         assert_eq!(fs::read(&back).unwrap(), b"old");
         // Two at the same time need two connections.
         let other = dir.join("other");

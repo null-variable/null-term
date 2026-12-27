@@ -305,7 +305,9 @@ impl Mux {
         let result = self.copy(&connection, &transfer, replace, &control).await;
         let (end, kept) = match result {
             Ok(Some(Outcome::Done)) => (TransferState::Done, None),
-            Ok(Some(Outcome::Exists)) => (TransferState::Exists, control.resume),
+            Ok(Some(Outcome::Exists { is_newer })) => {
+                (TransferState::Exists { is_newer }, control.resume)
+            }
             Ok(Some(Outcome::Cancelled)) => (TransferState::Cancelled, control.resume),
             Ok(Some(Outcome::Paused(kept))) => (TransferState::Paused, Some(kept)),
             // It did not get its turn.

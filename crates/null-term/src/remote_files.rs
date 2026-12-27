@@ -1051,7 +1051,8 @@ impl RemoteFiles {
                 shades.muted,
             ),
             TransferState::Done => ("Done".into(), shades.muted),
-            TransferState::Exists => ("Already there".into(), shades.yellow),
+            TransferState::Exists { is_newer: true } => ("Older one there".into(), shades.yellow),
+            TransferState::Exists { .. } => ("Already there".into(), shades.yellow),
             TransferState::Cancelled => ("Cancelled".into(), shades.muted),
             TransferState::Failed { .. } => ("Failed".into(), shades.red),
             TransferState::Paused => (format!("Paused at {:.0}%", part * 100.), shades.yellow),
@@ -1064,7 +1065,7 @@ impl RemoteFiles {
         };
         let end = if transfer.state.is_over() {
             let label = match transfer.state {
-                TransferState::Exists => "Skip",
+                TransferState::Exists { .. } => "Skip",
                 _ => "Dismiss",
             };
             act(format!("transfer-dismiss-{id}"), label)
@@ -1077,14 +1078,15 @@ impl RemoteFiles {
                 },
             ))
         };
-        let replace = (transfer.state == TransferState::Exists).then(|| {
+        let exists = matches!(transfer.state, TransferState::Exists { .. });
+        let replace = exists.then(|| {
             let old = transfer.clone();
             act(format!("transfer-replace-{id}"), "Overwrite")
                 .on_click(cx.listener(move |this, _, _, cx| this.overwrite(old.clone(), cx)))
         });
         // An edited file belongs to the one on the host, and not to a second one.
         let is_edit = self.edits.iter().any(|edit| edit.local == transfer.local);
-        let both = (transfer.state == TransferState::Exists && !is_edit).then(|| {
+        let both = (exists && !is_edit).then(|| {
             let old = transfer.clone();
             act(format!("transfer-both-{id}"), "Keep both")
                 .on_click(cx.listener(move |this, _, _, cx| this.keep_both(old.clone(), cx)))
@@ -1286,8 +1288,10 @@ impl Render for RemoteFiles {
             .iter()
             .map(|transfer| self.transfer(transfer, shades, cx))
             .collect();
-        let existing = all.iter().filter(|one| one.state == TransferState::Exists);
+        let existing = all.iter();
+        let existing = existing.filter(|one| matches!(one.state, TransferState::Exists { .. }));
         let existing: Vec<_> = existing.cloned().collect();
+        let is_newer = |one: &Transfer| one.state == TransferState::Exists { is_newer: true };
         let for_all = (existing.len() > 1).then(|| {
             let act = |id: &'static str, label: &'static str| {
                 button(id, label, shades)
@@ -1295,9 +1299,25 @@ impl Render for RemoteFiles {
                     .py(px(2.))
             };
             let skipped: Vec<_> = existing.iter().map(|one| one.id).collect();
+            let older = existing.iter().any(is_newer).then(|| {
+                let existing = existing.clone();
+                act("transfers-replace-older", "Overwrite older").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        for old in existing.clone() {
+                            if is_newer(&old) {
+                                this.overwrite(old, cx);
+                            } else {
+                                transfers::dismiss(old.id, cx);
+                            }
+                        }
+                        cx.notify();
+                    },
+                ))
+            });
             div()
                 .flex()
                 .flex_none()
+                .flex_wrap()
                 .gap(px(8.))
                 .child(
                     act("transfers-replace-all", "Overwrite all").on_click(cx.listener(
@@ -1308,6 +1328,7 @@ impl Render for RemoteFiles {
                         },
                     )),
                 )
+                .children(older)
                 .child(act("transfers-skip-all", "Skip all").on_click(cx.listener(
                     move |_, _, _, cx| {
                         for id in &skipped {

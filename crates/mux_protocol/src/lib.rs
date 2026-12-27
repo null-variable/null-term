@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 53;
-pub const MIN_PROTOCOL: u16 = 53;
+pub const PROTOCOL: u16 = 54;
+pub const MIN_PROTOCOL: u16 = 54;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -800,7 +800,10 @@ pub enum TransferState {
     Running,
     Done,
     /// There is a file with that name, which was not to be replaced.
-    Exists,
+    Exists {
+        /// Whether the file to copy is known to have changed after the one that is there.
+        is_newer: bool,
+    },
     Cancelled,
     Failed {
         reason: String,

@@ -74,7 +74,10 @@ pub struct RemoteFile {
 pub enum Outcome {
     Done,
     /// There is a file with that name, and it was not to be replaced.
-    Exists,
+    Exists {
+        /// Whether the file to copy is known to have changed after the one that is there.
+        is_newer: bool,
+    },
     Cancelled,
     /// To go on, copy again with this in `Control::resume`.
     Paused(Kept),
@@ -343,7 +346,8 @@ impl Sftp {
         ensure!(!data.is_dir(), "{from} is a directory");
         let total = data.size.unwrap_or(0);
         if !replace && fs::symlink_metadata(to).await.is_ok() {
-            return Ok(Outcome::Exists);
+            let is_newer = is_newer(data.mtime, local_time(to).await);
+            return Ok(Outcome::Exists { is_newer });
         }
         let part = local_part(to)?;
         let stamp = Source {
@@ -395,7 +399,11 @@ impl Sftp {
         let total = data.len();
         let exists = self.is_there(to).await?;
         if exists && !replace {
-            return Ok(Outcome::Exists);
+            // Fails for a link that leads nowhere.
+            let there = self.sftp.metadata(to).await.ok();
+            let there = there.and_then(|there| there.mtime);
+            let is_newer = is_newer(local_time(from).await, there);
+            return Ok(Outcome::Exists { is_newer });
         }
         // What a link leads to is replaced, and not the link.
         let to = match exists {
@@ -532,6 +540,17 @@ fn local_source(data: &std::fs::Metadata) -> Source {
         size: data.len(),
         modified: time.map(|time| time.as_nanos().to_string()),
     }
+}
+
+/// When the file changed, in seconds since 1970 as hosts tell it.
+async fn local_time(file: &Path) -> Option<u32> {
+    let time = fs::metadata(file).await.ok()?.modified().ok()?;
+    let time = time.duration_since(UNIX_EPOCH).ok()?;
+    time.as_secs().try_into().ok()
+}
+
+fn is_newer(from: Option<u32>, to: Option<u32>) -> bool {
+    from.zip(to).is_some_and(|(from, to)| from > to)
 }
 
 async fn create_part(part: &Path) -> Result<fs::File> {

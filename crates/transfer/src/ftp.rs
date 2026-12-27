@@ -2,8 +2,8 @@
 
 use crate::{
     CONNECT_LIMIT, Control, End, Kept, LOOKUPS, Listing, Outcome, Part, REPLY_LIMIT, RemoteFile,
-    Source, copy, from_home, is_plain_name, keep_part, local_part, local_source, open_part,
-    remote_part,
+    Source, copy, from_home, is_newer, is_plain_name, keep_part, local_part, local_source,
+    local_time, open_part, remote_part,
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -180,10 +180,13 @@ impl Ftp {
         control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
-        if !replace && fs::symlink_metadata(to).await.is_ok() {
-            return Ok(Outcome::Exists);
-        }
         let mut ftp = self.take().await?;
+        if !replace && fs::symlink_metadata(to).await.is_ok() {
+            let time = remote_time(&mut ftp, from).await.map_err(told)?;
+            self.give(ftp);
+            let is_newer = is_newer(time, local_time(to).await);
+            return Ok(Outcome::Exists { is_newer });
+        }
         let total = match find(&mut ftp, from).await.map_err(told)? {
             Some(Found::File { size }) => size,
             Some(Found::Dir) => return Err(anyhow!("{from} is a directory")),
@@ -253,8 +256,10 @@ impl Ftp {
         let found = find(&mut ftp, to).await.map_err(told)?;
         let exists = found.is_some();
         if exists && !replace {
+            let time = remote_time(&mut ftp, to).await.map_err(told)?;
             self.give(ftp);
-            return Ok(Outcome::Exists);
+            let is_newer = is_newer(local_time(from).await, time);
+            return Ok(Outcome::Exists { is_newer });
         }
         ensure!(!matches!(found, Some(Found::Dir)), "{to} is a directory");
         let mode = match exists {
@@ -394,6 +399,15 @@ async fn find(ftp: &mut AsyncRustlsFtpStream, path: &str) -> FtpResult<Option<Fo
     Ok(file.map(|file| Found::File { size: file.size }))
 }
 
+/// When the file changed, from servers that tell it.
+async fn remote_time(ftp: &mut AsyncRustlsFtpStream, path: &str) -> FtpResult<Option<u32>> {
+    match reply(ftp.mdtm(path)).await {
+        Ok(time) => Ok(mlsd_time(&time.strftime("%Y%m%d%H%M%S").to_string())),
+        Err(FtpError::UnexpectedResponse(_) | FtpError::BadResponse) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The permissions of a file, like `0644`, from servers that tell them.
 async fn mode(ftp: &mut AsyncRustlsFtpStream, path: &str) -> Option<String> {
     let line = reply(ftp.mlst(Some(path))).await.ok()?;
@@ -435,10 +449,7 @@ fn from_mlsd(line: &str) -> Option<RemoteFile> {
     if matches!(kind.as_str(), "cdir" | "pdir") {
         return None;
     }
-    let modified = fact(facts, "modify").and_then(|time| {
-        let file = ListParser::parse_mlsd(&format!("modify={time}; name")).ok()?;
-        seconds(&file)
-    });
+    let modified = fact(facts, "modify").and_then(mlsd_time);
     Some(RemoteFile {
         name: name.into(),
         is_dir: kind == "dir",
@@ -448,6 +459,12 @@ fn from_mlsd(line: &str) -> Option<RemoteFile> {
         modified,
         mode: fact(facts, "unix.mode").and_then(|mode| u32::from_str_radix(mode, 8).ok()),
     })
+}
+
+/// Reads a time like `20260102030405`.
+fn mlsd_time(time: &str) -> Option<u32> {
+    let file = ListParser::parse_mlsd(&format!("modify={time}; name")).ok()?;
+    seconds(&file)
 }
 
 fn fact<'a>(facts: &'a str, name: &str) -> Option<&'a str> {

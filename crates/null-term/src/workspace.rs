@@ -3672,7 +3672,8 @@ mod tests {
             cx.run_until_parked();
             let found = cx.update(|_, cx| {
                 let mut all = crate::transfers::all(cx).iter();
-                let found = all.find(|one| one.state == mux_protocol::TransferState::Exists);
+                let found =
+                    all.find(|one| matches!(one.state, mux_protocol::TransferState::Exists { .. }));
                 found.map(|one| one.id)
             });
             if let Some(id) = found {
@@ -3733,7 +3734,8 @@ mod tests {
             cx.run_until_parked();
             let found = cx.update(|_, cx| {
                 let mut all = crate::transfers::all(cx).iter();
-                let found = all.find(|one| one.state == mux_protocol::TransferState::Exists);
+                let found =
+                    all.find(|one| matches!(one.state, mux_protocol::TransferState::Exists { .. }));
                 found.map(|one| one.id)
             });
             if let Some(id) = found {
@@ -3762,6 +3764,22 @@ mod tests {
         for name in names {
             assert_eq!(std::fs::read(remote.join(name)).unwrap(), b"second");
         }
+        // Only what changed after the file on the host replaces it.
+        for (name, seconds) in names.into_iter().zip([4_000_000_000, 1_000_000_000]) {
+            let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+            let file = std::fs::File::options().write(true).open(local.join(name));
+            file.unwrap().set_modified(time).unwrap();
+        }
+        drop_both(cx);
+        click("transfers-replace-older", cx);
+        let begin = Instant::now();
+        while std::fs::read(remote.join(names[0])).unwrap_or_default() != b"third" {
+            assert!(begin.elapsed() < PATIENCE, "the newer file was not sent");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        wait("transfers-skip-all", false, cx);
+        assert_eq!(std::fs::read(remote.join(names[1])).unwrap(), b"second");
         drop_both(cx);
         click("transfers-replace-all", cx);
         let begin = Instant::now();
@@ -3819,7 +3837,10 @@ mod tests {
         until("nobody asked about the changed file", cx, &|cx| {
             cx.update(|_, cx| {
                 let mut all = crate::transfers::all(cx).iter();
-                all.any(|one| one.local == copy && one.state == mux_protocol::TransferState::Exists)
+                all.any(|one| {
+                    one.local == copy
+                        && matches!(one.state, mux_protocol::TransferState::Exists { .. })
+                })
             })
         });
         assert_eq!(std::fs::read(&old).unwrap(), b"written by somebody else");
@@ -4513,7 +4534,20 @@ exec cat
                 assert!(start.elapsed() < Duration::from_secs(20), "{tree}");
                 thread::sleep(Duration::from_millis(20));
             }
+        };
+        // The time stands still meanwhile, so that all of it comes before the first announcement.
+        for name in ["first", "wide", "second"] {
+            if name == "wide" {
+                cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+            }
+            let data = format!("echo {name}-$((40+2))\n").into_bytes();
+            client.call(Request::Input { pane, data }).unwrap();
+            until(cx, &|tree| tree.contains(&format!("{name}-42")));
         }
+        cx.executor().advance_clock(Duration::from_secs(1));
+        until(cx, &|tree| {
+            says(&serde_json::from_str(tree).unwrap_or_default(), "second-42")
+        });
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
@@ -4534,20 +4568,7 @@ exec cat
         cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
         cx.simulate_input("ROW-30-");
         assert!(wait_for_text(&client, pane, "row-30-", cx) > 0);
-        };
-        // The time stands still meanwhile, so that all of it comes before the first announcement.
-        for name in ["first", "wide", "second"] {
-            if name == "wide" {
-                cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
-            }
-            let data = format!("echo {name}-$((40+2))\n").into_bytes();
-            client.call(Request::Input { pane, data }).unwrap();
-            until(cx, &|tree| tree.contains(&format!("{name}-42")));
         // "row-30" is also found in "row-300-", which is newer.
-        cx.executor().advance_clock(Duration::from_secs(1));
-        until(cx, &|tree| {
-            says(&serde_json::from_str(tree).unwrap_or_default(), "second-42")
-        });
         cx.simulate_keystrokes("backspace");
         thread::sleep(Duration::from_millis(200));
         cx.run_until_parked();

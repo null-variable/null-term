@@ -174,7 +174,7 @@ fn files_go_both_ways_and_only_the_gui_may_ask() {
     assert!(fs::read(dir.join("c")).unwrap() == data);
     assert_eq!(
         copy(Direction::Upload, "a", "b").state,
-        TransferState::Exists
+        TransferState::Exists { is_newer: false }
     );
     let failed = copy(Direction::Download, "d", "missing").state;
     assert!(matches!(failed, TransferState::Failed { .. }), "{failed:?}");
