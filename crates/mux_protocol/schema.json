@@ -1,5 +1,5 @@
 {
-  "protocol": 54,
+  "protocol": 55,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -192,6 +192,12 @@
                   "restore_scrollback": {
                     "description": "Whether what the panes show is saved with them while `keep_alive` is on.",
                     "type": "boolean"
+                  },
+                  "parallel_transfers": {
+                    "description": "How many files are copied at the same time over one connection.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
                   }
                 },
                 "required": [
@@ -201,7 +207,8 @@
                   "mcp",
                   "recording",
                   "keep_alive",
-                  "restore_scrollback"
+                  "restore_scrollback",
+                  "parallel_transfers"
                 ]
               }
             },

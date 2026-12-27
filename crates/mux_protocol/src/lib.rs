@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 54;
-pub const MIN_PROTOCOL: u16 = 54;
+pub const PROTOCOL: u16 = 55;
+pub const MIN_PROTOCOL: u16 = 55;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -80,6 +80,8 @@ pub enum Request {
         keep_alive: bool,
         /// Whether what the panes show is saved with them while `keep_alive` is on.
         restore_scrollback: bool,
+        /// How many files are copied at the same time over one connection.
+        parallel_transfers: u32,
     },
     /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
     SetEncoding {

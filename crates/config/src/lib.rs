@@ -882,6 +882,25 @@ impl Default for Mux {
     }
 }
 
+const PARALLEL_TRANSFERS: RangeInclusive<u32> = 1..=10;
+
+/// The file panel.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    /// How many files are copied at the same time over one connection. The others wait.
+    #[schemars(range(min = *PARALLEL_TRANSFERS.start(), max = *PARALLEL_TRANSFERS.end()))]
+    pub parallel_transfers: u32,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            parallel_transfers: 3,
+        }
+    }
+}
+
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -896,6 +915,7 @@ pub struct Config {
     pub teleport: Teleport,
     pub recording: Recording,
     pub mux: Mux,
+    pub files: Files,
     /// Without those that only `~/.ssh/config` has. See `all_hosts`.
     pub hosts: Vec<Host>,
     pub snippets: Vec<Snippet>,
@@ -999,6 +1019,7 @@ struct ConfigFile {
     teleport: Teleport,
     recording: Recording,
     mux: Mux,
+    files: Files,
     hosts: Vec<Host>,
     snippets: Vec<Snippet>,
     acp_agents: Vec<AcpAgent>,
@@ -1647,6 +1668,12 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
             ));
         }
     }
+    if !PARALLEL_TRANSFERS.contains(&file.files.parallel_transfers) {
+        let (start, end) = PARALLEL_TRANSFERS.into_inner();
+        return Err(format!(
+            "{FILE}: parallel_transfers must be from {start} to {end}"
+        ));
+    }
     check(
         "size of the quick terminal",
         file.quick_terminal.size,
@@ -1666,6 +1693,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         teleport: file.teleport,
         recording: file.recording,
         mux: file.mux,
+        files: file.files,
         hosts: file.hosts,
         snippets: file.snippets,
         acp_agents: file.acp_agents,
@@ -2554,6 +2582,24 @@ mod tests {
         assert!(load("[mux]\nkeep = true").is_err());
         let config = load_files("mux", &[(FILE, "[mux]\nrestore_scrollback = false")]);
         assert!(!config.unwrap().mux.restore_scrollback);
+    }
+
+    #[test]
+    fn transfers_at_the_same_time_can_be_limited() {
+        let load = |text: &str| {
+            let config = load_files("files", &[(FILE, text)]);
+            config.map(|config| config.files.parallel_transfers)
+        };
+        assert_eq!(load(""), Ok(3));
+        assert_eq!(load("[files]\nparallel_transfers = 1"), Ok(1));
+        assert_eq!(load("[files]\nparallel_transfers = 10"), Ok(10));
+        for wrong in [
+            "parallel_transfers = 0",
+            "parallel_transfers = 11",
+            "parallel = 1",
+        ] {
+            assert!(load(&format!("[files]\n{wrong}")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

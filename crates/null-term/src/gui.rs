@@ -180,6 +180,7 @@ fn configure(config: &config::Config, is_remote: bool) -> Request {
         // A lost connection must not end the sessions of a host.
         keep_alive: config.mux.keep_alive || is_remote,
         restore_scrollback: config.mux.restore_scrollback,
+        parallel_transfers: config.files.parallel_transfers,
     }
 }
 

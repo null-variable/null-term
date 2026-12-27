@@ -39,6 +39,8 @@ A file with the same name stays until you choose `Overwrite`, `Keep both` or `Sk
 
 `Pause` next to a transfer in the file panel keeps what is already copied, and `Resume` goes on from there. If the file has changed in the meantime, or an FTP server does not tell its time and size, the copy starts over. A failed transfer has `Retry`, which also starts over. An update that keeps your sessions has to wait until no transfer is running or paused.
 
+Up to three files are copied at the same time over one connection, and the others wait. `parallel_transfers` under `[files]` in `config.toml` changes that, from 1 to 10. It also counts for open connections.
+
 ## Editing files on a host
 
 `Edit` in the file panel opens the selected file in the text editor of your computer, and every save goes back to the host while the panel is connected. If the file on the host has changed in the meantime, the panel asks before it overwrites it. The copy stays in the temporary directory of the system, where only you can read it.

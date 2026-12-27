@@ -12,12 +12,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::{runtime::Handle, sync::Semaphore};
+use tokio::{
+    runtime::Handle,
+    sync::{Semaphore, SemaphorePermit},
+};
 use tokio_util::sync::CancellationToken;
 use transfer::{Control, FtpLogin, Kept, Outcome, Remote};
 
-/// For each connection.
-const PARALLEL: usize = 3;
 /// Leaves room for the rest of the message.
 const LISTING_BYTES: usize = mux_protocol::MAX_FRAME_BYTES - 64 * 1024;
 /// More than a file takes in a message apart from its name.
@@ -37,7 +38,55 @@ pub struct Files {
 struct Connection {
     client: u64,
     remote: Arc<Remote>,
-    slots: Arc<Semaphore>,
+    slots: Arc<Slots>,
+}
+
+/// How many transfers may run at the same time, which can change while some do.
+struct Slots {
+    free: Semaphore,
+    sizes: Mutex<Sizes>,
+}
+
+struct Sizes {
+    wanted: usize,
+    /// Above `wanted` until enough of the transfers that already ran are over.
+    current: usize,
+}
+
+impl Slots {
+    fn new(count: u32) -> Self {
+        let count = count as usize;
+        Self {
+            free: Semaphore::new(count),
+            sizes: Mutex::new(Sizes {
+                wanted: count,
+                current: count,
+            }),
+        }
+    }
+
+    fn resize(&self, count: u32) {
+        let mut sizes = self.sizes.lock().unwrap();
+        sizes.wanted = count as usize;
+        if sizes.wanted > sizes.current {
+            self.free.add_permits(sizes.wanted - sizes.current);
+            sizes.current = sizes.wanted;
+        } else {
+            sizes.current -= self.free.forget_permits(sizes.current - sizes.wanted);
+        }
+    }
+
+    async fn take(&self) -> SemaphorePermit<'_> {
+        self.free.acquire().await.expect("it is never closed")
+    }
+
+    fn give_back(&self, slot: SemaphorePermit<'_>) {
+        let mut sizes = self.sizes.lock().unwrap();
+        if sizes.current > sizes.wanted {
+            sizes.current -= 1;
+            slot.forget();
+        }
+    }
 }
 
 struct Job {
@@ -60,6 +109,14 @@ impl Files {
     pub fn client_left(&mut self, client: u64) {
         self.connections
             .retain(|_, connection| connection.client != client);
+    }
+
+    pub fn set_parallel(&self, count: u32) {
+        // Those of closed connections go on with their transfers.
+        let jobs = self.transfers.values().map(|job| &job.connection);
+        for connection in self.connections.values().chain(jobs) {
+            connection.slots.resize(count);
+        }
     }
 
     pub fn runtime(&mut self) -> Result<Handle, MuxError> {
@@ -271,7 +328,7 @@ impl Mux {
         let connection = Connection {
             client,
             remote: Arc::new(remote),
-            slots: Arc::new(Semaphore::new(PARALLEL)),
+            slots: Arc::new(Slots::new(state.settings.parallel_transfers)),
         };
         state.files.connections.insert(id, connection);
         Ok(Response::Remote(id))
@@ -349,11 +406,11 @@ impl Mux {
         replace: bool,
         control: &Control,
     ) -> Result<Option<Outcome>, String> {
-        let _slot = tokio::select! {
+        let slot = tokio::select! {
             biased;
             () = control.cancel.cancelled() => return Ok(Some(Outcome::Cancelled)),
             () = control.pause.cancelled() => return Ok(None),
-            slot = connection.slots.acquire() => slot,
+            slot = connection.slots.take() => slot,
         };
         let update = |change: &dyn Fn(&mut Transfer)| {
             let mut state = self.state.lock().unwrap();
@@ -383,6 +440,7 @@ impl Mux {
             }
             Direction::Upload => remote.upload(local, path, replace, control, progress).await,
         };
+        connection.slots.give_back(slot);
         result.map(Some).map_err(|error| format!("{error:#}"))
     }
 }
@@ -412,6 +470,26 @@ fn fitting(names: impl Iterator<Item = usize>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_number_of_slots_can_change_while_some_are_taken() {
+        let slots = Slots::new(3);
+        let take = || slots.free.try_acquire();
+        let (first, second) = (take().unwrap(), take().unwrap());
+        slots.resize(1);
+        assert!(take().is_err());
+        slots.give_back(first);
+        assert!(take().is_err(), "one still runs");
+        slots.give_back(second);
+        let only = take().unwrap();
+        assert!(take().is_err());
+        slots.resize(2);
+        let other = take().unwrap();
+        assert!(take().is_err());
+        slots.give_back(only);
+        slots.give_back(other);
+        assert_eq!(slots.free.available_permits(), 2);
+    }
 
     #[test]
     fn a_listing_fits_into_one_message() {

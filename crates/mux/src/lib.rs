@@ -96,6 +96,7 @@ struct Settings {
     recording: RecordingSettings,
     keep_alive: bool,
     restore_scrollback: bool,
+    parallel_transfers: u32,
 }
 
 impl Default for Settings {
@@ -109,6 +110,7 @@ impl Default for Settings {
             recording: RecordingSettings::default(),
             keep_alive: false,
             restore_scrollback: true,
+            parallel_transfers: 3,
         }
     }
 }
@@ -699,12 +701,19 @@ impl Mux {
                 recording,
                 keep_alive,
                 restore_scrollback,
+                parallel_transfers,
             } => {
                 let coding = find_encoding(&encoding)?;
                 if scrollback > MAX_SCROLLBACK {
                     return Err(MuxError::InvalidArgument {
                         field: "scrollback".into(),
                         reason: format!("at most {MAX_SCROLLBACK} lines"),
+                    });
+                }
+                if parallel_transfers == 0 {
+                    return Err(MuxError::InvalidArgument {
+                        field: "parallel_transfers".into(),
+                        reason: "at least 1".into(),
                     });
                 }
                 let mut sessions = self.sessions.lock().unwrap();
@@ -720,7 +729,9 @@ impl Mux {
                         recording,
                         keep_alive,
                         restore_scrollback,
+                        parallel_transfers,
                     };
+                    state.files.set_parallel(parallel_transfers);
                     if !mcp.enabled {
                         state.end_requests(&mcp::disabled(), |request| {
                             !matches!(request.from, Subject::Chat(_))

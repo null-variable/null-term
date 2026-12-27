@@ -465,6 +465,7 @@ fn settings_apply_to_open_and_new_panes() {
             recording: Default::default(),
             keep_alive: false,
             restore_scrollback: true,
+            parallel_transfers: 3,
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -576,6 +577,7 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
         },
         keep_alive: false,
         restore_scrollback: true,
+        parallel_transfers: 3,
     };
     client.call(configure).unwrap();
     let dir = std::env::temp_dir().join(format!("nt-record-agent-{}", std::process::id()));
@@ -827,6 +829,7 @@ fn new_shells_start_where_another_one_is() {
                 recording: Default::default(),
                 keep_alive: false,
                 restore_scrollback: true,
+                parallel_transfers: 3,
             };
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();
@@ -1316,6 +1319,7 @@ fn kept_sessions_outlive_the_gui_until_the_last_one_ends() {
             recording: mux_protocol::RecordingSettings::default(),
             keep_alive: true,
             restore_scrollback: true,
+            parallel_transfers: 3,
         })
         .unwrap();
     drop((client, events));
@@ -1356,6 +1360,7 @@ fn saved_sessions_open_again_with_new_shells() {
         recording: mux_protocol::RecordingSettings::default(),
         keep_alive: true,
         restore_scrollback: true,
+        parallel_transfers: 3,
     };
     let (socket, mux) = start("save", PATIENCE);
     let (client, events) = attach(&socket);

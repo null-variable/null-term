@@ -139,6 +139,59 @@ fn transfers_can_be_paused() {
 }
 
 #[test]
+fn transfers_wait_for_their_turn() {
+    let socket = start("turns");
+    let dir = std::env::temp_dir().join(format!("nt-turns-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a"), vec![7; 8_000_000]).unwrap();
+    let (client, transfers) = attach(&socket, ClientRole::Gui);
+    // Also counts for connections that are already there.
+    let remote = connect(&client);
+    let configure = |parallel_transfers| {
+        client.call(Request::Configure {
+            shell: None,
+            scrollback: 100,
+            shell_integration: false,
+            encoding: "UTF-8".into(),
+            mcp: Default::default(),
+            recording: Default::default(),
+            keep_alive: false,
+            restore_scrollback: true,
+            parallel_transfers,
+        })
+    };
+    assert!(configure(0).is_err());
+    configure(1).unwrap();
+    for name in ["b", "c", "d"] {
+        let request = Request::Files(FilesRequest::Copy {
+            remote,
+            direction: Direction::Upload,
+            local: dir.join("a"),
+            path: dir.join(name).to_str().unwrap().into(),
+            replace: false,
+        });
+        client.call(request).unwrap();
+    }
+    let (mut running, mut done) = (None, 0);
+    while done < 3 {
+        let transfer = transfers.recv_timeout(PATIENCE).unwrap();
+        match transfer.state {
+            TransferState::Waiting => {}
+            TransferState::Running => {
+                assert_eq!(*running.get_or_insert(transfer.id), transfer.id);
+            }
+            TransferState::Done => {
+                assert_eq!(running.take(), Some(transfer.id));
+                done += 1;
+            }
+            _ => panic!("{transfer:?}"),
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn files_go_both_ways_and_only_the_gui_may_ask() {
     let socket = start("files");
     let dir = std::env::temp_dir().join(format!("nt-files-{}", std::process::id()));
