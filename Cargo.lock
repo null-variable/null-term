@@ -5242,6 +5242,7 @@ dependencies = [
  "mux_protocol",
  "portable-pty",
  "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

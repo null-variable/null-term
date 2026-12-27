@@ -3,6 +3,8 @@
 #[cfg(unix)]
 pub mod adopt;
 pub mod integration;
+#[cfg(windows)]
+mod processes;
 
 use anyhow::{Context, Result};
 use mux_protocol::GridSize;
@@ -227,27 +229,26 @@ pub fn reads_secret(_: &dyn MasterPty) -> bool {
 }
 
 /// The process group that has the terminal. A shell takes it back when a command ends.
+/// `first` is the process that the terminal was opened for, which only Windows needs to know.
 #[cfg(unix)]
-pub fn foreground(master: &dyn MasterPty) -> Option<u32> {
+pub fn foreground(master: &dyn MasterPty, _first: Option<u32>) -> Option<u32> {
     master.process_group_leader()?.try_into().ok()
 }
 
-// shortcut: unknown on Windows, so commands started from a shell there close without asking.
-// Look for the shell's child processes when Windows support is finished (S3).
-#[cfg(not(unix))]
-pub fn foreground(_: &dyn MasterPty) -> Option<u32> {
-    None
+#[cfg(windows)]
+pub fn foreground(_: &dyn MasterPty, first: Option<u32>) -> Option<u32> {
+    processes::foreground(first?)
 }
 
 /// The name of the program that has the terminal, which the system cuts off after 15 or 16 bytes.
 /// `None` where that is unknown, as when the first program of a pipeline has already ended.
-pub fn foreground_name(master: &dyn MasterPty) -> Option<String> {
-    process_name(foreground(master)?)
+pub fn foreground_name(master: &dyn MasterPty, first: Option<u32>) -> Option<String> {
+    process_name(foreground(master, first)?)
 }
 
 /// The arguments of the program that has the terminal, its name included. `None` where unknown.
-pub fn foreground_args(master: &dyn MasterPty) -> Option<Vec<String>> {
-    process_args(foreground(master)?)
+pub fn foreground_args(master: &dyn MasterPty, first: Option<u32>) -> Option<Vec<String>> {
+    process_args(foreground(master, first)?)
 }
 
 #[cfg(target_os = "macos")]
@@ -298,10 +299,8 @@ fn process_args(pid: u32) -> Option<Vec<String>> {
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_args(_: u32) -> Option<Vec<String>> {
-    None
-}
+#[cfg(windows)]
+use processes::args as process_args;
 
 #[cfg(target_os = "macos")]
 fn process_name(pid: u32) -> Option<String> {
@@ -330,10 +329,8 @@ fn process_name(pid: u32) -> Option<String> {
     Some(name.trim_end_matches('\n').into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_name(_: u32) -> Option<String> {
-    None
-}
+#[cfg(windows)]
+use processes::name as process_name;
 
 fn pty_size(size: GridSize) -> PtySize {
     PtySize {

@@ -154,7 +154,8 @@ mod tests {
     #[test]
     fn an_adopted_program_goes_on() {
         let mut pty = respawn("printf ready; read line; echo got $line; stty size; exit 7");
-        assert_eq!(foreground(&*pty.master), pty.child.process_id());
+        let program = pty.child.process_id();
+        assert_eq!(foreground(&*pty.master, program), program);
         let size = GridSize {
             cols: 91,
             rows: 17,

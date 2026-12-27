@@ -100,7 +100,6 @@ pub struct Pane {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// The user's shell, or `None` when the pane was opened for another program.
     shell: Option<u32>,
-    #[cfg(unix)]
     pid: Option<u32>,
 }
 
@@ -299,7 +298,6 @@ impl Pane {
             master: Mutex::new(pty.master),
             killer: Mutex::new(pty.child.clone_killer()),
             shell: pty.child.process_id().filter(|_| is_shell),
-            #[cfg(unix)]
             pid: pty.child.process_id(),
         });
 
@@ -449,7 +447,8 @@ impl Pane {
             return false;
         }
         let Some(shell) = self.shell else { return true };
-        pty::foreground(&**self.master.lock().unwrap()).is_some_and(|group| group != shell)
+        pty::foreground(&**self.master.lock().unwrap(), self.pid)
+            .is_some_and(|group| group != shell)
     }
 
     /// Whether input goes to another machine, as far as known.
@@ -478,15 +477,15 @@ impl Pane {
     }
 
     pub fn foreground(&self) -> Option<u32> {
-        pty::foreground(&**self.master.lock().unwrap())
+        pty::foreground(&**self.master.lock().unwrap(), self.pid)
     }
 
     pub fn foreground_name(&self) -> Option<String> {
-        pty::foreground_name(&**self.master.lock().unwrap())
+        pty::foreground_name(&**self.master.lock().unwrap(), self.pid)
     }
 
     pub fn foreground_args(&self) -> Option<Vec<String>> {
-        pty::foreground_args(&**self.master.lock().unwrap())
+        pty::foreground_args(&**self.master.lock().unwrap(), self.pid)
     }
 
     /// Ends the program, asking again while it runs: a shell that has just taken the terminal back
