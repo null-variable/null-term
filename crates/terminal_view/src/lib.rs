@@ -4,6 +4,7 @@ mod find;
 mod grid;
 mod input;
 mod selection;
+mod spoken;
 mod text_input;
 mod theme;
 
@@ -30,6 +31,7 @@ use mux_protocol::{
     TextRange,
 };
 use selection::{Selection, Unit};
+use spoken::{Announcement, Heard};
 use std::{ops::Range, sync::Arc, time::Duration};
 
 actions!(
@@ -99,6 +101,8 @@ pub fn set_confirm_paste(confirm: ConfirmPaste, cx: &mut App) {
     cx.set_global(Confirm(confirm));
 }
 
+const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(300);
+
 pub struct TerminalView {
     client: Arc<Client>,
     pane: PaneId,
@@ -128,6 +132,11 @@ pub struct TerminalView {
     guard: Guard,
     /// Get what the user types and pastes here too.
     peers: Vec<WeakEntity<TerminalView>>,
+    /// What a screen reader was told of. `None` while there is nothing to compare with.
+    heard: Option<Heard>,
+    announcement: String,
+    /// Collects output for a moment, so that a flood is not told line by line.
+    announcing: Option<Task<()>>,
 }
 
 /// Keeps input from a dangerous host until the user agrees.
@@ -210,7 +219,16 @@ impl TerminalView {
             zoomed: None,
             guard: Guard::Off,
             peers: Vec::new(),
+            heard: None,
+            announcement: String::new(),
+            announcing: None,
         };
+        // It would be said again when the pane comes back into view.
+        cx.on_blur(&view.focus, window, |view, _, cx| {
+            view.announcement.clear();
+            cx.notify();
+        })
+        .detach();
         view.fetch_frame(window, cx);
         view
     }
@@ -244,6 +262,7 @@ impl TerminalView {
                 view.grid.apply(frame);
                 if changed {
                     view.refresh_search(cx);
+                    view.follow_output(window, cx);
                 }
                 // The text under the pointer may be different now.
                 if view.hover.is_some() {
@@ -263,6 +282,51 @@ impl TerminalView {
             });
         })
         .detach();
+    }
+
+    /// Has a screen reader say what is new. Programs that use the whole screen are left out, as they
+    /// draw anywhere.
+    fn follow_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_a11y_active() || self.grid.modes.alt_screen {
+            self.heard = None;
+            self.announcing = None;
+            return;
+        }
+        if self.heard.is_none() {
+            self.heard = self.grid.heard();
+            return;
+        }
+        if self.announcing.is_some() {
+            return;
+        }
+        self.announcing = Some(cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(ANNOUNCE_INTERVAL).await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.announcing = None;
+                view.announce(window, cx);
+            });
+        }));
+    }
+
+    fn announce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While scrolled back, the news wait.
+        let Some(now) = self.grid.heard() else { return };
+        let Some(old) = self.heard.replace(now) else {
+            return;
+        };
+        let news = self.heard.as_ref().map(|now| old.news(now));
+        let Some(mut news) = news.filter(|news| !news.is_empty()) else {
+            return;
+        };
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        // Only a change is said, also when a command prints the same again.
+        if news == self.announcement {
+            news.push('\n');
+        }
+        self.announcement = news;
+        cx.notify();
     }
 
     fn show_cursor(&mut self) {
@@ -1048,6 +1112,8 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Only made while a screen reader listens.
         let shown = window.is_a11y_active().then(|| self.grid.text());
+        let announcement = shown.is_some() && !self.announcement.is_empty();
+        let announcement = announcement.then(|| Announcement(self.announcement.clone().into()));
         let (measured, painted) = (cx.entity(), cx.entity());
         let screen = canvas(
             move |bounds, window, cx| {
@@ -1144,6 +1210,7 @@ impl Render for TerminalView {
             // Below the marks of the commands, which are in the padding too.
             .children(padding.into_iter().flatten())
             .child(screen.size_full())
+            .children(announcement)
             .children(self.link_target(cx))
             .children(self.search.as_ref().map(|search| search.bar.clone()))
     }

@@ -107,7 +107,7 @@ When an agent asks for permission while another app is in front, the system noti
 
 ## Accessibility
 
-null-term gives screen readers, such as VoiceOver, the text on the screen of each pane, and the names of buttons, sidebar rows and command palette entries. New output is not announced by itself yet.
+null-term gives screen readers, such as VoiceOver, the text on the screen of each pane, and the names of buttons, sidebar rows and command palette entries. New output in the focused pane is announced by itself, except in programs that use the whole screen, such as `vim`.
 
 ## Build
 

@@ -4338,6 +4338,57 @@ exec cat
     }
 
     #[gpui::test]
+    fn screen_readers_are_told_of_new_output(cx: &mut TestAppContext) {
+        /// Whether a label says it, rather than the screen as a whole.
+        fn says(tree: &serde_json::Value, text: &str) -> bool {
+            let has = |key: &str, wanted: &str| {
+                let value = tree.get(key).and_then(|value| value.as_str());
+                value.is_some_and(|value| value.contains(wanted))
+            };
+            has("role", "Label") && has("value", text)
+                || match tree {
+                    serde_json::Value::Object(map) => map.values().any(|value| says(value, text)),
+                    serde_json::Value::Array(list) => list.iter().any(|value| says(value, text)),
+                    _ => false,
+                }
+        }
+
+        let (client, mux) = start("a11y-news", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let workspace = window.downcast::<Workspace>().unwrap().root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        cx.simulate_accessibility_activation();
+        // The first output is only what later output is compared with.
+        for (name, is_told) in [("first", false), ("second", true)] {
+            let data = format!("echo {name}-$((40+2))\n").into_bytes();
+            client.call(Request::Input { pane, data }).unwrap();
+            let wanted = format!("{name}-42");
+            let start = Instant::now();
+            loop {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.refresh();
+                });
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+                let tree = tree.unwrap_or_default();
+                let parsed = serde_json::from_str(&tree).unwrap_or_default();
+                if says(&parsed, &wanted) || !is_told && tree.contains(&wanted) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "{tree}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn the_find_bar_moves_between_matches(cx: &mut TestAppContext) {
         let (client, mux) = start("find", cx);
         let window = wait_for_windows(cx, 1)[0];

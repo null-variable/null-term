@@ -2,6 +2,7 @@
 
 use crate::{
     selection::{self, Selection, Span, Unit},
+    spoken::Heard,
     theme,
 };
 use config::{Appearance, Config};
@@ -168,21 +169,33 @@ struct LineLayout {
 impl Grid {
     /// What the screen shows, for screen readers.
     pub fn text(&self) -> String {
-        let mut text = String::new();
-        for line in &self.lines {
-            let start = text.len();
+        let mut text = self.texts(self.lines.len()).join("\n");
+        text.truncate(text.trim_end().len());
+        text
+    }
+
+    /// The lines down to the cursor. `None` if that is out of view.
+    pub fn heard(&self) -> Option<Heard> {
+        let cursor = self.cursor?;
+        Some(Heard {
+            cols: self.cols,
+            lines: self.texts(cursor.row as usize + 1),
+        })
+    }
+
+    fn texts(&self, count: usize) -> Vec<String> {
+        let lines = self.lines.iter().take(count).map(|line| {
+            let mut text = String::new();
             let mut col = 0;
             for run in &line.row.runs {
                 text.extend((col..run.col).map(|_| ' '));
                 text.push_str(&run.text);
                 col = run.col + run.cols;
             }
-            let used = text[start..].trim_end().len();
-            text.truncate(start + used);
-            text.push('\n');
-        }
-        text.truncate(text.trim_end().len());
-        text
+            text.truncate(text.trim_end().len());
+            text
+        });
+        lines.collect()
     }
 
     /// Drops the selection when the text under it changes.

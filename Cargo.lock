@@ -6640,6 +6640,7 @@ dependencies = [
 name = "terminal_view"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "config",
  "futures",
  "gpui",

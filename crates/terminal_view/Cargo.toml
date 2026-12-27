@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The version that GPUI uses.
+accesskit = "0.24"
 config.workspace = true
 futures.workspace = true
 gpui.workspace = true
