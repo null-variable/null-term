@@ -127,6 +127,10 @@ When an agent asks for permission while another app is in front, the system noti
 
 `null-term mcp install claude` or `null-term mcp install codex` adds the MCP server to the settings of that agent. It works for agents that run in a pane of null-term. `null-term mcp install cursor` does the same for Cursor, which runs outside of it, once you allow that in the app; `null-term mcp clients` lists such agents and `null-term mcp unpair cursor` ends it, as does Settings > MCP · Permissions. Reading other panes and running commands asks you first, unless `[mcp]` in `config.toml` says otherwise. Commands that can do harm, such as `rm -rf`, or that copy files to or from other computers, such as `scp`, ask every time. An agent can split up its work: `create_worktree` starts another agent on a branch of its own, `wait_for` with `panes` returns once the first of several is done, and `read_pane` collects the result. `mux.audit.log` in `~/.local/state/null-term` (`%LOCALAPPDATA%\null-term` on Windows) lists what agents did in the last 30 days.
 
+### In scripts
+
+`null-term cli` lists the tools that agents have, with their arguments. In a pane, `null-term cli <tool> '<arguments as JSON>'` calls one and prints the answer as JSON, such as `null-term cli list_panes` or `null-term cli set_status '{"state":"waiting_input"}'`. The same rules apply as for agents, so a call may wait for you to allow it.
+
 ## Accessibility
 
 null-term gives screen readers, such as VoiceOver, the text on the screen of each pane, and the names of buttons, sidebar rows and command palette entries. New output in the focused pane is announced by itself, except in programs that use the whole screen, such as `vim`.

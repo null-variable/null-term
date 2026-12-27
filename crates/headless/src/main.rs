@@ -19,10 +19,15 @@ fn main() -> Result<()> {
         ["mcp"] => {
             headless::relay_mcp(std::env::var(ipc::TOKEN_ENV).context("not in a null-term pane"))
         }
+        ["cli"] => headless::call_tool(None, None),
+        ["cli", tool] => headless::call_tool(Some(tool), None),
+        ["cli", tool, arguments] => headless::call_tool(Some(tool), Some(arguments)),
         ["--self-check"] => {
             println!("{} {MIN_PROTOCOL} {PROTOCOL}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => bail!("this null-term shows no windows; usage: null-term [mux | mux --stdio | mcp]"),
+        _ => bail!(
+            "this null-term shows no windows; usage: null-term [mux | mux --stdio | mcp | cli [<tool> [<arguments>]]]"
+        ),
     }
 }

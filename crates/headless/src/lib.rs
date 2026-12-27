@@ -2,11 +2,11 @@
 //! it too. Hosts that show no windows get a program with nothing else, which can be linked
 //! statically.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ipc::Listener;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, ErrorKind, Read, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -134,6 +134,64 @@ pub fn relay_mcp(token: Result<String>) -> Result<()> {
         // The other thread still waits for the agent.
         std::process::exit(1);
     })
+}
+
+/// Calls one tool of the MCP server, as the pane that this runs in, and prints the answer as JSON.
+/// The rules are those for agents, so this may wait for the user. Without a tool, lists them all.
+pub fn call_tool(tool: Option<&str>, arguments: Option<&str>) -> Result<()> {
+    let arguments: Value = serde_json::from_str(arguments.unwrap_or("{}"))
+        .context("the arguments must be a JSON object")?;
+    ensure!(arguments.is_object(), "the arguments must be a JSON object");
+    let token = std::env::var(ipc::TOKEN_ENV).context("not in a null-term pane")?;
+    let stream = ipc::open_mcp(&ipc::socket_path()?, token).context("could not reach null-term")?;
+    let mut answers = BufReader::new(&stream).lines();
+    let mut ask = |id: u64, method: &str, params: Value| {
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(&mut &stream, "{request}")?;
+        for line in answers.by_ref() {
+            let mut answer: Value = serde_json::from_str(&line?)?;
+            // Others are not answers.
+            if answer["id"] != id || answer.get("method").is_some() {
+                continue;
+            }
+            if let Some(message) = answer["error"]["message"].as_str() {
+                bail!("{message}");
+            }
+            return Ok(answer["result"].take());
+        }
+        bail!("null-term closed the connection")
+    };
+    let client = json!({ "name": "null-term cli", "version": env!("CARGO_PKG_VERSION") });
+    let hello = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": client,
+    });
+    ask(1, "initialize", hello)?;
+    let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    writeln!(&mut &stream, "{ready}")?;
+    let Some(tool) = tool else {
+        let result = ask(2, "tools/list", json!({}))?;
+        for tool in result["tools"].as_array().into_iter().flatten() {
+            let text = |key: &str| tool[key].as_str().unwrap_or_default();
+            let arguments = &tool["inputSchema"]["properties"];
+            writeln!(
+                io::stdout(),
+                "{}\n  {}\n  {arguments}\n",
+                text("name"),
+                text("description")
+            )?;
+        }
+        return Ok(());
+    };
+    let params = json!({ "name": tool, "arguments": arguments });
+    let result = ask(2, "tools/call", params)?;
+    if result["isError"] == true {
+        let reason = result["content"][0]["text"].as_str();
+        bail!("{}", reason.unwrap_or("the call failed"));
+    }
+    writeln!(io::stdout(), "{}", result["structuredContent"])?;
+    Ok(())
 }
 
 /// Answers the first request with why there is no server, for the agent to show.
