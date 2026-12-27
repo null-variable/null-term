@@ -566,6 +566,53 @@ pub struct Notifications {
     /// What programs send with OSC 9 or OSC 777.
     pub programs: bool,
     pub bell: bool,
+    /// When nothing is shown at all, like `22:00-08:00`, in the time zone of the system.
+    #[schemars(with = "Option<String>")]
+    pub quiet_hours: Option<QuietHours>,
+}
+
+/// A part of every day, in minutes since midnight. May go past midnight.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct QuietHours {
+    from: u16,
+    until: u16,
+}
+
+impl QuietHours {
+    pub fn contains(self, hour: u16, minute: u16) -> bool {
+        let now = hour * 60 + minute;
+        if self.from < self.until {
+            (self.from..self.until).contains(&now)
+        } else {
+            now >= self.from || now < self.until
+        }
+    }
+}
+
+impl TryFrom<String> for QuietHours {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let time = |text: &str| -> Option<u16> {
+            let (hour, minute) = text.split_once(':')?;
+            let number = |text: &str, end: u16| -> Option<u16> {
+                let is_number = text.len() == 2 && text.bytes().all(|byte| byte.is_ascii_digit());
+                let number = text.parse::<u16>().ok().filter(|_| is_number)?;
+                (number < end).then_some(number)
+            };
+            Some(number(hour, 24)? * 60 + number(minute, 60)?)
+        };
+        let times = text
+            .split_once('-')
+            .and_then(|(from, until)| Some((time(from)?, time(until)?)));
+        match times {
+            Some((from, until)) if from != until => Ok(Self { from, until }),
+            _ => Err(format!(
+                "\"{text}\" must be two different times like \"22:00-08:00\""
+            )),
+        }
+    }
 }
 
 impl Default for Notifications {
@@ -578,6 +625,7 @@ impl Default for Notifications {
             transfers: true,
             programs: false,
             bell: false,
+            quiet_hours: None,
         }
     }
 }
@@ -2626,6 +2674,40 @@ mod tests {
             "approval_timeout_seconds = 29",
             "approval_timeout_seconds = 86401",
             "default_policy = \"maybe\"",
+        ] {
+            assert!(load(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn notifications_can_pause_for_a_part_of_the_day() {
+        let load = |hours: &str| {
+            let text = format!("[notifications]\nquiet_hours = \"{hours}\"");
+            let config = load_files("quiet", &[(FILE, &text)]);
+            config.map(|config| config.notifications.quiet_hours.unwrap())
+        };
+        let night = load("22:00-08:30").unwrap();
+        for (hour, minute, expected) in [
+            (21, 59, false),
+            (22, 0, true),
+            (0, 0, true),
+            (8, 29, true),
+            (8, 30, false),
+        ] {
+            assert_eq!(night.contains(hour, minute), expected, "{hour}:{minute}");
+        }
+        let noon = load("12:00-13:00").unwrap();
+        assert!(noon.contains(12, 59));
+        assert!(!noon.contains(13, 0) && !noon.contains(0, 0));
+        for wrong in [
+            "",
+            "22:00",
+            "22-08",
+            "24:00-08:00",
+            "22:60-08:00",
+            "+1:00-08:00",
+            "8:00-9:00",
+            "08:00-08:00",
         ] {
             assert!(load(wrong).is_err(), "{wrong}");
         }

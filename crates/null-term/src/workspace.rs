@@ -3542,9 +3542,23 @@ mod tests {
         assert_eq!(cx.shown_system_notifications(), []);
 
         cx.deactivate_window();
+        // Together these are the whole day.
+        let dir = std::env::temp_dir().join(format!("nt-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hours = |hours: &str, cx: &mut VisualTestContext| {
+            let text = format!("[notifications]\nquiet_hours = \"{hours}\"");
+            std::fs::write(dir.join("config.toml"), text).unwrap();
+            cx.update(|_, cx| settings::init(dir.clone(), |_| {}, cx));
+            finish(cx);
+            cx.shown_system_notifications().len()
+        };
+        let shown = [hours("00:00-12:00", cx), hours("12:00-00:00", cx)];
+        assert_eq!(shown[1], 1, "one of them is over, and the other is not");
+        std::fs::remove_dir_all(&dir).unwrap();
+        cx.update(|_, cx| settings::init(dir.clone(), |_| {}, cx));
         finish(cx);
         let shown = cx.shown_system_notifications();
-        assert_eq!(shown.len(), 1);
+        assert_eq!(shown.len(), 2);
         assert_eq!(shown[0].body, "make");
         cx.simulate_system_notification_response(gpui::SystemNotificationResponse {
             tag: shown[0].tag.clone(),

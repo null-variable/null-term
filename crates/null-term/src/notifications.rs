@@ -128,10 +128,22 @@ pub fn reveal(pane: PaneId, cx: &mut App) {
     quick::order(Order::Reveal(pane), cx);
 }
 
+fn is_quiet(cx: &App) -> bool {
+    settings::notifications(cx)
+        .quiet_hours
+        .is_some_and(|hours| {
+            let now = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+            hours.contains(
+                now.hour().unsigned_abs().into(),
+                now.minute().unsigned_abs().into(),
+            )
+        })
+}
+
 /// Tells the user about an event, unless null-term is in front. A newer notification of the same
 /// pane replaces the older one.
 pub fn show(event: &Event, pane_title: &str, cx: &App) {
-    if cx.active_window().is_some() {
+    if cx.active_window().is_some() || is_quiet(cx) {
         return;
     }
     let text = describe(event, pane_title, &settings::notifications(cx));
@@ -162,7 +174,7 @@ pub fn show(event: &Event, pane_title: &str, cx: &App) {
 /// Tells about what belongs to no pane, unless null-term is in front. A newer notification with the
 /// same tag replaces the older one.
 fn show_text(tag: &'static str, title: &str, body: &str, cx: &App) {
-    if cx.active_window().is_some() {
+    if cx.active_window().is_some() || is_quiet(cx) {
         return;
     }
     cx.show_system_notification(SystemNotification {
