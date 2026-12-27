@@ -17,7 +17,7 @@ use futures::{
     stream,
 };
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, ClipboardItem, DisplayId, Pixels, TitlebarOptions,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, DisplayId, Pixels, TitlebarOptions, Window,
     WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use ipc::Client;
@@ -489,7 +489,7 @@ impl Windows {
         }
         let client = self.client.clone();
         let programs = self.programs.clone();
-        let opening = cx.open_window(options, move |window, cx| {
+        let build = move |window: &mut Window, cx: &mut App| {
             #[cfg(target_os = "macos")]
             present_without_waiting(window);
             if is_quick {
@@ -511,8 +511,27 @@ impl Windows {
                 }
                 workspace
             })
-        });
-        match opening.await {
+        };
+        #[cfg(target_os = "linux")]
+        if let Some((layer, size)) = cx.update(|cx| quick::layer(cx)).filter(|_| is_quick) {
+            let layered = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size,
+                ))),
+                display_id: None,
+                kind: WindowKind::LayerShell(layer),
+                app_id: options.app_id.clone(),
+                titlebar: None,
+                ..Default::default()
+            };
+            // Not every desktop has layers, like GNOME. It gets a normal window below.
+            if let Ok(handle) = cx.open_window(layered, build.clone()).await {
+                self.open.push((id, handle));
+                return;
+            }
+        }
+        match cx.open_window(options, build).await {
             Ok(handle) => self.open.push((id, handle)),
             Err(error) => eprintln!("could not open a window: {error:#}"),
         }

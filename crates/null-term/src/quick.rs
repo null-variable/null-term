@@ -9,6 +9,11 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
 };
 use gpui::{App, Bounds, DisplayId, Global, Pixels};
+#[cfg(target_os = "linux")]
+use gpui::{
+    Size,
+    layer_shell::{Anchor, LayerShellOptions},
+};
 use mux_protocol::PaneId;
 
 const OFF: &str = "none";
@@ -122,6 +127,45 @@ pub fn bounds(cx: &App) -> Option<(DisplayId, Bounds<Pixels>)> {
     Some((display.id(), place(display.visible_bounds(), &settings)))
 }
 
+/// How Wayland attaches the window to its edge, and the size to ask for. `None` on X11.
+#[cfg(target_os = "linux")]
+pub fn layer(cx: &App) -> Option<(LayerShellOptions, Size<Pixels>)> {
+    if cx.compositor_name() != "Wayland" {
+        return None;
+    }
+    // shortcut: the compositor chooses the monitor and does not tell which one before the window is
+    // there, so with monitors of different sizes this may be the size of another one.
+    let screen = cx.displays().first()?.visible_bounds();
+    let settings = settings::quick_terminal(cx);
+    let size = place(screen, &settings).size;
+    Some(attach(settings.position, size))
+}
+
+#[cfg(target_os = "linux")]
+fn attach(
+    position: QuickTerminalPosition,
+    mut size: Size<Pixels>,
+) -> (LayerShellOptions, Size<Pixels>) {
+    let (edge, sides) = match position {
+        QuickTerminalPosition::Top => (Anchor::TOP, Anchor::LEFT | Anchor::RIGHT),
+        QuickTerminalPosition::Bottom => (Anchor::BOTTOM, Anchor::LEFT | Anchor::RIGHT),
+        QuickTerminalPosition::Left => (Anchor::LEFT, Anchor::TOP | Anchor::BOTTOM),
+        QuickTerminalPosition::Right => (Anchor::RIGHT, Anchor::TOP | Anchor::BOTTOM),
+    };
+    // Zero lets the compositor stretch it between the two sides.
+    if sides.contains(Anchor::LEFT) {
+        size.width = Pixels::ZERO;
+    } else {
+        size.height = Pixels::ZERO;
+    }
+    let options = LayerShellOptions {
+        namespace: "null-term-quick".into(),
+        anchor: edge | sides,
+        ..Default::default()
+    };
+    (options, size)
+}
+
 fn place(screen: Bounds<Pixels>, settings: &QuickTerminal) -> Bounds<Pixels> {
     let mut place = screen;
     match settings.position {
@@ -201,6 +245,32 @@ mod tests {
         for wrong in ["", "alt", "alt-", "alt-nothing", "space", "shift-a"] {
             assert!(parse_hotkey(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_stretches_it_along_its_edge() {
+        let at = |position| {
+            let (options, size) = attach(position, size(px(800.), px(100.)));
+            (options.anchor, size)
+        };
+        let all = Anchor::all();
+        assert_eq!(
+            at(QuickTerminalPosition::Top),
+            (all - Anchor::BOTTOM, size(px(0.), px(100.)))
+        );
+        assert_eq!(
+            at(QuickTerminalPosition::Bottom),
+            (all - Anchor::TOP, size(px(0.), px(100.)))
+        );
+        assert_eq!(
+            at(QuickTerminalPosition::Left),
+            (all - Anchor::RIGHT, size(px(800.), px(0.)))
+        );
+        assert_eq!(
+            at(QuickTerminalPosition::Right),
+            (all - Anchor::LEFT, size(px(800.), px(0.)))
+        );
     }
 
     #[test]
