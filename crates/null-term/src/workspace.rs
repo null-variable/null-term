@@ -5545,6 +5545,11 @@ exec cat
         assert_eq!(shown(cx), [true, false, true, false]);
         cx.simulate_input(" eu web");
         assert_eq!(shown(cx), [true, false, false, false]);
+        // On macOS, these keys send text to the terminal when that has the keyboard.
+        cx.simulate_keystrokes(key("cmd-left", "home"));
+        cx.simulate_input("web ");
+        assert_eq!(shown(cx), [true, false, false, false]);
+        cx.simulate_keystrokes(key("cmd-right", "end"));
         cx.simulate_input("x");
         assert_eq!(shown(cx), [false; 4]);
         cx.simulate_keystrokes("escape");
