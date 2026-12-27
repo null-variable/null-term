@@ -1,20 +1,21 @@
 //! The Agent Panel: conversations with agents that speak the Agent Client Protocol. The mux holds
 //! them, so they go on without the GUI.
 
+mod review;
+
+use self::review::Review;
 use crate::{
     chats::{self, Chats},
-    chrome::{
-        Shades, aside, button, card, dot, main_button, not_ready, panel_header, right_panel, text,
-    },
+    chrome::{Shades, aside, button, card, dot, main_button, panel_header, right_panel, text},
     settings,
     workspace::short_path,
 };
 use config::AcpAgent;
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, list, px,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -34,7 +35,7 @@ pub struct LeavePanel;
 pub struct AgentPanel {
     client: Arc<Client>,
     /// Where a new agent works: the repository or directory of the focused pane.
-    root: Option<PathBuf>,
+    pub root: Option<PathBuf>,
     /// Without one, the panel lists the conversations and the agents to start.
     shown: Option<ChatId>,
     /// Lays out only the entries in view.
@@ -42,6 +43,10 @@ pub struct AgentPanel {
     /// The conversation that `list` is about.
     listed: Option<ChatId>,
     input: Entity<TextInput>,
+    /// Covers the conversation.
+    review: Option<Review>,
+    /// For the selected line of the review.
+    comment: Entity<TextInput>,
     /// While the mux starts an agent.
     starting: bool,
     problem: Option<SharedString>,
@@ -60,6 +65,8 @@ impl AgentPanel {
             list: ListState::new(0, ListAlignment::Bottom, px(200.)),
             listed: None,
             input: cx.new(|cx| TextInput::new("Message the agent…", cx)),
+            review: None,
+            comment: cx.new(|cx| TextInput::new("What should change here?", cx)),
             starting: false,
             problem: None,
         }
@@ -70,6 +77,11 @@ impl AgentPanel {
             self.root = root;
             cx.notify();
         }
+    }
+
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let mut inputs = [&self.input, &self.comment].into_iter();
+        inputs.any(|input| input.focus_handle(cx).is_focused(window))
     }
 
     /// Without its text field, the panel must not keep the keyboard.
@@ -116,6 +128,7 @@ impl AgentPanel {
     fn show(&mut self, chat: Option<ChatId>, cx: &mut Context<Self>) {
         self.shown = chat;
         self.problem = None;
+        self.close_review(cx);
         if chat.is_none() {
             cx.emit(LeavePanel);
         }
@@ -167,6 +180,8 @@ impl AgentPanel {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
+            "enter" if self.review.is_some() => self.save_comment(cx),
+            "escape" if self.review.is_some() => self.cancel_comment(cx),
             "enter" => self.send(cx),
             "escape" => cx.emit(LeavePanel),
             _ => return,
@@ -272,17 +287,8 @@ impl AgentPanel {
                 });
                 let starting = (*state == ChatState::Starting)
                     .then(|| text(12., shades.muted, "Starting…").flex_none());
-                let input = div()
-                    .debug_selector(|| "agent-input".into())
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(shades.border)
-                    .bg(shades.background)
-                    .child(div().h(px(20.)).child(self.input.clone()));
+                let input = self.field(&self.input, shades);
+                let input = input.debug_selector(|| "agent-input".into());
                 row()
                     .child(input)
                     .children(starting)
@@ -308,12 +314,24 @@ impl AgentPanel {
             )
     }
 
+    fn field(&self, input: &Entity<TextInput>, shades: &Shades) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(shades.border)
+            .bg(shades.background)
+            .child(div().h(px(20.)).child(input.clone()))
+    }
+
     fn header(&self, chat: Option<&Chat>, shades: &Shades, cx: &mut Context<Self>) -> Div {
         let Some(chat) = chat else {
             return panel_header(shades).child("Agent");
         };
         let id = chat.id;
-        let small = |button: gpui::Stateful<Div>| button.px(px(8.)).py(px(2.));
         let usage = chat.usage.map(|usage| {
             let label = format!(
                 "{} / {} tokens",
@@ -335,10 +353,11 @@ impl AgentPanel {
                     .flex_none()
                     .ml_auto()
                     .children(usage)
-                    .child(not_ready(
-                        small(button("agent-review", "Review", shades)),
-                        "The review of an agent's changes",
-                    ))
+                    .child(
+                        small(button("agent-review", "Review", shades))
+                            .debug_selector(|| "agent-review".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_review(cx))),
+                    )
                     .child(
                         small(button("agent-close", "End", shades))
                             .debug_selector(|| "agent-close".into())
@@ -351,21 +370,24 @@ impl AgentPanel {
     }
 }
 
-impl Focusable for AgentPanel {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
-    }
-}
-
 impl Render for AgentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shades = Shades::new(&terminal_view::appearance(cx).colors);
         // shortcut: copies the conversation for each frame. Share it if long ones get slow.
         let chat = self.chat(cx).cloned();
-        let header = self.header(chat.as_ref(), &shades, cx);
-        let content = match &chat {
-            Some(chat) => self.conversation(chat, &shades, cx),
-            None => self.start_screen(&shades, cx),
+        let (header, content) = match (&chat, &self.review) {
+            (Some(chat), Some(review)) => (
+                self.review_header(review, chat, &shades, cx),
+                self.review_screen(review, chat, &shades, cx),
+            ),
+            (Some(chat), None) => (
+                self.header(Some(chat), &shades, cx),
+                self.conversation(chat, &shades, cx),
+            ),
+            (None, _) => (
+                self.header(None, &shades, cx),
+                self.start_screen(&shades, cx),
+            ),
         };
         let problem = self.problem.clone().map(|problem| {
             div()
@@ -383,6 +405,10 @@ impl Render for AgentPanel {
             .child(content)
             .children(problem)
     }
+}
+
+fn small(button: Stateful<Div>) -> Stateful<Div> {
+    button.px(px(8.)).py(px(2.))
 }
 
 fn row() -> Div {

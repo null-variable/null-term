@@ -361,7 +361,7 @@ impl Workspace {
             window,
             |this, panel, _: &LeavePanel, window, cx| {
                 // Something else may have the keyboard by now.
-                if panel.focus_handle(cx).is_focused(window) {
+                if panel.read(cx).is_typing(window, cx) {
                     this.show_active(window, cx);
                 }
             },
@@ -5036,7 +5036,7 @@ for line in sys.stdin:
         };
         let is_typing = |cx: &mut VisualTestContext| {
             workspace.update_in(cx, |this, window, cx| {
-                this.agent_panel.focus_handle(cx).is_focused(window)
+                this.agent_panel.read(cx).is_typing(window, cx)
             })
         };
 
@@ -5078,6 +5078,107 @@ for line in sys.stdin:
         click("agent-close", cx);
         wait("agent-start-0", true, cx);
         assert!(cx.update(|_, cx| crate::chats::all(cx).is_empty()));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn comments_on_changes_go_to_the_agent(cx: &mut TestAppContext) {
+        use mux_protocol::{ChatEntry, ChatState};
+
+        let dir = std::env::temp_dir().join(format!("nt-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status();
+        assert!(git.unwrap().success());
+        std::fs::write(repo.join("new.txt"), "one\ntwo\n").unwrap();
+        let script = dir.join("agent.py");
+        std::fs::write(&script, ECHO_AGENT).unwrap();
+        let config = format!(
+            "[[acp_agents]]\nname = 'Echo'\ncommand = ['python3', '{}']",
+            script.display()
+        );
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let (client, mux) = start("review", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = format!(
+            "printf '\\033]7;file://{}\\007'; exec cat\r",
+            repo.display()
+        );
+        let data = data.into_bytes();
+        client.call(Request::Input { pane, data }).unwrap();
+        let begin = Instant::now();
+        while workspace.read_with(cx, |this, cx| {
+            this.agent_panel.read(cx).root.as_ref() != Some(&repo)
+        }) {
+            assert!(begin.elapsed() < PATIENCE, "the directory did not arrive");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_none() {
+                assert!(begin.elapsed() < PATIENCE, "no {name}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+            let bounds = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let is_typing = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |this, window, cx| {
+                this.agent_panel.read(cx).is_typing(window, cx)
+            })
+        };
+
+        click("panel-agent", cx);
+        click("agent-start-0", cx);
+        click("agent-input", cx);
+        click("agent-review", cx);
+        // The field for messages is hidden.
+        assert!(!is_typing(cx));
+        // Below the name of the file and what is new about it.
+        click("review-line-3", cx);
+        assert!(is_typing(cx));
+        cx.simulate_input("dropped");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_typing(cx));
+        assert!(cx.debug_bounds("review-send").is_none());
+        click("review-line-3", cx);
+        cx.simulate_input("why");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!is_typing(cx));
+        click("review-send", cx);
+        let answer = "You said Please address these review comments on the changes:\n\n\
+                      new.txt:2\n> two\nwhy";
+        let answer = ChatEntry::Agent(answer.into());
+        let begin = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let chat = cx.update(|_, cx| crate::chats::all(cx)[0].clone());
+            if chat.state == ChatState::Ready && chat.entries.last() == Some(&answer) {
+                break;
+            }
+            assert!(begin.elapsed() < PATIENCE, "{chat:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Back in the conversation.
+        assert!(cx.debug_bounds("agent-input").is_some());
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

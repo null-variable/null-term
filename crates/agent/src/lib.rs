@@ -1,5 +1,6 @@
 //! What the programs in a pane, such as coding agents, are doing.
 
+pub mod diff;
 mod guess;
 mod report;
 mod rules;

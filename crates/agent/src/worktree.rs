@@ -86,7 +86,10 @@ pub fn remove(path: &Path, force: bool) -> io::Result<()> {
 }
 
 /// Returns what git prints. The user's own git runs, for its settings and hooks to apply.
-fn git(dir: &Path, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<String> {
+pub(crate) fn git(
+    dir: &Path,
+    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+) -> io::Result<String> {
     let mut command = Command::new("git");
     command
         .arg("-C")
