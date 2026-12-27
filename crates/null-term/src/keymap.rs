@@ -31,9 +31,10 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 52] = [
+const COMMANDS: [(&str, &str); 53] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
+    ("tab::new_with_shell", "Tab: New with Another Shell"),
     ("tab::next", "Tab: Next"),
     ("tab::previous", "Tab: Previous"),
     ("tab::activate_1", "Tab: Go to Tab 1"),
@@ -188,6 +189,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "settings::open_file" => Box::new(OpenSettingsFile),
         "window::new" => Box::new(NewWindow),
         "tab::new" => Box::new(NewTab),
+        "tab::new_with_shell" => Box::new(ChooseShell),
         "tab::next" => Box::new(NextTab),
         "tab::previous" => Box::new(PreviousTab),
         "pane::close" => Box::new(ClosePane),

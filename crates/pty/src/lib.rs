@@ -88,7 +88,9 @@ pub fn spawn(
         Program::Script { path, script } => script_command(path, &script),
         Program::Shell { path, scripts: dir } => {
             scripts = dir;
-            match path {
+            // Elsewhere, the default program follows it by itself.
+            let chosen = env.iter().find(|(key, _)| cfg!(windows) && key == "SHELL");
+            match chosen.map(|(_, path)| path.clone()).or(path) {
                 Some(path) if cfg!(windows) => CommandBuilder::new(path),
                 path => {
                     let mut command = CommandBuilder::new_default_prog();

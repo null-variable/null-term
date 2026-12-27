@@ -93,6 +93,8 @@ The first of these agents also suggests shell commands. Type `#` and what you wa
 
 With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after you quit or close the last window, and are there again at the next start. `App: Quit and End All Sessions` in the command palette ends them too. After a restart of the computer, the same tabs and splits open with new shells in the same directories, below the output from before. Programs and remote sessions are not started again. The output is saved to disk for this, readable only by you; `restore_scrollback = false` leaves it out.
 
+`Tab: New with Another Shell` in the command palette lists the shells of the computer. On Windows, these include the Linux distributions of WSL.
+
 ## Agents
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.

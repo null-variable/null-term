@@ -20,6 +20,7 @@ mod quick;
 mod remote_files;
 mod settings;
 mod settings_screen;
+mod shells;
 mod tabs;
 mod teleport;
 mod theme_editor;

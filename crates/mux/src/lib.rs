@@ -967,6 +967,14 @@ impl Mux {
             ipc::SOCKET_ENV.into(),
             self.socket.to_string_lossy().into_owned(),
         ));
+        if cfg!(windows) {
+            // WSL only passes on what this names, also to Windows programs started in it.
+            let mut names = [ipc::PANE_ENV, ipc::TOKEN_ENV, ipc::SOCKET_ENV].join(":");
+            if let Ok(old) = std::env::var("WSLENV") {
+                names = format!("{names}:{old}");
+            }
+            env.push(("WSLENV".into(), names));
+        }
         let origin = pane::Origin {
             id,
             token: token.clone(),

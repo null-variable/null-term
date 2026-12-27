@@ -20,6 +20,7 @@ use crate::{
     remote_files::RemoteFiles,
     settings::{self, Settings},
     settings_screen::settings_screen,
+    shells::{self, Shell},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     teleport::{self, Teleport},
     theme_editor::ThemeEditor,
@@ -57,6 +58,7 @@ actions!(
     [
         NewWindow,
         NewTab,
+        ChooseShell,
         ClosePane,
         SplitRight,
         SplitDown,
@@ -140,6 +142,11 @@ pub struct ConnectNode {
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 struct SwitchCluster(String);
+
+/// Opens a tab with the shell.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct OpenShell(Shell);
 
 /// Opens a tab and runs the agent there.
 #[derive(Clone, PartialEq, Action)]
@@ -1665,6 +1672,43 @@ impl Workspace {
         self.open(target, window, cx);
     }
 
+    /// Asks which shell of this computer to open a tab with.
+    fn choose_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = cx.background_executor().spawn(async { shells::find() });
+        cx.spawn_in(window, async move |this, cx| {
+            let shells = search.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The user went on to something else.
+                if this.is_covered() {
+                    return;
+                }
+                let choices = shells.into_iter().map(|shell| {
+                    let action: Box<dyn Action> = Box::new(OpenShell(shell.clone()));
+                    (shell.title, action)
+                });
+                let choices = choices.collect();
+                this.open_palette(
+                    |cx| Palette::choose("Open a tab with a shell", "Shells", choices, cx),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn open_shell(&mut self, shell: &Shell, window: &mut Window, cx: &mut Context<Self>) {
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        let mut request = spawn_shell(target, self.focused_pane());
+        if let Request::SpawnPane { cmd, env, .. } = &mut request {
+            *cmd = shell.cmd.clone();
+            *env = shell.env.clone();
+        }
+        self.spawn(request, None, window, cx);
+    }
+
     /// The window opens when the mux announces its tab.
     fn open_window(&self, cx: &App) {
         self.leave_quick(cx);
@@ -2611,6 +2655,14 @@ impl Render for Workspace {
                 quick::order(Order::Toggle, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ChooseShell, window, cx| {
+                this.choose_shell(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, OpenShell(shell): &OpenShell, window, cx| {
+                    this.open_shell(shell, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, Connect(host): &Connect, window, cx| {
                 this.connect(host, window, cx);
             }))
@@ -5479,6 +5531,41 @@ for line in sys.stdin:
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn tabs_open_with_another_shell(cx: &mut TestAppContext) {
+        let (client, mux) = start("other-shell", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+
+        cx.dispatch_action(OpenShell(Shell::local("sh".into(), "/bin/sh")));
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        let pane = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+        let data = b"echo \"<$SHELL>\"\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        let begin = Instant::now();
+        loop {
+            let search = Request::Search {
+                pane,
+                pattern: "</bin/sh>".into(),
+                regex: false,
+                case: true,
+                from: None,
+                dir: mux_protocol::SearchDir::Forward,
+            };
+            if let Response::Matches(matches) = client.call(search).unwrap()
+                && !matches.is_empty()
+            {
+                break;
+            }
+            assert!(begin.elapsed() < PATIENCE, "the shell did not answer");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
     }
 
     #[gpui::test]
