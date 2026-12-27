@@ -84,11 +84,17 @@ enum Link {
     Ready(RemoteId),
 }
 
-/// Asks for a name.
+/// What the entered text is for. The paths are full ones.
+enum Purpose {
+    NewDir,
+    Rename(String),
+    Mode(String),
+}
+
+/// Asks for a name, or for permissions.
 struct Naming {
     input: Entity<TextInput>,
-    /// The full path of what gets the name. Without one, it is for a new directory.
-    from: Option<String>,
+    purpose: Purpose,
     /// What had the keyboard before.
     previous: Option<FocusHandle>,
 }
@@ -564,7 +570,10 @@ impl RemoteFiles {
                 edit.theirs = found;
                 true
             }
-            Direction::Upload => found.is_some() && found == edit.theirs,
+            // Other permissions do not make it another file.
+            Direction::Upload => found.zip(edit.theirs.as_ref()).is_some_and(|(now, seen)| {
+                (now.is_dir, now.size, now.modified) == (seen.is_dir, seen.size, seen.modified)
+            }),
         };
         let local = edit.local.clone();
         self.copy(remote, direction, local, path.into(), replace, cx);
@@ -761,23 +770,33 @@ impl RemoteFiles {
         cx.notify();
     }
 
-    fn ask_name(&mut self, rename: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.selected().filter(|_| rename);
-        let selected = selected.map(|(file, path)| (file.name.clone(), path));
-        if rename && selected.is_none() {
-            return;
+    fn ask_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((file, path)) = self.selected() {
+            let name = file.name.clone();
+            self.ask(Purpose::Rename(path), name, window, cx);
         }
-        let input = cx.new(|cx| TextInput::new("Name", cx));
-        let from = selected.map(|(name, path)| {
-            input.update(cx, |input, cx| input.set_text(name, cx));
-            path
-        });
+    }
+
+    fn ask_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((file, path)) = self.selected() {
+            let mode = file.mode.map(|mode| format!("{mode:03o}"));
+            self.ask(Purpose::Mode(path), mode.unwrap_or_default(), window, cx);
+        }
+    }
+
+    fn ask(&mut self, purpose: Purpose, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = match purpose {
+            Purpose::Mode(_) => "Permissions, like 644",
+            _ => "Name",
+        };
+        let input = cx.new(|cx| TextInput::new(hint, cx));
+        input.update(cx, |input, cx| input.set_text(text, cx));
         let old = self.naming.take().and_then(|naming| naming.previous);
         let previous = old.or_else(|| window.focused(cx));
         window.focus(&input.focus_handle(cx), cx);
         self.naming = Some(Naming {
             input,
-            from,
+            purpose,
             previous,
         });
         cx.notify();
@@ -788,25 +807,36 @@ impl RemoteFiles {
             return;
         };
         if save {
-            let name = naming.input.read(cx).text().to_owned();
-            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-                self.fail("Enter a name without a slash");
-                cx.notify();
-                return;
-            }
+            let text = naming.input.read(cx).text().to_owned();
+            let is_name = !matches!(text.as_str(), "" | "." | "..") && !text.contains('/');
             if let Link::Ready(remote) = self.link {
-                let request = match naming.from.clone() {
-                    Some(from) => FilesRequest::Rename {
+                let request = match &naming.purpose {
+                    Purpose::Mode(path) => parse_mode(&text)
+                        .map(|mode| FilesRequest::SetMode {
+                            remote,
+                            path: path.clone(),
+                            mode,
+                        })
+                        .ok_or("Enter permissions like 644 or 0755"),
+                    _ if !is_name => Err("Enter a name without a slash"),
+                    Purpose::Rename(from) => Ok(FilesRequest::Rename {
                         remote,
-                        to: join(parent(&from).unwrap_or("/"), &name),
-                        from,
-                    },
-                    None => FilesRequest::CreateDir {
+                        to: join(parent(from).unwrap_or("/"), &text),
+                        from: from.clone(),
+                    }),
+                    Purpose::NewDir => Ok(FilesRequest::CreateDir {
                         remote,
-                        path: join(&listing.path, &name),
-                    },
+                        path: join(&listing.path, &text),
+                    }),
                 };
-                self.change(request, cx);
+                match request {
+                    Ok(request) => self.change(request, cx),
+                    Err(problem) => {
+                        self.fail(problem);
+                        cx.notify();
+                        return;
+                    }
+                }
             }
         }
         let previous = self.naming.take().and_then(|naming| naming.previous);
@@ -852,8 +882,9 @@ impl RemoteFiles {
                     .on_click(cx.listener(|this, _, _, cx| this.choose_uploads(cx))),
             )
             .child(
-                tool("files-folder", "+ Folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_name(false, window, cx))),
+                tool("files-folder", "+ Folder").on_click(cx.listener(|this, _, window, cx| {
+                    this.ask(Purpose::NewDir, String::new(), window, cx);
+                })),
             )
             .child(
                 tool("files-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| {
@@ -874,9 +905,15 @@ impl RemoteFiles {
             })
             .when(selected.is_some(), |tools| {
                 tools
-                    .child(tool("files-rename", "Rename").on_click(
-                        cx.listener(|this, _, window, cx| this.ask_name(true, window, cx)),
-                    ))
+                    .child(
+                        tool("files-rename", "Rename").on_click(
+                            cx.listener(|this, _, window, cx| this.ask_rename(window, cx)),
+                        ),
+                    )
+                    .child(
+                        tool("files-mode", "Permissions")
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_mode(window, cx))),
+                    )
                     .child(
                         tool("files-delete", delete)
                             .text_color(shades.red)
@@ -1321,6 +1358,12 @@ impl Render for RemoteFiles {
     }
 }
 
+/// Reads permissions like `644` or `0755`.
+fn parse_mode(text: &str) -> Option<u32> {
+    let is_mode = matches!(text.len(), 3 | 4) && text.bytes().all(|byte| byte.is_ascii_digit());
+    u32::from_str_radix(text, 8).ok().filter(|_| is_mode)
+}
+
 /// Like `a (2).txt`.
 fn free_name(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
     let dot = name.rfind('.').filter(|dot| *dot > 0);
@@ -1355,6 +1398,15 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permissions_are_octal() {
+        let modes = ["644", "0755", "4755"].map(parse_mode);
+        assert_eq!(modes, [Some(0o644), Some(0o755), Some(0o4755)]);
+        for text in ["", "64", "648", "+644", "rw-", "00644"] {
+            assert_eq!(parse_mode(text), None, "{text:?}");
+        }
+    }
 
     #[test]
     fn a_second_file_gets_a_free_name() {

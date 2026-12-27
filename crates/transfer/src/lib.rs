@@ -66,6 +66,8 @@ pub struct RemoteFile {
     pub size: u64,
     /// In seconds since 1970.
     pub modified: Option<u32>,
+    /// The permissions, like `0o644`, if the host tells them.
+    pub mode: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,6 +176,14 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.remove(path).await,
             Self::Ftp(ftp) => ftp.remove(path).await,
+        }
+    }
+
+    /// Changes the permissions, of a link those of what it leads to.
+    pub async fn set_mode(&self, path: &str, mode: u32) -> Result<()> {
+        match self {
+            Self::Sftp(sftp) => sftp.set_mode(path, mode).await,
+            Self::Ftp(ftp) => ftp.set_mode(path, mode).await,
         }
     }
 
@@ -288,6 +298,7 @@ impl Sftp {
                     is_link,
                     size: data.size.unwrap_or(0),
                     modified: data.mtime,
+                    mode: data.permissions.map(|mode| mode & 0o7777),
                 }
             });
         let files = stream::iter(lookups).buffered(LOOKUPS).collect().await;
@@ -296,6 +307,14 @@ impl Sftp {
 
     async fn create_dir(&self, path: &str) -> Result<()> {
         Ok(self.sftp.create_dir(path).await?)
+    }
+
+    async fn set_mode(&self, path: &str, mode: u32) -> Result<()> {
+        let data = Metadata {
+            permissions: Some(mode),
+            ..Metadata::empty()
+        };
+        Ok(self.sftp.set_metadata(path, data).await?)
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<()> {

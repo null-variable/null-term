@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 52;
-pub const MIN_PROTOCOL: u16 = 52;
+pub const PROTOCOL: u16 = 53;
+pub const MIN_PROTOCOL: u16 = 53;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -320,6 +320,13 @@ pub enum FilesRequest {
     /// Does nothing unless the transfer is paused.
     Resume {
         transfer: TransferId,
+    },
+    /// Changes the permissions, of a link those of what it leads to.
+    SetMode {
+        remote: RemoteId,
+        path: String,
+        /// Up to `0o7777`.
+        mode: u32,
     },
 }
 
@@ -760,6 +767,8 @@ pub struct RemoteFile {
     pub size: u64,
     /// In seconds since 1970.
     pub modified: Option<u32>,
+    /// The permissions, like `0o644`, if the host tells them.
+    pub mode: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

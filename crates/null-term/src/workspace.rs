@@ -3836,6 +3836,22 @@ mod tests {
         wait("remote-made", true, cx);
         assert!(remote.join("made").is_dir());
         click("remote-old.txt2", cx);
+        click("files-mode", cx);
+        cx.simulate_keystrokes("backspace backspace backspace");
+        cx.simulate_input("600");
+        cx.simulate_keystrokes("enter");
+        let mode = || {
+            use std::os::unix::fs::PermissionsExt;
+            let data = std::fs::metadata(remote.join("old.txt2")).unwrap();
+            data.permissions().mode() & 0o7777
+        };
+        let start = std::time::Instant::now();
+        while mode() != 0o600 {
+            assert!(start.elapsed().as_secs() < 10, "{:o}", mode());
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        click("remote-old.txt2", cx);
         click("files-delete", cx);
         assert!(remote.join("old.txt2").exists(), "it asks once more");
         click("files-delete", cx);

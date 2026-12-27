@@ -246,6 +246,25 @@ async fn a_paused_copy_goes_on_unless_the_file_changed() {
 }
 
 #[tokio::test]
+async fn permissions_can_be_changed() {
+    let dir = directory("mode");
+    let file = dir.join("a");
+    fs::write(&file, "12345").unwrap();
+    let remote = Remote::connect(&server(), &[]).await.unwrap();
+    for wanted in [0o600, 0o754] {
+        remote.set_mode(&text(&file), wanted).await.unwrap();
+        assert_eq!(mode(&file), wanted);
+        let listing = remote.list(&text(&dir)).await.unwrap();
+        assert_eq!(listing.files[0].mode, Some(wanted));
+    }
+    // Nothing else changes.
+    assert_eq!(fs::read(&file).unwrap(), b"12345");
+    let missing = remote.set_mode(&text(&dir.join("b")), 0o600).await;
+    assert!(missing.is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn a_failed_connection_tells_why() {
     let argv = [
         "sh",

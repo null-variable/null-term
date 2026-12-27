@@ -1,5 +1,5 @@
 {
-  "protocol": 52,
+  "protocol": 53,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1757,6 +1757,40 @@
               "Resume"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Changes the permissions, of a link those of what it leads to.",
+            "type": "object",
+            "properties": {
+              "SetMode": {
+                "type": "object",
+                "properties": {
+                  "remote": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "description": "Up to `0o7777`.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "remote",
+                  "path",
+                  "mode"
+                ]
+              }
+            },
+            "required": [
+              "SetMode"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -3486,6 +3520,15 @@
           },
           "modified": {
             "description": "In seconds since 1970.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "mode": {
+            "description": "The permissions, like `0o644`, if the host tells them.",
             "type": [
               "integer",
               "null"

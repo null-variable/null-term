@@ -139,6 +139,14 @@ impl Ftp {
         Ok(())
     }
 
+    pub(crate) async fn set_mode(&self, path: &str, mode: u32) -> Result<()> {
+        let mut ftp = self.take().await?;
+        let change = format!("CHMOD {mode:03o} {path}");
+        reply(ftp.site(change)).await.map_err(told)?;
+        self.give(ftp);
+        Ok(())
+    }
+
     pub(crate) async fn rename(&self, from: &str, to: &str) -> Result<()> {
         let mut ftp = self.take().await?;
         // Many servers replace what is there.
@@ -438,6 +446,7 @@ fn from_mlsd(line: &str) -> Option<RemoteFile> {
         is_link: kind == "link" || kind.starts_with("os.unix=s") && kind.contains("link"),
         size: fact(facts, "size").map_or(0, |size| size.parse().unwrap_or(0)),
         modified,
+        mode: fact(facts, "unix.mode").and_then(|mode| u32::from_str_radix(mode, 8).ok()),
     })
 }
 
@@ -458,6 +467,7 @@ fn from_list(line: &str) -> Option<RemoteFile> {
         is_link: file.is_symlink(),
         size: file.size() as u64,
         modified: seconds(&file),
+        mode: None,
     })
 }
 
@@ -485,6 +495,7 @@ mod tests {
         assert_eq!(file(line), plain("a; b.txt", 5));
         assert_eq!(from_mlsd(line).unwrap().modified, Some(1_767_323_045));
         assert_eq!(fact(line, "unix.mode"), Some("0644"));
+        assert_eq!(from_mlsd(line).unwrap().mode, Some(0o644));
         assert_eq!(file("Type=dir; src"), ("src".into(), true, false, 0));
         for kind in ["OS.unix=slink:/srv", "OS.unix=symlink", "link"] {
             let line = format!("type={kind}; to");

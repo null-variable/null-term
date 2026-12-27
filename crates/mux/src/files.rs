@@ -156,6 +156,7 @@ impl Mux {
                             is_link: file.is_link,
                             size: file.size,
                             modified: file.modified,
+                            mode: file.mode,
                         })
                         .collect(),
                     more,
@@ -171,6 +172,17 @@ impl Mux {
                 to,
             } => {
                 remote(id)?.rename(&from, &to).await.map_err(failure)?;
+                Ok(Response::Ok)
+            }
+            FilesRequest::SetMode {
+                remote: id,
+                path,
+                mode,
+            } => {
+                if mode > 0o7777 {
+                    return Err(invalid("mode", "must be at most 7777"));
+                }
+                remote(id)?.set_mode(&path, mode).await.map_err(failure)?;
                 Ok(Response::Ok)
             }
             FilesRequest::Remove { remote: id, path } => {

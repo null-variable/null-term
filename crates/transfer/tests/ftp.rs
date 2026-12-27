@@ -76,6 +76,7 @@ impl Server {
                 "PASS" if arg == "secret" => "230 welcome".into(),
                 "PASS" => "530 Wrong password".into(),
                 "NOOP" | "TYPE" => "200 ok".into(),
+                "SITE" if !self.is_old => "200 ok".into(),
                 "PWD" => format!("257 \"{cwd}\""),
                 "CWD" if found == Some(None) => {
                     cwd = path;
@@ -347,6 +348,21 @@ async fn a_paused_copy_goes_on_where_it_was() {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn permissions_are_changed_where_the_server_can() {
+    for is_old in [false, true] {
+        let (server, port) = Server::start(is_old);
+        let remote = Remote::connect_ftp(login(port, "secret", false))
+            .await
+            .unwrap();
+        let changed = remote.set_mode("/home/b.txt", 0o640).await;
+        assert_eq!(changed.is_err(), is_old);
+        let commands = server.commands.lock().unwrap().clone();
+        let wanted = "SITE CHMOD 640 /home/b.txt";
+        assert!(commands.iter().any(|line| line == wanted), "{commands:?}");
+    }
 }
 
 #[tokio::test]
