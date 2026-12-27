@@ -56,6 +56,7 @@ fn a_program_in_a_pane_reaches_the_server() {
         assert!(start.elapsed() < PATIENCE, "only got {answers:?}");
         thread::sleep(Duration::from_millis(10));
     }
-    client.call(Request::Shutdown).unwrap();
+    // It may be gone before it has answered.
+    let _ = client.call(Request::Shutdown);
     fs::remove_dir_all(&dir).unwrap();
 }

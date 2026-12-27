@@ -80,7 +80,7 @@ fn sessions_outlive_the_connection() {
     client.call(Request::Input { pane, data }).unwrap();
     wait_for_text(&client, pane, "got again");
 
-    // The relay ends with the mux.
-    client.call(Request::Shutdown).unwrap();
+    // The relay ends with the mux, which may be gone before it has answered.
+    let _ = client.call(Request::Shutdown);
     assert!(relay.wait().unwrap().success());
 }
