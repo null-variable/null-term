@@ -70,6 +70,14 @@ jobs:
       - run: sudo apt-get install -y ./target/linux/*.deb
       - run: APPIMAGE_EXTRACT_AND_RUN=1 ./target/linux/*.AppImage config schema > /dev/null
 
+  headless:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/linux/headless.sh
+      - run: target/headless/* --self-check
+
   package-windows:
     if: github.event_name == 'push'
     runs-on: windows-latest

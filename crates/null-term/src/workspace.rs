@@ -1397,14 +1397,44 @@ impl Workspace {
         self.spawn(spawn_shell(target, self.focused_pane()), None, window, cx);
     }
 
-    /// Tells the user if that app ends with an error, as when the host has no null-term.
+    /// Offers to put null-term on a host that lacks it. Tells the user about other errors.
     fn open_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = name.to_owned();
-        let running = cx
-            .background_executor()
-            .spawn(async move { remote::open(&name) });
         cx.spawn_in(window, async move |this, cx| {
-            let Err(error) = running.await else { return };
+            let executor = cx.background_executor().clone();
+            let host = name.clone();
+            let opening = executor.spawn(async move {
+                let error = remote::open(&host).err()?;
+                // If this fails too, the first error tells more.
+                Some((error, remote::missing(&host).ok().flatten()))
+            });
+            let Some((mut error, missing)) = opening.await else {
+                return;
+            };
+            if let Some(platform) = missing {
+                let answer = this.update_in(cx, |this, window, cx| {
+                    this.asking = true;
+                    let title = format!("Install null-term on {name}?");
+                    let detail = "The host does not have this version. About 15 MB are copied to \
+                                  ~/.local/share/null-term there, and nothing else is changed.";
+                    let answers = ["Install", "Cancel"];
+                    window.prompt(PromptLevel::Info, &title, Some(detail), &answers, cx)
+                });
+                let Ok(answer) = answer else { return };
+                let answer = answer.await;
+                let _ = this.update(cx, |this, _| this.asking = false);
+                if answer != Ok(0) {
+                    return;
+                }
+                let installing = executor.spawn(async move {
+                    remote::install(&name, &platform)?;
+                    remote::open(&name)
+                });
+                match installing.await {
+                    Ok(()) => return,
+                    Err(failed) => error = failed,
+                }
+            }
             let _ = this.update_in(cx, |_, window, cx| {
                 let (title, detail) = ("Could not show the sessions", format!("{error:#}"));
                 drop(window.prompt(PromptLevel::Warning, title, Some(&detail), &["OK"], cx));

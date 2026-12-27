@@ -62,6 +62,22 @@ jobs:
           path: target/linux/*
           if-no-files-found: error
 
+  # What the app puts on hosts.
+  headless:
+    needs: check
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/linux/headless.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: headless-${{ matrix.os }}
+          path: target/headless/*
+          if-no-files-found: error
+
   windows:
     needs: check
     runs-on: windows-latest
@@ -76,7 +92,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    needs: [macos, linux, windows]
+    needs: [macos, linux, headless, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -104,7 +120,9 @@ jobs:
             "macos-aarch64=packages/null-term-$version-arm64.dmg" \
             "macos-x86_64=packages/null-term-$version-x86_64.dmg" \
             "linux-x86_64=packages/null-term-$version-x86_64.AppImage" \
-            "windows-x86_64=packages/null-term-$version-x64.exe"
+            "windows-x86_64=packages/null-term-$version-x64.exe" \
+            "host-linux-x86_64=packages/null-term-headless-$version-x86_64" \
+            "host-linux-aarch64=packages/null-term-headless-$version-aarch64"
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}

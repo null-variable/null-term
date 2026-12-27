@@ -312,6 +312,27 @@ fn versions() -> Result<PathBuf> {
     Ok(dir.join("versions"))
 }
 
+/// Gets the program of this version for hosts. `platform` is its key in the manifest.
+pub fn host_program(platform: &str) -> Result<PathBuf> {
+    let key = KEY.context("only released versions of null-term can be put on a host")?;
+    let version = env!("CARGO_PKG_VERSION");
+    let url = format!("{RELEASES}/download/v{version}/manifest-stable.json");
+    let manifest = Manifest::fetch(&url, &updater::parse_key(key)?)?;
+    // The signature of another release is valid too.
+    if manifest.version.to_string() != version {
+        bail!("the release has the manifest of {}", manifest.version);
+    }
+    let package = manifest
+        .packages
+        .get(platform)
+        .context("the release has no program for this host")?;
+    let versions = versions()?;
+    fs::create_dir_all(&versions).context("could not create a directory for the program")?;
+    let file = versions.join(format!("{platform}-{version}"));
+    package.download(&file)?;
+    Ok(file)
+}
+
 fn find(channel: UpdateChannel, key: &VerifyingKey) -> Result<Option<Manifest>> {
     let url = match channel {
         UpdateChannel::Stable => format!("{RELEASES}/latest/download/manifest-stable.json"),

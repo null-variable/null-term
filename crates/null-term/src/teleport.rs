@@ -538,12 +538,18 @@ pub fn connect_argv(program: &str, cluster: &str, login: &str, node: &str) -> Ve
     ]
 }
 
-/// The program that leads to the mux on the node, with its arguments.
-pub fn mux_argv(program: &str, cluster: &str, login: &str, node: &str) -> Vec<String> {
+/// The program that runs `command` on the node, with its arguments.
+pub fn command_argv(
+    program: &str,
+    cluster: &str,
+    login: &str,
+    node: &str,
+    command: &str,
+) -> Vec<String> {
     let mut argv = connect_argv(program, cluster, login, node);
-    // It would read the reason for a request from what is meant for the mux.
+    // It would read the reason for a request from what is meant for the command.
     argv.insert(2, "--disable-access-request".into());
-    argv.push("null-term mux --stdio".into());
+    argv.push(command.into());
     argv
 }
 
@@ -561,7 +567,9 @@ mod tests {
             "me@web-1",
             "null-term mux --stdio",
         ];
-        assert_eq!(mux_argv("/bin/tsh", "main", "me", "web-1"), expected);
+        let command = "null-term mux --stdio";
+        let argv = command_argv("/bin/tsh", "main", "me", "web-1", command);
+        assert_eq!(argv, expected);
     }
 
     #[test]
