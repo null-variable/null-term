@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 agent = { path = "crates/agent" }
 config = { path = "crates/config" }
+headless = { path = "crates/headless" }
 ipc = { path = "crates/ipc" }
 mux = { path = "crates/mux" }
 mux_protocol = { path = "crates/mux_protocol" }

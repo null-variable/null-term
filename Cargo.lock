@@ -2891,6 +2891,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "headless"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ipc",
+ "mux",
+ "mux_protocol",
+ "pty",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
 name = "heapless"
 version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4152,6 +4165,7 @@ dependencies = [
  "global-hotkey",
  "gpui",
  "gpui_platform",
+ "headless",
  "image",
  "ipc",
  "jiff 1.1.1",
@@ -4166,7 +4180,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-user-notifications",
- "pty",
  "raw-window-handle",
  "rpassword",
  "rustix",

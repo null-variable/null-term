@@ -2,7 +2,7 @@
 //! reach it.
 
 use crate::{
-    gui::{connect_or_start_mux, subscribe},
+    gui::subscribe,
     password,
     teleport::{self, Status},
     windows::Events,
@@ -12,10 +12,7 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use ipc::Client;
 use mux_protocol::ClientRole;
-use std::{
-    io::{self, Read, Write},
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 /// Set if the app shows the sessions of a host, whose files and programs are not here.
 pub struct Remote;
@@ -94,29 +91,4 @@ pub fn connect(name: &str) -> Result<(Client, Events)> {
         .with_context(|| {
             format!("could not reach null-term on {name}; it has to be installed there")
         })
-}
-
-/// Connects stdin and stdout with the mux of this computer, which goes on when they close.
-pub fn relay() -> Result<()> {
-    let socket = ipc::socket_path()?;
-    let stream = connect_or_start_mux(|| ipc::connect(&socket))?;
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = io::copy(&mut io::stdin().lock(), &mut &stream);
-            // The other side is gone. Nothing else would end the wait for the mux.
-            std::process::exit(0);
-        });
-        let mut stdout = io::stdout().lock();
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            let count = (&stream).read(&mut buffer)?;
-            if count == 0 {
-                // The other thread still waits for stdin.
-                std::process::exit(0);
-            }
-            stdout.write_all(&buffer[..count])?;
-            // It would hold back what follows the last line break.
-            stdout.flush()?;
-        }
-    })
 }

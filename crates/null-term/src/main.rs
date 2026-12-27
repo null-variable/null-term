@@ -32,9 +32,9 @@ mod workspace;
 mod worktree_form;
 
 use anyhow::{Context, Error, Result, bail};
-use ipc::{Client, Listener};
+use ipc::Client;
 use mux_protocol::{ClientRole, MIN_PROTOCOL, PROTOCOL, Request};
-use std::{io::ErrorKind, path::Path};
+use std::path::Path;
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -51,9 +51,9 @@ fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(None),
         ["remote", host] => gui::run(Some(host)),
-        ["mux"] => run_mux(),
+        ["mux"] => headless::run_mux(),
         // Runs on a host, started by `ssh`.
-        ["mux", "--stdio"] => remote::relay(),
+        ["mux", "--stdio"] => headless::relay_mux(),
         // A mux of another version runs these to have this one go on with its sessions.
         #[cfg(unix)]
         ["mux", "--can-resume"] => mux::handoff::can_resume(std::io::stdin()),
@@ -108,21 +108,5 @@ fn export_theme(name: &str, format: &str) -> Result<()> {
     let dir = config::dir().context("found no directory for the settings")?;
     let theme = config::export_theme(name, format, &dir).map_err(Error::msg)?;
     print!("{theme}");
-    Ok(())
-}
-
-fn run_mux() -> Result<()> {
-    // Leave the session of the terminal that started the GUI, so closing it does not end the mux.
-    // Fails when run directly from a shell, where staying attached is what the user wants.
-    #[cfg(unix)]
-    let _ = rustix::process::setsid();
-
-    let socket = ipc::socket_path()?;
-    match Listener::bind(&socket) {
-        Ok(listener) => mux::serve(listener, socket, mux::REATTACH_GRACE),
-        // Another GUI started one at the same moment. Both can use it.
-        Err(error) if error.kind() == ErrorKind::AddrInUse => {}
-        Err(error) => return Err(error.into()),
-    }
     Ok(())
 }

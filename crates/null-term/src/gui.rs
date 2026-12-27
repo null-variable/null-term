@@ -13,14 +13,7 @@ use mux_protocol::{
     ClientRole, EventKind, McpSettings, PaneFilter, Policy, QUICK_WINDOW, Request, Response,
     SpawnTarget,
 };
-use std::{
-    io::{self, ErrorKind},
-    path::Path,
-    process::{Command, Stdio},
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io, path::Path, sync::Arc};
 
 actions!(app, [Quit, QuitAll, Restart]);
 
@@ -34,15 +27,13 @@ struct EndingSessions;
 
 impl Global for EndingSessions {}
 
-const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Shows the sessions of this computer, or those of the host with this name.
 pub fn run(host: Option<&str>) -> Result<()> {
     let (client, events) = match host {
         Some(name) => remote::connect(name)?,
         None => {
             let socket = ipc::socket_path()?;
-            connect_or_start_mux(|| connect(&socket))?
+            headless::connect_or_start_mux(|| connect(&socket))?
         }
     };
     let is_remote = host.is_some();
@@ -226,32 +217,6 @@ fn get_state(client: &Client) -> Result<State> {
     }
 }
 
-/// Starts a mux if `connect` finds none.
-pub fn connect_or_start_mux<T>(connect: impl Fn() -> io::Result<T>) -> Result<T> {
-    match connect() {
-        Err(error) if is_absent(&error) => {}
-        result => return result.context("could not connect to the mux"),
-    }
-    let mut mux = start_mux().context("could not start the mux")?;
-    let start = Instant::now();
-    loop {
-        match connect() {
-            Err(error) if is_absent(&error) => {
-                if let Some(status) = mux.try_wait()?
-                    && !status.success()
-                {
-                    bail!("the mux failed to start: {status}. Run `null-term mux` to see why");
-                }
-                if start.elapsed() > MUX_START_TIMEOUT {
-                    return Err(error).context("the mux did not start in time");
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            result => return result.context("could not connect to the mux"),
-        }
-    }
-}
-
 pub fn connect(socket: &Path) -> io::Result<(Client, Events)> {
     let (sender, events) = mpsc::unbounded();
     let client = Client::connect(socket, ClientRole::Gui, move |event| {
@@ -266,31 +231,4 @@ pub fn subscribe(client: Client, events: Events) -> io::Result<(Client, Events)>
         events: EventKind::ALL.to_vec(),
     })?;
     Ok((client, events))
-}
-
-fn is_absent(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused
-    )
-}
-
-fn start_mux() -> io::Result<std::process::Child> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg("mux")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Packing the scrollback frees memory that the default allocator mostly keeps: about 12 MiB for
-    // each full tab instead of 4 (`bench/panes.py`). It reads this only when a process starts.
-    #[cfg(target_os = "macos")]
-    command.env(pty::SPACE_EFFICIENT_MALLOC, "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command.spawn()
 }
