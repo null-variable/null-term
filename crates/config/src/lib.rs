@@ -2295,6 +2295,8 @@ mod tests {
         assert_eq!(host.query_argv(), ["ssh", "-p", "2222", "-G", "web"]);
         host.danger = true;
         assert!(!host.uses_saved_password());
+        host.identity_file = Some("~/.ssh/web".into());
+        assert_eq!(host.address(), "key:~/.ssh/web");
     }
 
     #[test]

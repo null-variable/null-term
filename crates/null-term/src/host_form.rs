@@ -26,12 +26,12 @@ const HINTS: [&str; 4] = [
     "~/.ssh/id_ed25519",
 ];
 
-const SAVE_PASSWORD: &str = if cfg!(target_os = "macos") {
-    "Save password in Keychain"
+const KEYCHAIN: &str = if cfg!(target_os = "macos") {
+    "Keychain"
 } else if cfg!(windows) {
-    "Save password in Credential Manager"
+    "Credential Manager"
 } else {
-    "Save password in the system keyring"
+    "the system keyring"
 };
 
 pub struct HostForm {
@@ -40,7 +40,7 @@ pub struct HostForm {
     kind: HostKind,
     /// Whether FTP goes without encryption.
     plain_ftp: bool,
-    /// Only there while `save_password` is on.
+    /// Or the passphrase of the private key. Only there while `save_password` is on.
     password: Entity<TextInput>,
     save_password: bool,
     /// While the keychain is at work.
@@ -72,7 +72,7 @@ impl HostForm {
         let hint = if save_password {
             "Saved. Type to replace it"
         } else {
-            "Password"
+            "Type it to save it"
         };
         Self {
             inputs,
@@ -127,7 +127,7 @@ impl HostForm {
         let is_kept = (self.old.as_ref())
             .is_some_and(|old| old.uses_saved_password() && old.address() == host.address());
         if host.save_password && !is_kept && self.password.read(cx).text().is_empty() {
-            return Err("Enter the password to save".into());
+            return Err(format!("Enter the {} to save", self.secret(cx)));
         }
         Ok(host)
     }
@@ -218,6 +218,16 @@ impl HostForm {
         cx.notify();
     }
 
+    /// What the user can save: a private key has a passphrase.
+    fn secret(&self, cx: &Context<Self>) -> &'static str {
+        let has_key = !self.inputs[3].read(cx).text().trim().is_empty();
+        if self.kind == HostKind::Ssh && has_key {
+            "passphrase"
+        } else {
+            "password"
+        }
+    }
+
     /// FTP has no private key.
     fn shown(&self) -> &[Entity<TextInput>] {
         match self.kind {
@@ -266,11 +276,17 @@ fn forget_password(host: Host, cx: &mut Context<HostForm>) {
     cx.background_executor().spawn(deleting).detach();
 }
 
-fn check_box(id: &'static str, label: &'static str, on: bool, shades: &Shades) -> Stateful<Div> {
+fn check_box(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    on: bool,
+    shades: &Shades,
+) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .role(Role::CheckBox)
-        .aria_label(label)
+        .aria_label(label.clone())
         .aria_toggled(on.into())
         .debug_selector(move || id.into())
         .flex()
@@ -301,7 +317,13 @@ impl Focusable for HostForm {
 impl Render for HostForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shades = Shades::new(&terminal_view::appearance(cx).colors);
-        let password = self.save_password.then_some((&"Password", &self.password));
+        let has_passphrase = self.secret(cx) == "passphrase";
+        let label = if has_passphrase {
+            &"Passphrase"
+        } else {
+            &"Password"
+        };
+        let password = self.save_password.then_some((label, &self.password));
         let fields = LABELS.iter().zip(self.shown()).chain(password);
         let fields = fields.map(|(label, input)| field(label, input.clone(), &shades));
         let is_dangerous = self.old.as_ref().is_some_and(|host| host.danger);
@@ -344,7 +366,7 @@ impl Render for HostForm {
         let save_password = (!is_dangerous).then(|| {
             check_box(
                 "host-save-password",
-                SAVE_PASSWORD,
+                format!("Save {} in {KEYCHAIN}", self.secret(cx)),
                 self.save_password,
                 &shades,
             )
@@ -369,6 +391,10 @@ impl Render for HostForm {
             "Only this server gets it, when you connect."
         } else if is_ftp {
             "The file panel asks for the password and does not save it."
+        } else if self.save_password && has_passphrase {
+            "Only ssh gets it, to unlock the key. The server never does."
+        } else if has_passphrase {
+            "If the key has a passphrase, the terminal asks for it."
         } else if self.save_password {
             "Only ssh gets it, when this host asks. An SSH key is safer."
         } else {

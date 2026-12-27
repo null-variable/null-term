@@ -5521,6 +5521,29 @@ exec cat
         cx.run_until_parked();
         assert!(password::load(&new).is_err());
 
+        // With a private key it is the passphrase, wherever the host leads.
+        click("new-host", cx);
+        cx.simulate_input("me@nt-key");
+        cx.simulate_keystrokes("tab tab tab");
+        cx.simulate_input("~/.ssh/nt-none");
+        click("host-save-password", cx);
+        cx.simulate_input("hunter2");
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        assert_eq!(first(cx).address(), "key:~/.ssh/nt-none");
+        click("edit-host-0", cx);
+        cx.simulate_input("2");
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        let moved = first(cx);
+        assert_eq!(moved.target.as_deref(), Some("me@nt-key2"));
+        assert_eq!(password::load(&moved).unwrap(), "hunter2");
+        click("edit-host-0", cx);
+        click("host-delete", cx);
+        click("host-delete", cx);
+        cx.run_until_parked();
+        assert!(password::load(&moved).is_err());
+
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

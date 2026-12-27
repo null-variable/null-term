@@ -1,4 +1,4 @@
-//! Passwords for SSH, kept in the keychain of the system, and given to `ssh` when it asks.
+//! Passwords and passphrases for SSH, kept in the keychain of the system, and given to `ssh` when it asks.
 //!
 //! `ssh` runs this program for each question, as its `SSH_ASKPASS`.
 
@@ -60,7 +60,8 @@ pub fn answer(name: &str, question: &str) -> Result<()> {
 
 fn saved_answer(name: &str, question: &str) -> Result<Option<String>> {
     // Spares the rest for most other questions.
-    if !question.to_lowercase().contains("password") {
+    let lower = question.to_lowercase();
+    if !lower.contains("password") && !lower.contains("passphrase") {
         return Ok(None);
     }
     let dir = config::dir().context("found no directory for the settings")?;
@@ -69,8 +70,15 @@ fn saved_answer(name: &str, question: &str) -> Result<Option<String>> {
     let Some(host) = host.filter(|host| host.uses_saved_password()) else {
         return Ok(None);
     };
-    let (user, address) = login(host)?;
-    if !asks_for_password(question, &user, &address) {
+    // The server must never get the passphrase of a key.
+    let is_asked = if let Some(file) = &host.identity_file {
+        let home = std::env::home_dir().context("found no home directory")?;
+        asks_for_passphrase(question, file, &home.to_string_lossy())
+    } else {
+        let (user, address) = login(host)?;
+        asks_for_password(question, &user, &address)
+    };
+    if !is_asked {
         return Ok(None);
     }
     let Some(unused) = std::env::var_os(UNUSED_ENV) else {
@@ -111,6 +119,17 @@ fn asks_for_password(question: &str, user: &str, host: &str) -> bool {
         // From the server, like those that use PAM.
         || question == format!("({login}) password:")
         || question == format!("({login}) password for {login}:")
+}
+
+/// Only for the key in `file`, whose path `ssh` shows in full, but not more than 100 bytes of it.
+fn asks_for_passphrase(question: &str, file: &str, home: &str) -> bool {
+    let path = match file.strip_prefix("~/") {
+        Some(rest) => format!("{home}/{rest}"),
+        None => file.to_owned(),
+    };
+    let shown = &path.as_bytes()[..path.len().min(100)];
+    let shown = String::from_utf8_lossy(shown);
+    question.trim() == format!("Enter passphrase for key '{shown}':")
 }
 
 fn ask_visibly(question: &str) -> Result<String> {
@@ -203,5 +222,21 @@ mod tests {
         ] {
             assert!(!asks(other), "{other}");
         }
+    }
+
+    #[test]
+    fn only_the_passphrase_of_the_key_is_given() {
+        let asks = |question| asks_for_passphrase(question, "~/.ssh/web", "/me");
+        assert!(asks("Enter passphrase for key '/me/.ssh/web': "));
+        for other in [
+            "Enter passphrase for key '/me/.ssh/other': ",
+            "me@web-1's password: ",
+            "(me@web-1) Enter passphrase for key '/me/.ssh/web': ",
+        ] {
+            assert!(!asks(other), "{other}");
+        }
+        let long = format!("/{}", "k".repeat(120));
+        let question = format!("Enter passphrase for key '{}': ", &long[..100]);
+        assert!(asks_for_passphrase(&question, &long, "/me"));
     }
 }

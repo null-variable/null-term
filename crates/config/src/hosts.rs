@@ -28,7 +28,8 @@ pub struct Host {
     /// Asks before the first input, and refuses to paste.
     #[serde(default)]
     pub danger: bool,
-    /// Whether the password is in the keychain of the system. Not for dangerous hosts.
+    /// Whether the password is in the keychain of the system. With an `identity_file`, it is the
+    /// passphrase of that key. Not for dangerous hosts.
     #[serde(default)]
     pub save_password: bool,
     /// Connects over FTP without encryption, so everybody on the way can read the password and the
@@ -208,8 +209,12 @@ impl Host {
         self.save_password && !self.danger
     }
 
-    /// Where the host leads, as written in the settings.
+    /// What the saved password is for: the private key, or else where the host leads. Both are as
+    /// written in the settings.
     pub fn address(&self) -> String {
+        if let Some(file) = &self.identity_file {
+            return format!("key:{file}");
+        }
         // A password for an encrypted connection must not get into a plain one.
         let scheme = match self.kind {
             HostKind::Ssh => "ssh",
