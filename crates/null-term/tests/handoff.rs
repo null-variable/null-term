@@ -94,7 +94,8 @@ fn sessions_go_on_in_another_program() {
     let script = format!(
         "trap '' HUP; printf '\\033]7501;state=working:app=demo\\007'; echo pid-$$-; i=0; while [ $i -lt {LINES} ]; do i=$((i+1)); echo line-$i-; \
          [ $((i%50)) = 0 ] && sleep 0.02; done; echo printed; \
-         read x; echo got-$x-$$-; exec cat"
+         read x; echo got-$x-$$-; stty -echo -icanon; printf '\\033]11;?\\007'; \
+         head -c 24 | tr '\\033\\007' 'E.'; stty sane; exec cat"
     );
     let request = Request::SpawnPane {
         target: SpawnTarget::NewTab { window: None },
@@ -114,6 +115,13 @@ fn sessions_go_on_in_another_program() {
         other => panic!("{other:?}"),
     };
     wait_for(&client, pane, "line-100-");
+    let colors = mux_protocol::ThemeColors {
+        indexed: vec![[0; 3]; 256],
+        foreground: [0xff; 3],
+        background: [0x11, 0x22, 0x33],
+        cursor: [0xff; 3],
+    };
+    client.call(Request::SetColors(colors)).unwrap();
     let start = RecordingRequest::Start { pane };
     client.call(Request::Recording(start)).unwrap();
 
@@ -173,6 +181,7 @@ fn sessions_go_on_in_another_program() {
     let data = b"hello\r".to_vec();
     client.call(Request::Input { pane, data }).unwrap();
     wait_for(&client, pane, &format!("got-hello-{pid}"));
+    wait_for(&client, pane, "rgb:1111/2222/3333");
 
     // Still the same process, and it still ends when asked to.
     assert!(mux.0.try_wait().unwrap().is_none());

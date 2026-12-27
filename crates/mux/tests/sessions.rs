@@ -493,6 +493,39 @@ fn settings_apply_to_open_and_new_panes() {
 }
 
 #[test]
+fn programs_hear_the_colors_of_the_theme() {
+    let (socket, _mux) = start("colors", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let set = |len, background| {
+        client.call(Request::SetColors(mux_protocol::ThemeColors {
+            indexed: vec![[0; 3]; len],
+            foreground: [0xff; 3],
+            background,
+            cursor: [0xff; 3],
+        }))
+    };
+    let script = "stty -echo -icanon; echo ready; while head -c 1 > /dev/null; do \
+                  printf '\\033]11;?\\007'; head -c 24 | tr '\\033\\007' 'E.'; echo; done";
+    let open = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, open, "ready");
+    let ask = |pane| {
+        let data = b"x".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    assert!(set(16, [0; 3]).is_err());
+    set(256, [0x11, 0x22, 0x33]).unwrap();
+    ask(open);
+    wait_for_text(&client, open, "E]11;rgb:1111/2222/3333.");
+    let new = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, new, "ready");
+    ask(new);
+    wait_for_text(&client, new, "E]11;rgb:1111/2222/3333.");
+    set(256, [0xee; 3]).unwrap();
+    ask(open);
+    wait_for_text(&client, open, "E]11;rgb:eeee/eeee/eeee.");
+}
+
+#[test]
 fn programs_can_use_another_encoding() {
     let (socket, _mux) = start("encoding", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

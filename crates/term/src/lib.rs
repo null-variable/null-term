@@ -20,12 +20,13 @@ use alacritty_terminal::{
         color::Colors,
     },
     vte::ansi::{
-        Color as VtColor, CursorShape as VtCursorShape, CursorStyle, Handler, NamedColor, Processor,
+        Color as VtColor, CursorShape as VtCursorShape, CursorStyle, Handler, NamedColor,
+        Processor, Rgb,
     },
 };
 use mux_protocol::{
     Color, CommandEnd, Cursor, CursorShape, Direction, Frame, FrameVersion, GridSize, Image, Modes,
-    Row, Run, RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
+    Row, Run, RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange, ThemeColors,
 };
 use packed::PackedRow;
 use search::SearchText;
@@ -182,6 +183,8 @@ pub struct Terminal {
     marker: Arc<CellExtra>,
     /// The latest output, from its last escape on. See `keep_tail`.
     tail: Vec<u8>,
+    /// What programs hear about colors that none of them has set.
+    theme: Option<ThemeColors>,
 }
 
 impl Terminal {
@@ -211,7 +214,12 @@ impl Terminal {
             packed: VecDeque::new(),
             marker: Arc::default(),
             tail: Vec::new(),
+            theme: None,
         }
+    }
+
+    pub fn set_theme(&mut self, theme: ThemeColors) {
+        self.theme = Some(theme);
     }
 
     /// Drops the oldest lines over the new limit.
@@ -1186,15 +1194,27 @@ impl Terminal {
                         cell_height: self.size.cell_px.1,
                     })))
                 }
-                // shortcut: theme colors live in the GUI, so only colors a program set itself are
-                // answered. Upgrade when the mux receives the active theme (S5).
-                VtEvent::ColorRequest(index, format) => {
-                    self.term.colors()[index].map(|rgb| TermEvent::Reply(format(rgb)))
-                }
+                // shortcut: no answer before a GUI has told its theme.
+                VtEvent::ColorRequest(index, format) => self.term.colors()[index]
+                    .or_else(|| theme_color(self.theme.as_ref()?, index))
+                    .map(|rgb| TermEvent::Reply(format(rgb))),
                 _ => None,
             })
             .collect()
     }
+}
+
+fn theme_color(theme: &ThemeColors, index: usize) -> Option<Rgb> {
+    const FOREGROUND: usize = NamedColor::Foreground as usize;
+    const BACKGROUND: usize = NamedColor::Background as usize;
+    const CURSOR: usize = NamedColor::Cursor as usize;
+    let [r, g, b] = match index {
+        FOREGROUND => theme.foreground,
+        BACKGROUND => theme.background,
+        CURSOR => theme.cursor,
+        index => *theme.indexed.get(index)?,
+    };
+    Some(Rgb { r, g, b })
 }
 
 /// alacritty_terminal needs at least two columns to place a double-width character.
@@ -1948,6 +1968,42 @@ mod tests {
         assert_eq!(blink("\x1b[5 q"), Some(true));
         assert_eq!(blink("\x1b[6 q"), Some(false));
         assert_eq!(blink("\x1b[0 q"), None);
+    }
+
+    #[test]
+    fn color_queries_get_the_theme_unless_a_program_chose() {
+        let mut term = terminal(10, 2);
+        let ask = |term: &mut Terminal, what: &str| {
+            let events = term.advance(format!("\x1b]{what};?\x07").as_bytes());
+            events.into_iter().find_map(|event| match event {
+                TermEvent::Reply(text) => Some(text),
+                _ => None,
+            })
+        };
+        assert_eq!(ask(&mut term, "11"), None);
+        let mut indexed = vec![[0; 3]; 256];
+        indexed[4] = [4, 5, 6];
+        term.set_theme(ThemeColors {
+            indexed,
+            foreground: [1; 3],
+            background: [0x11, 0x22, 0x33],
+            cursor: [3; 3],
+        });
+        for (what, color) in [
+            ("10", "0101/0101/0101"),
+            ("11", "1111/2222/3333"),
+            ("12", "0303/0303/0303"),
+            ("4;4", "0404/0505/0606"),
+        ] {
+            let reply = format!("\x1b]{what};rgb:{color}\x07");
+            assert_eq!(ask(&mut term, what), Some(reply));
+        }
+        term.advance(b"\x1b]11;#ffffff\x07");
+        let own = ask(&mut term, "11").unwrap();
+        assert!(own.contains("ffff/ffff/ffff"), "{own:?}");
+        term.advance(b"\x1b]111\x07");
+        let back = ask(&mut term, "11").unwrap();
+        assert!(back.contains("1111/2222/3333"), "{back:?}");
     }
 
     #[test]

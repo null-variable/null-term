@@ -94,6 +94,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         };
         settings::init(dir, configure, cx);
     }
+    send_colors(client.clone(), cx);
     cx.on_action(|_: &Quit, cx| {
         if settings::keeps_sessions(cx) {
             quick::order(Order::Leave, cx);
@@ -151,6 +152,25 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     quick::init(cx);
     update::init(cx);
     teleport::init(cx);
+}
+
+/// Tells the mux the colors of the theme, now and whenever they change.
+fn send_colors(client: Arc<Client>, cx: &mut App) {
+    let mut sent = None;
+    let mut send = move |cx: &mut App| {
+        let colors = terminal_view::theme_colors(cx);
+        if sent.as_ref() == Some(&colors) {
+            return;
+        }
+        sent = Some(colors.clone());
+        client.request(Request::SetColors(colors), |result| {
+            if let Err(error) = result {
+                eprintln!("could not tell the colors: {error}");
+            }
+        });
+    };
+    send(cx);
+    cx.observe_global::<settings::Settings>(send).detach();
 }
 
 fn configure(config: &config::Config, is_remote: bool) -> Request {

@@ -44,7 +44,7 @@ const CAN_RESUME: [&str; 2] = ["mux", "--can-resume"];
 const RESUME: [&str; 2] = ["mux", "--resume"];
 
 /// Raise with any change to what is saved, that of a terminal included.
-const FORMAT: u16 = 17;
+const FORMAT: u16 = 18;
 /// How many descriptors go into one message. Linux allows 253.
 const BATCH: usize = 64;
 /// How long programs may take to read their input, and the parsers to catch up.
@@ -59,6 +59,7 @@ struct Saved {
     windows: Vec<WindowState>,
     fallback: Option<Vec<String>>,
     settings: Settings,
+    colors: Option<mux_protocol::ThemeColors>,
     panes: Vec<SavedPane>,
 }
 
@@ -143,6 +144,7 @@ impl Mux {
             windows: state.windows.clone(),
             fallback: state.fallback.clone(),
             settings: state.settings.clone(),
+            colors: state.colors.clone(),
             panes,
         };
         let path = self.socket.with_extension("state");
@@ -266,6 +268,7 @@ pub unsafe fn resume(socket: RawFd, grace: Duration) -> Result<()> {
         windows: saved.windows,
         fallback: saved.fallback,
         settings: saved.settings,
+        colors: saved.colors,
         is_configured: true,
         ..State::default()
     };
@@ -274,6 +277,9 @@ pub unsafe fn resume(socket: RawFd, grace: Duration) -> Result<()> {
         let id = pane.id;
         match next().and_then(|terminal| Pane::restore(pane, terminal)) {
             Ok((pane, start)) => {
+                if let Some(colors) = &state.colors {
+                    pane.term.lock().set_theme(colors.clone());
+                }
                 state.panes.insert(id, pane);
                 starts.push(start);
             }

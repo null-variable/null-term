@@ -23,7 +23,7 @@ use mux_protocol::{
     AcpRequest, AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize,
     MIN_PROTOCOL, McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW,
     RecordingRequest, RecordingSettings, Request, Response, SpawnTarget, SplitTree, Subject, Tab,
-    TabId, WindowId, WindowState, read_message, write_message,
+    TabId, ThemeColors, WindowId, WindowState, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -73,6 +73,8 @@ struct State {
     fallback: Option<Vec<String>>,
     clients: HashMap<u64, Client>,
     settings: Settings,
+    /// What `Request::SetColors` set.
+    colors: Option<ThemeColors>,
     /// Whether a client has set them, which is when saved sessions open again.
     is_configured: bool,
     pending: permission::Pending,
@@ -126,6 +128,9 @@ impl State {
         let id = pane.id;
         // Under the state lock, so a change of the settings meanwhile is not missed.
         pane.term.lock().set_scrollback(self.settings.scrollback);
+        if let Some(colors) = &self.colors {
+            pane.term.lock().set_theme(colors.clone());
+        }
         if let Some(encoding) = coding::find(&self.settings.encoding) {
             pane.coding.lock().unwrap().set_default(encoding);
         }
@@ -751,6 +756,21 @@ impl Mux {
                     pane.coding.lock().unwrap().set_default(coding);
                     self.broadcast(Event::PaneDirty { pane: pane.id });
                 }
+                Ok(Response::Ok)
+            }
+            Request::SetColors(colors) => {
+                if colors.indexed.len() != 256 {
+                    return Err(MuxError::InvalidArgument {
+                        field: "indexed".into(),
+                        reason: "must have 256 colors".into(),
+                    });
+                }
+                let mut state = self.state.lock().unwrap();
+                // Under the state lock, so that the latest colors win in every pane.
+                for pane in state.panes.values() {
+                    pane.term.lock().set_theme(colors.clone());
+                }
+                state.colors = Some(colors);
                 Ok(Response::Ok)
             }
             Request::SetEncoding { pane, encoding } => {

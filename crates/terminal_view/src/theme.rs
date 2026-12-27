@@ -2,7 +2,7 @@
 
 use config::{Appearance, Bold, Colors, contrast, desaturate, mix};
 use gpui::{App, Global, Hsla, rgb};
-use mux_protocol::{Color, Style};
+use mux_protocol::{Color, Style, ThemeColors};
 use std::sync::Arc;
 
 struct Current(Arc<Appearance>);
@@ -17,6 +17,24 @@ pub fn appearance(cx: &App) -> Arc<Appearance> {
 pub fn set_appearance(appearance: Arc<Appearance>, cx: &mut App) {
     cx.set_global(Current(appearance));
     cx.refresh_windows();
+}
+
+/// What programs hear when they ask for colors.
+// shortcut: the same for all panes, even where the rules in the settings change how one looks.
+pub fn theme_colors(cx: &App) -> ThemeColors {
+    let colors = &cx.global::<Current>().0.colors;
+    let parts = |color: u32| {
+        let [_, r, g, b] = color.to_be_bytes();
+        [r, g, b]
+    };
+    ThemeColors {
+        indexed: (0..=255)
+            .map(|index| parts(hex(Color::Indexed(index), colors)))
+            .collect(),
+        foreground: parts(colors.foreground),
+        background: parts(colors.background),
+        cursor: parts(colors.cursor),
+    }
 }
 
 /// Text color, and the background when it differs from the window's.

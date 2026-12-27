@@ -12,7 +12,7 @@ mod theme;
 
 pub use text_area::TextArea;
 pub use text_input::{TextChanged, TextInput};
-pub use theme::{appearance, set_appearance};
+pub use theme::{appearance, set_appearance, theme_colors};
 
 use config::{Appearance, Config, ConfirmPaste, FONT_SIZES};
 use find::{FindBar, FindEvent};

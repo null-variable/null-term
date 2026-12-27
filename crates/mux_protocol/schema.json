@@ -1,5 +1,5 @@
 {
-  "protocol": 61,
+  "protocol": 62,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -214,6 +214,19 @@
             },
             "required": [
               "Configure"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Replaces what all panes tell programs that ask for a color which none of them has set.",
+            "type": "object",
+            "properties": {
+              "SetColors": {
+                "$ref": "#/$defs/ThemeColors"
+              }
+            },
+            "required": [
+              "SetColors"
             ],
             "additionalProperties": false
           },
@@ -1145,6 +1158,66 @@
           "folders",
           "keep_days",
           "max_megabytes"
+        ]
+      },
+      "ThemeColors": {
+        "description": "The colors in use, as red, green and blue.",
+        "type": "object",
+        "properties": {
+          "indexed": {
+            "description": "All 256 of the xterm palette.",
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "foreground": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "background": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "cursor": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "indexed",
+          "foreground",
+          "background",
+          "cursor"
         ]
       },
       "SpawnTarget": {

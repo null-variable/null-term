@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 61;
-pub const MIN_PROTOCOL: u16 = 61;
+pub const PROTOCOL: u16 = 62;
+pub const MIN_PROTOCOL: u16 = 62;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -47,6 +47,17 @@ pub enum Envelope {
         seq: u64,
         body: Event,
     },
+}
+
+/// The colors in use, as red, green and blue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ThemeColors {
+    /// All 256 of the xterm palette.
+    pub indexed: Vec<[u8; 3]>,
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub cursor: [u8; 3],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +94,8 @@ pub enum Request {
         /// How many files are copied at the same time over one connection.
         parallel_transfers: u32,
     },
+    /// Replaces what all panes tell programs that ask for a color which none of them has set.
+    SetColors(ThemeColors),
     /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
     SetEncoding {
         pane: PaneId,
