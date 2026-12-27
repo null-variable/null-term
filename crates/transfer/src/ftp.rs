@@ -1,13 +1,14 @@
 //! Files over FTP, which is encrypted unless the user chose otherwise.
 
 use crate::{
-    CONNECT_LIMIT, LOOKUPS, Listing, Outcome, REPLY_LIMIT, RemoteFile, copy, create_part,
-    from_home, is_plain_name, keep_part, local_part, remote_part,
+    CONNECT_LIMIT, Control, End, Kept, LOOKUPS, Listing, Outcome, Part, REPLY_LIMIT, RemoteFile,
+    Source, copy, from_home, is_plain_name, keep_part, local_part, local_source, open_part,
+    remote_part,
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use rustls_platform_verifier::BuilderVerifierExt;
 use std::{
-    io::ErrorKind,
+    io::{ErrorKind, SeekFrom},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, UNIX_EPOCH},
@@ -18,12 +19,11 @@ use suppaftp::{
     tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream},
     types::FileType,
 };
-use tokio::{fs, net::TcpStream, time::timeout};
+use tokio::{fs, io::AsyncSeekExt, net::TcpStream, time::timeout};
 use tokio_rustls::{
     TlsConnector,
     rustls::{ClientConfig, crypto::aws_lc_rs},
 };
-use tokio_util::sync::CancellationToken;
 
 /// The server does not tell the permissions of a file.
 const USUAL: u32 = 0o644;
@@ -169,7 +169,7 @@ impl Ftp {
         from: &str,
         to: &Path,
         replace: bool,
-        cancel: &CancellationToken,
+        control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
         if !replace && fs::symlink_metadata(to).await.is_ok() {
@@ -182,15 +182,37 @@ impl Ftp {
             None => return Err(anyhow!("{from} is not there")),
         };
         let part = local_part(to)?;
+        // Without the time, a copy that was paused starts over.
+        let time = match reply(ftp.mdtm(from)).await {
+            Ok(time) => Some(time.to_string()),
+            Err(FtpError::UnexpectedResponse(_) | FtpError::BadResponse) => None,
+            Err(error) => return Err(told(error)),
+        };
+        let stamp = Source {
+            size: total,
+            modified: time,
+        };
+        let kept = control.kept(&Part::Here(part.clone()), &stamp);
         let copy = async {
-            let mut target = create_part(&part).await?;
+            let (mut target, start) = open_part(&part, kept).await?;
+            reply(ftp.resume_transfer(start as usize))
+                .await
+                .map_err(told)?;
             let mut source = reply(ftp.retr_as_stream(from)).await.map_err(told)?;
-            let Some(copied) = copy(&mut source, &mut target, cancel, |done| {
+            let end = copy(&mut source, &mut target, start, control, |done| {
                 progress(done, total);
-            })
-            .await?
-            else {
-                return Ok(Outcome::Cancelled);
+            });
+            let copied = match end.await? {
+                End::Copied(copied) => copied,
+                End::Cancelled => return Ok(Outcome::Cancelled),
+                End::Paused(done) => {
+                    return Ok(Outcome::Paused(Kept {
+                        part: Part::Here(part.clone()),
+                        source: stamp.clone(),
+                        done,
+                        usual: None,
+                    }));
+                }
             };
             reply(source.finish()).await.map_err(told)?;
             ensure!(copied >= total, "the host sent only a part of the file");
@@ -200,7 +222,7 @@ impl Ftp {
         let result = copy.await;
         if matches!(result, Ok(Outcome::Done)) {
             self.give(ftp);
-        } else {
+        } else if !matches!(result, Ok(Outcome::Paused(_))) {
             let _ = fs::remove_file(&part).await;
         }
         result
@@ -211,7 +233,7 @@ impl Ftp {
         from: &Path,
         to: &str,
         replace: bool,
-        cancel: &CancellationToken,
+        control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
         let mut source = fs::File::open(from).await?;
@@ -231,18 +253,44 @@ impl Ftp {
             true => mode(&mut ftp, to).await,
             false => None,
         };
+        let stamp = local_source(&data);
+        let mut start = 0;
+        if let Some(kept) = control.kept(&Part::There(part.clone()), &stamp) {
+            // Not every server can tell.
+            let there = reply(ftp.size(&part)).await;
+            if there.is_ok_and(|there| there as u64 == kept.done) {
+                start = kept.done;
+            }
+        }
+        source.seek(SeekFrom::Start(start)).await?;
         // Whether the old file may be gone, so that the part is all there is.
         let mut is_only_copy = false;
         let copy = async {
-            let mut target = reply(ftp.put_with_stream(&part)).await.map_err(told)?;
-            let Some(copied) = copy(&mut source, &mut target, cancel, |done| {
-                progress(done, total);
-            })
-            .await?
-            else {
-                return Ok(Outcome::Cancelled);
+            let target = match start {
+                0 => reply(ftp.put_with_stream(&part)).await,
+                _ => reply(ftp.append_with_stream(&part)).await,
             };
+            let mut target = target.map_err(told)?;
+            let end = copy(&mut source, &mut target, start, control, |done| {
+                progress(done, total);
+            });
+            let end = end.await?;
+            if matches!(end, End::Cancelled) {
+                return Ok(Outcome::Cancelled);
+            }
             reply(target.finish()).await.map_err(told)?;
+            let copied = match end {
+                End::Paused(done) => {
+                    return Ok(Outcome::Paused(Kept {
+                        part: Part::There(part.clone()),
+                        source: stamp.clone(),
+                        done,
+                        usual: None,
+                    }));
+                }
+                End::Copied(copied) => copied,
+                End::Cancelled => return Ok(Outcome::Cancelled),
+            };
             // Not every server can tell.
             if let Ok(written) = reply(ftp.size(&part)).await {
                 ensure!(
@@ -265,7 +313,7 @@ impl Ftp {
             Ok(Outcome::Done)
         };
         let result = copy.await;
-        if matches!(result, Ok(Outcome::Done)) {
+        if matches!(result, Ok(Outcome::Done | Outcome::Paused(_))) {
             self.give(ftp);
         } else if !is_only_copy {
             let _ = reply(ftp.rm(&part)).await;

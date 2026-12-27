@@ -1,5 +1,5 @@
 {
-  "protocol": 51,
+  "protocol": 52,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1711,6 +1711,52 @@
               "Cancel"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Keeps what is already copied. Does nothing if the transfer is over.",
+            "type": "object",
+            "properties": {
+              "Pause": {
+                "type": "object",
+                "properties": {
+                  "transfer": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "transfer"
+                ]
+              }
+            },
+            "required": [
+              "Pause"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Does nothing unless the transfer is paused.",
+            "type": "object",
+            "properties": {
+              "Resume": {
+                "type": "object",
+                "properties": {
+                  "transfer": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "transfer"
+                ]
+              }
+            },
+            "required": [
+              "Resume"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -2615,6 +2661,11 @@
               "Failed"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Until it is resumed or cancelled.",
+            "type": "string",
+            "const": "Paused"
           }
         ]
       },

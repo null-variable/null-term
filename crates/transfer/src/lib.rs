@@ -9,16 +9,20 @@ pub use ftp::FtpLogin;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, stream};
-use russh_sftp::client::{Config, SftpSession, fs::Metadata};
+use russh_sftp::{
+    client::{Config, SftpSession, fs::Metadata},
+    protocol::OpenFlags,
+};
 use std::{
+    io::SeekFrom,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 use tokio::{
     fs,
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
     process::{Child, Command},
     time::timeout,
 };
@@ -64,11 +68,67 @@ pub struct RemoteFile {
     pub modified: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Done,
     /// There is a file with that name, and it was not to be replaced.
     Exists,
+    Cancelled,
+    /// To go on, copy again with this in `Control::resume`.
+    Paused(Kept),
+}
+
+/// How a copy begins and ends early.
+#[derive(Default)]
+pub struct Control {
+    pub cancel: CancellationToken,
+    pub pause: CancellationToken,
+    /// The copy starts over if this no longer fits.
+    pub resume: Option<Kept>,
+}
+
+/// What a paused copy left behind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    part: Part,
+    source: Source,
+    done: u64,
+    /// The permissions that new files get on the host, if it tells.
+    usual: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    Here(PathBuf),
+    There(String),
+}
+
+/// Tells whether a file is still the same.
+#[derive(Debug, Clone, PartialEq)]
+struct Source {
+    size: u64,
+    modified: Option<String>,
+}
+
+impl Kept {
+    /// How much was copied.
+    pub fn done(&self) -> u64 {
+        self.done
+    }
+}
+
+impl Control {
+    fn kept(&self, part: &Part, source: &Source) -> Option<&Kept> {
+        let kept = self.resume.as_ref()?;
+        let fits = kept.part == *part && kept.source == *source && source.modified.is_some();
+        fits.then_some(kept)
+    }
+}
+
+enum End {
+    /// With the size of the whole file.
+    Copied(u64),
+    Paused(u64),
     Cancelled,
 }
 
@@ -117,6 +177,14 @@ impl Remote {
         }
     }
 
+    /// Removes what a paused copy left behind.
+    pub async fn discard(&self, kept: &Kept) -> Result<()> {
+        match &kept.part {
+            Part::Here(part) => Ok(fs::remove_file(part).await?),
+            Part::There(part) => self.remove(part).await,
+        }
+    }
+
     /// Copies a file to this computer. `progress` gets the bytes so far and those in total. The
     /// file only appears at `to` once it is complete.
     pub async fn download(
@@ -124,12 +192,12 @@ impl Remote {
         from: &str,
         to: &Path,
         replace: bool,
-        cancel: &CancellationToken,
+        control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
         match self {
-            Self::Sftp(sftp) => sftp.download(from, to, replace, cancel, progress).await,
-            Self::Ftp(ftp) => ftp.download(from, to, replace, cancel, progress).await,
+            Self::Sftp(sftp) => sftp.download(from, to, replace, control, progress).await,
+            Self::Ftp(ftp) => ftp.download(from, to, replace, control, progress).await,
         }
     }
 
@@ -139,12 +207,12 @@ impl Remote {
         from: &Path,
         to: &str,
         replace: bool,
-        cancel: &CancellationToken,
+        control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
         match self {
-            Self::Sftp(sftp) => sftp.upload(from, to, replace, cancel, progress).await,
-            Self::Ftp(ftp) => ftp.upload(from, to, replace, cancel, progress).await,
+            Self::Sftp(sftp) => sftp.upload(from, to, replace, control, progress).await,
+            Self::Ftp(ftp) => ftp.upload(from, to, replace, control, progress).await,
         }
     }
 }
@@ -249,7 +317,7 @@ impl Sftp {
         from: &str,
         to: &Path,
         replace: bool,
-        cancel: &CancellationToken,
+        control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
         let data = self.sftp.metadata(from).await?;
@@ -259,22 +327,36 @@ impl Sftp {
             return Ok(Outcome::Exists);
         }
         let part = local_part(to)?;
+        let stamp = Source {
+            size: total,
+            modified: data.mtime.map(|time| time.to_string()),
+        };
+        let kept = control.kept(&Part::Here(part.clone()), &stamp);
         let copy = async {
             let mut source = self.sftp.open(from).await?;
-            let mut target = create_part(&part).await?;
-            let Some(copied) = copy(&mut source, &mut target, cancel, |done| {
+            let (mut target, start) = open_part(&part, kept).await?;
+            source.seek(SeekFrom::Start(start)).await?;
+            let end = copy(&mut source, &mut target, start, control, |done| {
                 progress(done, total);
-            })
-            .await?
-            else {
-                return Ok(Outcome::Cancelled);
+            });
+            let copied = match end.await? {
+                End::Copied(copied) => copied,
+                End::Cancelled => return Ok(Outcome::Cancelled),
+                End::Paused(done) => {
+                    return Ok(Outcome::Paused(Kept {
+                        part: Part::Here(part.clone()),
+                        source: stamp.clone(),
+                        done,
+                        usual: None,
+                    }));
+                }
             };
             ensure!(copied >= total, "the host sent only a part of the file");
             keep_part(&part, target, to, data.permissions.unwrap_or(PRIVATE)).await?;
             Ok(Outcome::Done)
         };
         let result = copy.await;
-        if !matches!(result, Ok(Outcome::Done)) {
+        if !matches!(result, Ok(Outcome::Done | Outcome::Paused(_))) {
             let _ = fs::remove_file(&part).await;
         }
         result
@@ -285,7 +367,7 @@ impl Sftp {
         from: &Path,
         to: &str,
         replace: bool,
-        cancel: &CancellationToken,
+        control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<Outcome> {
         let mut source = fs::File::open(from).await?;
@@ -310,21 +392,45 @@ impl Sftp {
             "{to} is a directory"
         );
         let part = remote_part(&to)?;
+        let stamp = local_source(&data);
+        let mut kept = control.kept(&Part::There(part.clone()), &stamp);
+        if let Some(Kept { done, .. }) = kept {
+            let there = self.sftp.symlink_metadata(part.as_str()).await;
+            let fits = there.is_ok_and(|there| there.is_regular() && there.size == Some(*done));
+            kept = kept.filter(|_| fits);
+        }
         let copy = async {
-            let _ = self.sftp.remove_file(part.as_str()).await;
-            let mut target = self.sftp.create(part.as_str()).await?;
             let mode = |mode| Metadata {
                 permissions: Some(mode),
                 ..Metadata::empty()
             };
-            let usual = target.metadata().await?.permissions;
-            target.set_metadata(mode(PRIVATE)).await?;
-            let Some(copied) = copy(&mut source, &mut target, cancel, |done| {
+            let (mut target, start, usual) = if let Some(kept) = kept {
+                let target = self.sftp.open_with_flags(part.as_str(), OpenFlags::WRITE);
+                (target.await?, kept.done, kept.usual)
+            } else {
+                let _ = self.sftp.remove_file(part.as_str()).await;
+                let target = self.sftp.create(part.as_str()).await?;
+                let usual = target.metadata().await?.permissions;
+                target.set_metadata(mode(PRIVATE)).await?;
+                (target, 0, usual)
+            };
+            source.seek(SeekFrom::Start(start)).await?;
+            target.seek(SeekFrom::Start(start)).await?;
+            let end = copy(&mut source, &mut target, start, control, |done| {
                 progress(done, total);
-            })
-            .await?
-            else {
-                return Ok(Outcome::Cancelled);
+            });
+            let copied = match end.await? {
+                End::Copied(copied) => copied,
+                End::Cancelled => return Ok(Outcome::Cancelled),
+                End::Paused(done) => {
+                    target.close().await?;
+                    return Ok(Outcome::Paused(Kept {
+                        part: Part::There(part.clone()),
+                        source: stamp.clone(),
+                        done,
+                        usual,
+                    }));
+                }
             };
             target.sync_all().await?;
             let wanted = old.as_ref().map_or(usual, |old| old.permissions);
@@ -347,7 +453,7 @@ impl Sftp {
             Ok(Outcome::Done)
         };
         let result = copy.await;
-        if !matches!(result, Ok(Outcome::Done))
+        if !matches!(result, Ok(Outcome::Done | Outcome::Paused(_)))
             && self.is_there(&to).await.unwrap_or(!exists) == exists
         {
             let _ = self.sftp.remove_file(part.as_str()).await;
@@ -388,6 +494,27 @@ fn local_part(to: &Path) -> Result<PathBuf> {
     Ok(to.with_file_name(name))
 }
 
+/// Returns how much of the file is already in it, too.
+async fn open_part(part: &Path, kept: Option<&Kept>) -> Result<(fs::File, u64)> {
+    if let Some(Kept { done, .. }) = kept {
+        let data = fs::symlink_metadata(part).await;
+        if data.is_ok_and(|data| data.is_file() && data.len() == *done) {
+            let file = fs::OpenOptions::new().append(true).open(part).await?;
+            return Ok((file, *done));
+        }
+    }
+    Ok((create_part(part).await?, 0))
+}
+
+fn local_source(data: &std::fs::Metadata) -> Source {
+    let time = data.modified().ok();
+    let time = time.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    Source {
+        size: data.len(),
+        modified: time.map(|time| time.as_nanos().to_string()),
+    }
+}
+
 async fn create_part(part: &Path) -> Result<fs::File> {
     let _ = fs::remove_file(part).await;
     let mut options = fs::OpenOptions::new();
@@ -423,21 +550,28 @@ fn remote_part(to: &str) -> Result<String> {
     Ok(format!("{dir}/.{name}.null-term-part"))
 }
 
-/// Returns how much it copied, or `None` if that was cancelled.
+/// Both have to be at `done` already. After a pause, `to` has everything that was read.
 async fn copy(
     from: &mut (impl AsyncRead + Unpin),
     to: &mut (impl AsyncWrite + Unpin),
-    cancel: &CancellationToken,
+    mut done: u64,
+    control: &Control,
     progress: impl Fn(u64),
-) -> Result<Option<u64>> {
+) -> Result<End> {
     let mut buffer = vec![0; COPY_BUFFER];
-    let mut done = 0;
     let copying = async {
         loop {
-            let count = from.read(&mut buffer).await?;
+            let count = tokio::select! {
+                biased;
+                () = control.pause.cancelled() => {
+                    to.flush().await?;
+                    return Ok(End::Paused(done));
+                }
+                count = from.read(&mut buffer) => count?,
+            };
             if count == 0 {
                 to.flush().await?;
-                return Ok(done);
+                return Ok(End::Copied(done));
             }
             to.write_all(&buffer[..count]).await?;
             done += count as u64;
@@ -446,8 +580,8 @@ async fn copy(
     };
     tokio::select! {
         biased;
-        () = cancel.cancelled() => Ok(None),
-        copied = copying => copied.map(Some),
+        () = control.cancel.cancelled() => Ok(End::Cancelled),
+        end = copying => end,
     }
 }
 

@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::{runtime::Handle, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
-use transfer::{FtpLogin, Outcome, Remote};
+use transfer::{Control, FtpLogin, Kept, Outcome, Remote};
 
 /// For each connection.
 const PARALLEL: usize = 3;
@@ -40,7 +40,12 @@ struct Connection {
 
 struct Job {
     transfer: Transfer,
+    connection: Connection,
+    replace: bool,
     cancel: CancellationToken,
+    pause: CancellationToken,
+    /// What there is to go on with while it is paused.
+    kept: Option<Kept>,
 }
 
 impl Files {
@@ -185,8 +190,7 @@ impl Mux {
                 if !path.starts_with('/') {
                     return Err(invalid("path", "must be a full path"));
                 }
-                let cancel = CancellationToken::new();
-                let (connection, transfer) = {
+                let id = {
                     let mut state = self.state.lock().unwrap();
                     let connection = state.connection(id)?;
                     let transfer = Transfer {
@@ -201,25 +205,43 @@ impl Mux {
                     };
                     let job = Job {
                         transfer: transfer.clone(),
-                        cancel: cancel.clone(),
+                        connection,
+                        replace,
+                        cancel: CancellationToken::new(),
+                        pause: CancellationToken::new(),
+                        kept: None,
                     };
                     state.files.transfers.insert(transfer.id, job);
-                    state.broadcast(Event::TransferChanged(transfer.clone()));
-                    (connection, transfer)
+                    let id = transfer.id;
+                    state.broadcast(Event::TransferChanged(transfer));
+                    id
                 };
-                let id = transfer.id;
-                let mux = self.clone();
-                tokio::spawn(async move {
-                    let end = mux.copy(&connection, &transfer, replace, &cancel).await;
-                    let mut state = mux.state.lock().unwrap();
-                    state.update_transfer(id, |transfer| transfer.state = end);
-                });
+                tokio::spawn(self.clone().run_transfer(id));
                 Ok(Response::Transfer(id))
             }
-            FilesRequest::Cancel { transfer } => {
-                if let Some(job) = self.state.lock().unwrap().files.transfers.get(&transfer) {
-                    job.cancel.cancel();
+            FilesRequest::Cancel { transfer: id } => {
+                let is_paused = {
+                    let state = self.state.lock().unwrap();
+                    let job = state.files.transfers.get(&id);
+                    job.is_some_and(|job| {
+                        job.cancel.cancel();
+                        job.transfer.state == TransferState::Paused
+                    })
+                };
+                if is_paused {
+                    // Ends at once, and cleans up.
+                    self.resume_transfer(id);
                 }
+                Ok(Response::Ok)
+            }
+            FilesRequest::Pause { transfer } => {
+                if let Some(job) = self.state.lock().unwrap().files.transfers.get(&transfer) {
+                    job.pause.cancel();
+                }
+                Ok(Response::Ok)
+            }
+            FilesRequest::Resume { transfer } => {
+                self.resume_transfer(transfer);
                 Ok(Response::Ok)
             }
         }
@@ -240,17 +262,80 @@ impl Mux {
         Ok(Response::Remote(id))
     }
 
-    /// Returns how it ended.
+    fn resume_transfer(self: &Arc<Self>, id: TransferId) {
+        let mut state = self.state.lock().unwrap();
+        let Some(job) = state.files.transfers.get_mut(&id) else {
+            return;
+        };
+        if job.transfer.state != TransferState::Paused {
+            return;
+        }
+        job.pause = CancellationToken::new();
+        state.update_transfer(id, |transfer| transfer.state = TransferState::Waiting);
+        tokio::spawn(self.clone().run_transfer(id));
+    }
+
+    /// Until it is over or paused.
+    async fn run_transfer(self: Arc<Self>, id: TransferId) {
+        let (connection, transfer, replace, control) = {
+            let mut state = self.state.lock().unwrap();
+            let Some(job) = state.files.transfers.get_mut(&id) else {
+                return;
+            };
+            let control = Control {
+                cancel: job.cancel.clone(),
+                pause: job.pause.clone(),
+                resume: job.kept.take(),
+            };
+            let connection = job.connection.clone();
+            (connection, job.transfer.clone(), job.replace, control)
+        };
+        let result = self.copy(&connection, &transfer, replace, &control).await;
+        let (end, kept) = match result {
+            Ok(Some(Outcome::Done)) => (TransferState::Done, None),
+            Ok(Some(Outcome::Exists)) => (TransferState::Exists, control.resume),
+            Ok(Some(Outcome::Cancelled)) => (TransferState::Cancelled, control.resume),
+            Ok(Some(Outcome::Paused(kept))) => (TransferState::Paused, Some(kept)),
+            // It did not get its turn.
+            Ok(None) => (TransferState::Paused, control.resume),
+            Err(reason) => (TransferState::Failed { reason }, None),
+        };
+        let mut end = end;
+        if end == TransferState::Paused {
+            let mut state = self.state.lock().unwrap();
+            // Checked under the lock, as a cancelled one would otherwise stay paused.
+            if !control.cancel.is_cancelled() {
+                if let Some(job) = state.files.transfers.get_mut(&id) {
+                    job.kept = kept.clone();
+                }
+                state.update_transfer(id, |transfer| {
+                    transfer.done_bytes = kept.map_or(0, |kept| kept.done());
+                    transfer.state = TransferState::Paused;
+                });
+                return;
+            }
+            end = TransferState::Cancelled;
+        }
+        if let Some(kept) = kept {
+            // It may be gone already.
+            let _ = connection.remote.discard(&kept).await;
+        }
+        let mut state = self.state.lock().unwrap();
+        state.update_transfer(id, |transfer| transfer.state = end);
+    }
+
+    /// `None` if it was paused before its turn.
     async fn copy(
         &self,
         connection: &Connection,
         transfer: &Transfer,
         replace: bool,
-        cancel: &CancellationToken,
-    ) -> TransferState {
+        control: &Control,
+    ) -> Result<Option<Outcome>, String> {
         let _slot = tokio::select! {
             biased;
-            () = cancel.cancelled() => return TransferState::Cancelled,
+            () = control.cancel.cancelled() => return Ok(Some(Outcome::Cancelled)),
+            () = control.pause.cancelled() => return Ok(None),
             slot = connection.slots.acquire() => slot,
         };
         let update = |change: &dyn Fn(&mut Transfer)| {
@@ -276,19 +361,12 @@ impl Mux {
         let result = match transfer.direction {
             Direction::Download => {
                 remote
-                    .download(path, local, replace, cancel, progress)
+                    .download(path, local, replace, control, progress)
                     .await
             }
-            Direction::Upload => remote.upload(local, path, replace, cancel, progress).await,
+            Direction::Upload => remote.upload(local, path, replace, control, progress).await,
         };
-        match result {
-            Ok(Outcome::Done) => TransferState::Done,
-            Ok(Outcome::Exists) => TransferState::Exists,
-            Ok(Outcome::Cancelled) => TransferState::Cancelled,
-            Err(error) => TransferState::Failed {
-                reason: format!("{error:#}"),
-            },
-        }
+        result.map(Some).map_err(|error| format!("{error:#}"))
     }
 }
 

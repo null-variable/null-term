@@ -81,6 +81,64 @@ fn wait_for_end(transfers: &Receiver<Transfer>) -> Transfer {
 }
 
 #[test]
+fn transfers_can_be_paused() {
+    let socket = start("pause");
+    let dir = std::env::temp_dir().join(format!("nt-pause-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    // Large enough to be still under way when the pause arrives.
+    let data: Vec<u8> = (0..64_000_000_u32)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    fs::write(dir.join("a"), &data).unwrap();
+    let (client, transfers) = attach(&socket, ClientRole::Gui);
+    let remote = connect(&client);
+    let wait_for = |wanted: TransferState| {
+        loop {
+            let transfer = transfers.recv_timeout(PATIENCE).unwrap();
+            if transfer.state == wanted {
+                return transfer;
+            }
+            assert!(!transfer.state.is_over(), "{transfer:?}");
+        }
+    };
+    let begin = || {
+        let request = Request::Files(FilesRequest::Copy {
+            remote,
+            direction: Direction::Upload,
+            local: dir.join("a"),
+            path: dir.join("b").to_str().unwrap().into(),
+            replace: false,
+        });
+        let Response::Transfer(transfer) = client.call(request).unwrap() else {
+            panic!("no transfer");
+        };
+        wait_for(TransferState::Running);
+        let pause = Request::Files(FilesRequest::Pause { transfer });
+        client.call(pause).unwrap();
+        wait_for(TransferState::Paused);
+        transfer
+    };
+
+    let transfer = begin();
+    assert!(!dir.join("b").exists());
+    let resume = Request::Files(FilesRequest::Resume { transfer });
+    client.call(resume).unwrap();
+    let done = wait_for(TransferState::Done);
+    assert_eq!(done.done_bytes, 64_000_000);
+    assert!(fs::read(dir.join("b")).unwrap() == data);
+
+    // A paused one can be given up, which leaves nothing behind.
+    fs::remove_file(dir.join("b")).unwrap();
+    let transfer = begin();
+    let cancel = Request::Files(FilesRequest::Cancel { transfer });
+    client.call(cancel).unwrap();
+    wait_for(TransferState::Cancelled);
+    assert_eq!(list(&client, remote, &dir).unwrap(), ["a"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn files_go_both_ways_and_only_the_gui_may_ask() {
     let socket = start("files");
     let dir = std::env::temp_dir().join(format!("nt-files-{}", std::process::id()));

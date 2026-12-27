@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 51;
-pub const MIN_PROTOCOL: u16 = 51;
+pub const PROTOCOL: u16 = 52;
+pub const MIN_PROTOCOL: u16 = 52;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -311,6 +311,14 @@ pub enum FilesRequest {
     },
     /// Does nothing if the transfer is over.
     Cancel {
+        transfer: TransferId,
+    },
+    /// Keeps what is already copied. Does nothing if the transfer is over.
+    Pause {
+        transfer: TransferId,
+    },
+    /// Does nothing unless the transfer is paused.
+    Resume {
         transfer: TransferId,
     },
 }
@@ -788,11 +796,13 @@ pub enum TransferState {
     Failed {
         reason: String,
     },
+    /// Until it is resumed or cancelled.
+    Paused,
 }
 
 impl TransferState {
     pub fn is_over(&self) -> bool {
-        !matches!(self, Self::Waiting | Self::Running)
+        !matches!(self, Self::Waiting | Self::Running | Self::Paused)
     }
 }
 

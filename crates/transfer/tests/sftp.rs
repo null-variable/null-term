@@ -7,8 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tokio_util::sync::CancellationToken;
-use transfer::{Outcome, Remote};
+use transfer::{Control, Outcome, Remote};
 
 fn server() -> Vec<String> {
     let places = [
@@ -100,7 +99,7 @@ async fn files_arrive_whole_and_replace_only_when_told() {
         .collect();
     fs::write(here.join("big"), &data).unwrap();
     let remote = Remote::connect(&server(), &[]).await.unwrap();
-    let never = CancellationToken::new();
+    let never = Control::default();
     let (from, to) = (here.join("big"), there.join("big"));
 
     let last = Mutex::new((0, 0));
@@ -138,14 +137,14 @@ async fn files_arrive_whole_and_replace_only_when_told() {
     assert_eq!(got.unwrap(), Outcome::Exists);
 
     // Nothing is left of what was given up.
-    let cancel = CancellationToken::new();
-    let stop = |_, _| cancel.cancel();
+    let cancel = Control::default();
+    let stop = |_, _| cancel.cancel.cancel();
     let got = remote
         .download(&text(&to), &here.join("half"), false, &cancel, stop)
         .await;
     assert_eq!(got.unwrap(), Outcome::Cancelled);
-    let cancel = CancellationToken::new();
-    let stop = |_, _| cancel.cancel();
+    let cancel = Control::default();
+    let stop = |_, _| cancel.cancel.cancel();
     let half = text(&there.join("half"));
     let sent = remote.upload(&from, &half, false, &cancel, stop).await;
     assert_eq!(sent.unwrap(), Outcome::Cancelled);
@@ -157,6 +156,92 @@ async fn files_arrive_whole_and_replace_only_when_told() {
     );
     assert_eq!(names(&here), ["back", "big"]);
     assert_eq!(names(&there), ["big", "link"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_paused_copy_goes_on_unless_the_file_changed() {
+    let dir = directory("pause");
+    let (here, there) = (dir.join("here"), dir.join("there"));
+    fs::create_dir(&here).unwrap();
+    fs::create_dir(&there).unwrap();
+    let data: Vec<u8> = (0..3_000_000_u32)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let other: Vec<u8> = data.iter().rev().copied().collect();
+    let remote = Remote::connect(&server(), &[]).await.unwrap();
+    let (from, to, back) = (here.join("big"), there.join("big"), here.join("back"));
+    for is_changed in [false, true] {
+        fs::write(&from, &data).unwrap();
+        let control = Control::default();
+        let pause = |_, _| control.pause.cancel();
+        let sent = remote
+            .upload(&from, &text(&to), false, &control, pause)
+            .await;
+        let Outcome::Paused(kept) = sent.unwrap() else {
+            panic!("the upload was not paused");
+        };
+        assert_eq!(names(&there), [".big.null-term-part"]);
+        if is_changed {
+            fs::write(&from, &other[1..]).unwrap();
+        }
+        let control = Control {
+            resume: Some(kept),
+            ..Control::default()
+        };
+        let first = Mutex::new(None);
+        let progress = |done, _| {
+            first.lock().unwrap().get_or_insert(done);
+        };
+        let sent = remote
+            .upload(&from, &text(&to), false, &control, progress)
+            .await;
+        assert_eq!(sent.unwrap(), Outcome::Done);
+        assert!(fs::read(&to).unwrap() == fs::read(&from).unwrap());
+        // The first step after a pause is the second of the whole file.
+        let upload_began = first.lock().unwrap().take().unwrap();
+
+        let control = Control::default();
+        let pause = |_, _| control.pause.cancel();
+        let got = remote
+            .download(&text(&to), &back, false, &control, pause)
+            .await;
+        let Outcome::Paused(kept) = got.unwrap() else {
+            panic!("the download was not paused");
+        };
+        assert!(!back.exists());
+        if is_changed {
+            fs::write(&to, &data[2..]).unwrap();
+        }
+        let control = Control {
+            resume: Some(kept),
+            ..Control::default()
+        };
+        let got = remote
+            .download(&text(&to), &back, false, &control, progress)
+            .await;
+        assert_eq!(got.unwrap(), Outcome::Done);
+        assert!(fs::read(&back).unwrap() == fs::read(&to).unwrap());
+        let download_began = first.lock().unwrap().take().unwrap();
+        if !is_changed {
+            assert!(upload_began > 256 * 1024, "{upload_began}");
+            assert!(download_began > 0, "{download_began}");
+        }
+        fs::remove_file(&back).unwrap();
+        fs::remove_file(&to).unwrap();
+    }
+
+    // What is given up while it is paused can be cleaned up.
+    let control = Control::default();
+    let pause = |_, _| control.pause.cancel();
+    let sent = remote
+        .upload(&from, &text(&to), false, &control, pause)
+        .await;
+    let Outcome::Paused(kept) = sent.unwrap() else {
+        panic!("the upload was not paused");
+    };
+    remote.discard(&kept).await.unwrap();
+    assert!(names(&there).is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
 

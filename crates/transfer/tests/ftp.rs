@@ -9,15 +9,14 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
-use tokio_util::sync::CancellationToken;
-use transfer::{FtpLogin, Outcome, Remote};
+use transfer::{Control, FtpLogin, Outcome, Remote};
 
 #[derive(Default)]
 struct Server {
     /// Directories have no content.
     files: Mutex<BTreeMap<String, Option<Vec<u8>>>>,
     commands: Mutex<Vec<String>>,
-    /// Knows neither `MLSD` nor `SIZE`, and does not replace a file with another one.
+    /// Knows neither `MLSD` nor `SIZE` nor `MDTM`, and does not replace a file with another one.
     is_old: bool,
 }
 
@@ -61,6 +60,7 @@ impl Server {
         let mut say = |line: &str| output.write_all(format!("{line}\r\n").as_bytes());
         let (mut cwd, mut from) = (String::from("/home"), String::new());
         let mut data = None::<TcpListener>;
+        let mut skip = 0;
         say("220 ready").unwrap();
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { return };
@@ -88,7 +88,7 @@ impl Server {
                     // Like a server that does not know its address on the internet.
                     format!("227 ok (192,0,2,1,{},{})", port >> 8, port & 255)
                 }
-                "MLSD" | "SIZE" | "MLST" if self.is_old => "500 what?".into(),
+                "MLSD" | "SIZE" | "MLST" | "MDTM" if self.is_old => "500 what?".into(),
                 "MLSD" | "LIST" => {
                     let listing = self.listing(&cwd);
                     say("150 here").unwrap();
@@ -97,16 +97,22 @@ impl Server {
                     "226 done".into()
                 }
                 "SIZE" if let Some(Some(file)) = &found => format!("213 {}", file.len()),
+                "MDTM" if matches!(found, Some(Some(_))) => "213 20201105000000".into(),
+                "REST" => {
+                    skip = arg.parse().unwrap();
+                    "350 go on".into()
+                }
                 "RETR" if let Some(Some(file)) = &found => {
                     say("150 here").unwrap();
                     let (mut data, _) = data.take().unwrap().accept().unwrap();
-                    let _ = data.write_all(file);
+                    let _ = data.write_all(&file[std::mem::take(&mut skip)..]);
                     "226 done".into()
                 }
-                "STOR" => {
+                "STOR" | "APPE" => {
                     say("150 go on").unwrap();
                     let (mut data, _) = data.take().unwrap().accept().unwrap();
-                    let mut file = Vec::new();
+                    let old = found.flatten().filter(|_| command == "APPE");
+                    let mut file = old.unwrap_or_default();
                     let _ = data.read_to_end(&mut file);
                     self.put(&path, &file);
                     "226 done".into()
@@ -236,7 +242,7 @@ async fn files_arrive_whole_and_replace_only_when_told() {
         let remote = Remote::connect_ftp(login(port, "secret", false))
             .await
             .unwrap();
-        let never = CancellationToken::new();
+        let never = Control::default();
         let last = Mutex::new((0, 0));
         let progress = |done, total| *last.lock().unwrap() = (done, total);
 
@@ -266,8 +272,8 @@ async fn files_arrive_whole_and_replace_only_when_told() {
         assert!(fs::read(&back).unwrap() == data && fs::read(&other).unwrap() == data);
 
         // What was cancelled leaves nothing behind, and the connection still works.
-        let cancelled = CancellationToken::new();
-        cancelled.cancel();
+        let cancelled = Control::default();
+        cancelled.cancel.cancel();
         let to = "/home/never";
         let sent = remote.upload(&from, to, false, &cancelled, |_, _| {}).await;
         assert_eq!(sent.unwrap(), Outcome::Cancelled);
@@ -282,6 +288,63 @@ async fn files_arrive_whole_and_replace_only_when_told() {
         assert!(missing.is_err());
         assert_eq!(server.paths(), ["/", "/home", "/home/b.txt", "/home/src"]);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_paused_copy_goes_on_where_it_was() {
+    let dir = directory("pause");
+    let data: Vec<u8> = (0..3_000_000_u32)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let (from, back) = (dir.join("big"), dir.join("back"));
+    fs::write(&from, &data).unwrap();
+    for is_old in [false, true] {
+        let (server, port) = Server::start(is_old);
+        let remote = Remote::connect_ftp(login(port, "secret", false))
+            .await
+            .unwrap();
+        let to = "/home/big";
+
+        let control = Control::default();
+        let pause = |_, _| control.pause.cancel();
+        let sent = remote.upload(&from, to, false, &control, pause).await;
+        let Outcome::Paused(kept) = sent.unwrap() else {
+            panic!("the upload was not paused");
+        };
+        assert!(server.get(to).is_none());
+        let control = Control {
+            resume: Some(kept),
+            ..Control::default()
+        };
+        let sent = remote.upload(&from, to, false, &control, |_, _| {}).await;
+        assert_eq!(sent.unwrap(), Outcome::Done);
+        assert!(server.get(to).unwrap() == data);
+
+        let control = Control::default();
+        let pause = |_, _| control.pause.cancel();
+        let got = remote.download(to, &back, false, &control, pause).await;
+        let Outcome::Paused(kept) = got.unwrap() else {
+            panic!("the download was not paused");
+        };
+        assert!(!back.exists());
+        let control = Control {
+            resume: Some(kept),
+            ..Control::default()
+        };
+        let got = remote.download(to, &back, false, &control, |_, _| {}).await;
+        assert_eq!(got.unwrap(), Outcome::Done);
+        assert!(fs::read(&back).unwrap() == data);
+        fs::remove_file(&back).unwrap();
+
+        // A server that cannot tell whether the file is the same sends all of it again.
+        let commands = server.commands.lock().unwrap().clone();
+        for command in ["APPE", "REST"] {
+            let is_used = commands.iter().any(|line| line.starts_with(command));
+            assert_eq!(is_used, !is_old, "{command}");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
     fs::remove_dir_all(dir).unwrap();
 }

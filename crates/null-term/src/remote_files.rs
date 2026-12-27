@@ -978,6 +978,7 @@ impl RemoteFiles {
             TransferState::Exists => ("Already there".into(), shades.yellow),
             TransferState::Cancelled => ("Cancelled".into(), shades.muted),
             TransferState::Failed { .. } => ("Failed".into(), shades.red),
+            TransferState::Paused => (format!("Paused at {:.0}%", part * 100.), shades.yellow),
         };
         let act = |id: String, label: &'static str| {
             let selector = id.clone();
@@ -1010,6 +1011,19 @@ impl RemoteFiles {
                 },
             ))
         });
+        let hold = (!transfer.state.is_over()).then(|| {
+            let is_paused = transfer.state == TransferState::Paused;
+            let label = if is_paused { "Resume" } else { "Pause" };
+            act(format!("transfer-hold-{id}"), label).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let request = match is_paused {
+                        true => FilesRequest::Resume { transfer: id },
+                        false => FilesRequest::Pause { transfer: id },
+                    };
+                    this.send(request, cx, |_, _, _| {});
+                },
+            ))
+        });
         let retry = matches!(transfer.state, TransferState::Failed { .. }).then(|| {
             let old = transfer.clone();
             act(format!("transfer-retry-{id}"), "Retry").on_click(cx.listener(
@@ -1025,7 +1039,11 @@ impl RemoteFiles {
             TransferState::Failed { reason } => Some(reason.clone()),
             _ => transfers::pace(transfer, cx),
         };
-        let bar = (transfer.state == TransferState::Running).then(|| {
+        let is_partial = matches!(
+            transfer.state,
+            TransferState::Running | TransferState::Paused
+        );
+        let bar = is_partial.then(|| {
             div().h(px(4.)).rounded(px(2.)).bg(shades.border).child(
                 div()
                     .h_full()
@@ -1053,6 +1071,7 @@ impl RemoteFiles {
                     .child(text(11.5, color, info).flex_none())
                     .children(replace)
                     .children(retry)
+                    .children(hold)
                     .child(end),
             )
             .children(bar)

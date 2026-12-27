@@ -31,6 +31,10 @@ Programs can show pictures in a pane with the [kitty graphics protocol](https://
 
 With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and the status bar shows when the login ends. A click on a node, or `tsh:` in the command palette, opens it in a new tab. The file panel shows the files of the node, over SFTP with the SSH settings that `tsh config` prints. If the login leads to several clusters, `Cluster` above the nodes switches between them. `Request access…` lists the nodes that you may ask for: `tsh ssh` then asks for the reason in the new tab, waits for the approval and connects. `Databases and Kubernetes…` lists those of the cluster. For a database, it types `tsh db connect`, or `tsh proxy db` for a port on your computer, into a new shell, and you add the database user and press Enter. A Kubernetes cluster opens a shell in which `kubectl` reaches it, and your own `kubectl` settings stay as they are. `Log in` types `tsh login` into a new shell. Panes on nodes join broadcast input only after you agree, and agents always have to ask before they type there. If `tsh` is not found, set `tsh_path` under `[teleport]` in `config.toml`.
 
+## Pausing transfers
+
+`Pause` next to a transfer in the file panel keeps what is already copied, and `Resume` goes on from there. If the file has changed in the meantime, or an FTP server does not tell its time and size, the copy starts over. A failed transfer has `Retry`, which also starts over. An update that keeps your sessions has to wait until no transfer is running or paused.
+
 ## Editing files on a host
 
 `Edit` in the file panel opens the selected file in the text editor of your computer, and every save goes back to the host while the panel is connected. If the file on the host has changed in the meantime, the panel asks before it overwrites it. The copy stays in the temporary directory of the system, where only you can read it.
