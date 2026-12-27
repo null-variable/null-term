@@ -333,8 +333,14 @@ struct Broadcast {
     tab: TabId,
     /// All of the tab, also later ones, if there is no choice.
     chosen: Option<Vec<PaneId>>,
-    /// The panes on Teleport nodes that the user agreed to. Others there never take part.
+    /// The panes on Teleport nodes and dangerous hosts that the user agreed to. Others there never
+    /// take part.
     agreed: Vec<PaneId>,
+}
+
+/// Whether the pane only joins a broadcast after a question.
+fn asks_to_broadcast(program: &Program, cx: &App) -> bool {
+    program.is_teleport() || settings::is_dangerous(program, cx)
 }
 
 struct OpenSettingsScreen {
@@ -766,7 +772,7 @@ impl Workspace {
                     pane.view.update(cx, |view, cx| {
                         view.set_look(look, cx);
                         view.set_danger(danger);
-                        // Nothing goes from a dangerous pane to the others either.
+                        // Nothing goes from a pane that takes no part to the others either.
                         let peers = targets.iter().filter(|_| targets.contains(&id));
                         let peers = peers.filter(|peer| **peer != id);
                         let peers = peers.filter_map(|peer| self.panes.get(peer));
@@ -777,7 +783,7 @@ impl Workspace {
         }
     }
 
-    /// The panes that share their input. Dangerous ones never do.
+    /// The panes that share their input.
     fn broadcast_targets(&self, tab: &OpenTab, cx: &App) -> Vec<PaneId> {
         let broadcast = self.broadcast.as_ref();
         let Some(broadcast) = broadcast.filter(|broadcast| broadcast.tab == tab.id) else {
@@ -788,10 +794,9 @@ impl Workspace {
             let is_chosen = chosen.is_none_or(|chosen| chosen.contains(id));
             let pane = self.panes.get(id).filter(|_| is_chosen);
             pane.is_some_and(|pane| {
-                let is_agreed = !pane.program.is_teleport() || broadcast.agreed.contains(id);
-                is_agreed
-                    && !pane.program.is_forward()
-                    && !settings::is_dangerous(&pane.program, cx)
+                let is_agreed =
+                    !asks_to_broadcast(&pane.program, cx) || broadcast.agreed.contains(id);
+                is_agreed && !pane.program.is_forward()
             })
         };
         tab.layout.panes().into_iter().filter(is_target).collect()
@@ -935,21 +940,30 @@ impl Workspace {
         };
         let (id, focused) = (tab.id, tab.focused);
         let program = self.panes.get(&focused).map(|pane| &pane.program);
-        let is_open =
-            |program: &&Program| !program.is_forward() && !settings::is_dangerous(program, cx);
-        let Some(program) = program.filter(is_open) else {
+        let Some(program) = program.filter(|program| !program.is_forward()) else {
             return;
         };
         let is_in = self.broadcast_targets(tab, cx).contains(&focused);
-        if is_in || !program.is_teleport() {
+        if is_in || !asks_to_broadcast(program, cx) {
             self.change_broadcast(id, focused, cx);
             return;
         }
+        let (title, detail) = if settings::is_dangerous(program, cx) {
+            (
+                "Broadcast to a dangerous host?",
+                "What you type in the other panes goes to this host too. Pastes do not.",
+            )
+        } else {
+            (
+                "Broadcast to a Teleport node?",
+                "What you type in the other panes goes to this node too.",
+            )
+        };
         self.asking = true;
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Broadcast to a Teleport node?",
-            Some("What you type in the other panes goes to this node too."),
+            title,
+            Some(detail),
             &["Add", "Cancel"],
             cx,
         );
@@ -970,9 +984,7 @@ impl Workspace {
         let panes = self.tabs.active().map(|tab| tab.layout.panes());
         let tagged = panes.into_iter().flatten().filter_map(|id| {
             let program = &self.panes.get(&id)?.program;
-            let is_open = !program.is_teleport()
-                && !program.is_forward()
-                && !settings::is_dangerous(program, cx);
+            let is_open = !program.is_forward() && !asks_to_broadcast(program, cx);
             is_open.then(|| (id, settings::host_tags(program, cx).to_vec()))
         });
         tagged.collect()
@@ -1025,7 +1037,7 @@ impl Workspace {
             None => {
                 chosen.push(pane);
                 let program = self.panes.get(&pane).map(|pane| &pane.program);
-                if program.is_some_and(Program::is_teleport) {
+                if program.is_some_and(|program| asks_to_broadcast(program, cx)) {
                     agreed.push(pane);
                 }
             }
@@ -4567,7 +4579,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn broadcast_input_skips_dangerous_hosts(cx: &mut TestAppContext) {
+    fn broadcast_input_reaches_dangerous_hosts_only_when_asked(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("nt-broadcast-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let settings = "[[hosts]]\nname = \"nt-web\"\ndanger = true\ntags = [\"db\", \"live\"]\n\
@@ -4688,7 +4700,7 @@ mod tests {
         let text = screen_after(peer, "m3", cx);
         assert!(!text.contains("alone"), "{text}");
 
-        // Only the chosen panes of the tab, which a dangerous one cannot become.
+        // Only the chosen panes of the tab, and a dangerous one only if the user agrees.
         let third = spawn(beside(SplitDir::Right), Some("nt-db"));
         let start = Instant::now();
         while !workspace.read_with(cx, |this, _| this.panes.contains_key(&third)) {
@@ -4699,6 +4711,10 @@ mod tests {
         for pane in [danger, peer, from] {
             focus(pane, cx);
             cx.dispatch_action(SelectForBroadcast);
+            assert_eq!(cx.has_pending_prompt(), pane == danger);
+            if pane == danger {
+                cx.simulate_prompt_answer("Cancel");
+            }
             cx.run_until_parked();
         }
         // On a line of its own, as the panes are too narrow for more.
@@ -4732,6 +4748,37 @@ mod tests {
             });
             assert_eq!(targets, expected, "{tag}");
         }
+
+        // Once agreed, the dangerous host gets what is typed, but no pastes.
+        for pane in [from, danger] {
+            let data = b"m6\r".to_vec();
+            client.call(Request::Input { pane, data }).unwrap();
+            wait_for_answer(pane, "m6", cx);
+        }
+        focus(danger, cx);
+        cx.dispatch_action(SelectForBroadcast);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Add");
+        cx.run_until_parked();
+        focus(from, cx);
+        cx.dispatch_action(SelectForBroadcast);
+        cx.run_until_parked();
+        cx.simulate_keystrokes(key("cmd-v", "ctrl-shift-v"));
+        cx.simulate_input("both");
+        wait_for_text(&client, from, "pastedboth", cx);
+        wait_for_text(&client, danger, "both", cx);
+        let text = screen_after(danger, "m7", cx);
+        assert!(!text.contains("pasted"), "{text}");
+        // Leaving needs no answer.
+        focus(danger, cx);
+        cx.dispatch_action(SelectForBroadcast);
+        assert!(!cx.has_pending_prompt());
+        cx.run_until_parked();
+        let targets = workspace.read_with(cx, |this, cx| {
+            this.broadcast_targets(this.tabs.active().unwrap(), cx)
+        });
+        assert_eq!(targets, [from]);
+
         cx.dispatch_action(ChooseBroadcastTag);
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");

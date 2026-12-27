@@ -30,8 +30,7 @@ use grid::{ASK_COLS, Cell, Grid};
 use input::Mouse;
 use ipc::Client;
 use mux_protocol::{
-    GridSize, Link, Modes, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextPoint,
-    TextRange,
+    GridSize, Link, MuxError, PaneId, Request, Response, ScrollTo, SearchDir, TextPoint, TextRange,
 };
 use selection::{Selection, Unit};
 use spoken::{Announcement, Heard};
@@ -599,7 +598,7 @@ impl TerminalView {
         if let Some(data) = encode(self.grid.modes) {
             if self.may_type(window, cx) {
                 self.send_input(data, cx);
-                self.send_to_peers(encode, cx);
+                self.send_to_peers(|peer| encode(peer.grid.modes), cx);
             }
             cx.stop_propagation();
         }
@@ -1006,23 +1005,30 @@ impl TerminalView {
         }
     }
 
-    /// Has these panes get what the user types and pastes here too, except dangerous ones.
+    /// Has these panes get what the user types and pastes here too. Dangerous ones get no pastes.
     pub fn set_peers(&mut self, peers: Vec<WeakEntity<TerminalView>>) {
         self.peers = peers;
     }
 
     /// Encodes the input for each peer, whose program may have set other modes.
-    fn send_to_peers(&self, encode: impl Fn(Modes) -> Option<Vec<u8>>, cx: &mut Context<Self>) {
+    fn send_to_peers(&self, encode: impl Fn(&Self) -> Option<Vec<u8>>, cx: &mut Context<Self>) {
         for peer in &self.peers {
             // Fails for a pane that has closed.
             let _ = peer.update(cx, |peer, cx| {
-                if peer.guard == Guard::Off
-                    && let Some(data) = encode(peer.grid.modes)
-                {
+                if let Some(data) = encode(peer) {
                     peer.send_input(data, cx);
                 }
             });
         }
+    }
+
+    fn send_paste(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.send_input(input::paste(text, self.grid.modes), cx);
+        let encode = |peer: &Self| {
+            let may_paste = peer.guard == Guard::Off;
+            may_paste.then(|| input::paste(text, peer.grid.modes))
+        };
+        self.send_to_peers(encode, cx);
     }
 
     fn is_locked(&self) -> bool {
@@ -1134,6 +1140,7 @@ impl TerminalView {
         let confirm = cx.global::<Confirm>().0;
         let peers = self.peers.iter().filter_map(|peer| peer.upgrade());
         let mut modes = peers
+            .filter(|peer| peer.read(cx).guard == Guard::Off)
             .map(|peer| peer.read(cx).grid.modes)
             .collect::<Vec<_>>();
         modes.push(self.grid.modes);
@@ -1141,8 +1148,7 @@ impl TerminalView {
             .into_iter()
             .find_map(|modes| input::paste_warning(&text, modes, confirm));
         let Some(warning) = warning else {
-            self.send_input(input::paste(&text, self.grid.modes), cx);
-            self.send_to_peers(|modes| Some(input::paste(&text, modes)), cx);
+            self.send_paste(&text, cx);
             return;
         };
         let answer = window.prompt(
@@ -1154,10 +1160,7 @@ impl TerminalView {
         );
         cx.spawn(async move |view, cx| {
             if answer.await == Ok(0) {
-                let _ = view.update(cx, |view, cx| {
-                    view.send_input(input::paste(&text, view.grid.modes), cx);
-                    view.send_to_peers(|modes| Some(input::paste(&text, modes)), cx);
-                });
+                let _ = view.update(cx, |view, cx| view.send_paste(&text, cx));
             }
         })
         .detach();
