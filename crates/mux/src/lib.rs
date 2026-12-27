@@ -505,6 +505,7 @@ impl Mux {
             let mut state = self.state.lock().unwrap();
             if role == ClientRole::Gui {
                 state.fallback = None;
+                state.broadcast(Event::GuiAttached);
             }
             let client = state.next_id();
             state.clients.insert(

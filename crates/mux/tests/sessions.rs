@@ -1153,6 +1153,23 @@ fn toggling_the_quick_terminal_reaches_the_gui() {
 }
 
 #[test]
+fn others_hear_that_a_gui_attached() {
+    let (socket, _mux) = start("attached", Duration::from_secs(60));
+    let (cli, events) = connect(&socket, ClientRole::Cli);
+    cli.call(Request::Subscribe {
+        panes: PaneFilter::All,
+        events: vec![EventKind::GuiAttached],
+    })
+    .unwrap();
+    let (_other, _other_events) = connect(&socket, ClientRole::Cli);
+    let wait = Duration::from_millis(200);
+    assert!(events.recv_timeout(wait).is_err());
+    let _gui = attach(&socket);
+    let event = events.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(event, Some(Event::GuiAttached));
+}
+
+#[test]
 fn the_quick_terminal_opens_by_its_id_and_moves_to_a_window() {
     let (socket, _mux) = start("quick", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

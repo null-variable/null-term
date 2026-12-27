@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 49;
-pub const MIN_PROTOCOL: u16 = 49;
+pub const PROTOCOL: u16 = 50;
+pub const MIN_PROTOCOL: u16 = 50;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -426,6 +426,8 @@ pub enum Event {
     },
     /// A client asked to show or hide the quick terminal.
     QuickToggled,
+    /// Another client connected as a GUI.
+    GuiAttached,
     /// An agent waits for the user's agreement.
     PermissionRequested(PermissionRequest),
     /// The request was answered, timed out or was given up. Whatever shows it has to close.
@@ -460,6 +462,7 @@ impl Event {
             Self::Exited { .. } => EventKind::Exited,
             Self::LayoutChanged { .. } => EventKind::LayoutChanged,
             Self::QuickToggled => EventKind::QuickToggled,
+            Self::GuiAttached => EventKind::GuiAttached,
             Self::PermissionRequested(_) => EventKind::PermissionRequested,
             Self::PermissionResolved { .. } => EventKind::PermissionResolved,
             Self::TransferChanged(_) => EventKind::TransferChanged,
@@ -488,6 +491,7 @@ impl Event {
             Self::PermissionResolved { pane, .. } => *pane,
             Self::LayoutChanged { .. }
             | Self::QuickToggled
+            | Self::GuiAttached
             | Self::TransferChanged(_)
             | Self::ChatChanged { .. } => None,
         }
@@ -513,6 +517,7 @@ pub enum EventKind {
     Exited,
     LayoutChanged,
     QuickToggled,
+    GuiAttached,
     PermissionRequested,
     PermissionResolved,
     TransferChanged,
@@ -520,7 +525,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -537,6 +542,7 @@ impl EventKind {
         Self::Exited,
         Self::LayoutChanged,
         Self::QuickToggled,
+        Self::GuiAttached,
         Self::PermissionRequested,
         Self::PermissionResolved,
         Self::TransferChanged,

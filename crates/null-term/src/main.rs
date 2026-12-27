@@ -26,6 +26,7 @@ mod tabs;
 mod teleport;
 mod theme_editor;
 mod transfers;
+mod tray;
 mod update;
 mod windows;
 mod workspace;
@@ -52,6 +53,8 @@ fn main() -> Result<()> {
         [] => gui::run(None),
         ["remote", host] => gui::run(Some(host)),
         ["mux"] => headless::run_mux(),
+        // The app starts it when it leaves sessions behind.
+        ["tray"] => tray::run(),
         // Runs on a host, started by `ssh`.
         ["mux", "--stdio"] => headless::relay_mux(),
         // A mux of another version runs these to have this one go on with its sessions.

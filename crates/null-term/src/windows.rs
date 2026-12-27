@@ -308,6 +308,14 @@ impl Windows {
                 if !cx.update(|cx| update::ends_sessions(cx)) {
                     update::hand_off(&self.client, cx).await;
                 }
+                // After the mux was replaced, as that ends the connection of the icon. In tests, the
+                // program is not null-term.
+                if !cfg!(test)
+                    && !cx.update(|cx| crate::remote::is_remote(cx))
+                    && let Err(error) = crate::tray::start()
+                {
+                    eprintln!("the sessions go on without an icon: {error:#}");
+                }
                 cx.update(|cx| cx.quit());
             }
         }

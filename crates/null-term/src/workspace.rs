@@ -577,7 +577,12 @@ impl Workspace {
                 }
             }
             // Layouts arrive through `set_tabs`, also after a pane exits.
-            Some(Event::LayoutChanged { .. } | Event::Exited { .. } | Event::QuickToggled) => {}
+            Some(
+                Event::LayoutChanged { .. }
+                | Event::Exited { .. }
+                | Event::QuickToggled
+                | Event::GuiAttached,
+            ) => {}
             None => {
                 self.disconnected = true;
                 cx.notify();

@@ -1,5 +1,5 @@
 {
-  "protocol": 49,
+  "protocol": 50,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1009,6 +1009,7 @@
           "Exited",
           "LayoutChanged",
           "QuickToggled",
+          "GuiAttached",
           "PermissionRequested",
           "PermissionResolved",
           "TransferChanged",
@@ -3961,6 +3962,11 @@
             "description": "A client asked to show or hide the quick terminal.",
             "type": "string",
             "const": "QuickToggled"
+          },
+          {
+            "description": "Another client connected as a GUI.",
+            "type": "string",
+            "const": "GuiAttached"
           },
           {
             "description": "An agent waits for the user's agreement.",
