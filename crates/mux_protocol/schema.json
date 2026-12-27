@@ -1,5 +1,5 @@
 {
-  "protocol": 60,
+  "protocol": 61,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -600,16 +600,8 @@
                     "format": "uint64",
                     "minimum": 0
                   },
-                  "range": {
-                    "description": "Without it, the last command that ended, with its output.",
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/TextRange"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                  "what": {
+                    "$ref": "#/$defs/Excerpt"
                   },
                   "to": {
                     "type": "integer",
@@ -619,6 +611,7 @@
                 },
                 "required": [
                   "from",
+                  "what",
                   "to"
                 ]
               }
@@ -640,19 +633,13 @@
                     "format": "uint64",
                     "minimum": 0
                   },
-                  "range": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/TextRange"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                  "what": {
+                    "$ref": "#/$defs/Excerpt"
                   }
                 },
                 "required": [
-                  "from"
+                  "from",
+                  "what"
                 ]
               }
             },
@@ -1418,6 +1405,43 @@
         "required": [
           "line",
           "col"
+        ]
+      },
+      "Excerpt": {
+        "description": "What an agent gets from a pane.",
+        "oneOf": [
+          {
+            "description": "The last command that ended, with its output.",
+            "type": "string",
+            "const": "LastCommand"
+          },
+          {
+            "description": "The command with this number, with its output.",
+            "type": "object",
+            "properties": {
+              "Command": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Command"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Range": {
+                "$ref": "#/$defs/TextRange"
+              }
+            },
+            "required": [
+              "Range"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "WindowState": {
@@ -3349,11 +3373,18 @@
           "first_row": {
             "description": "Whether this is the first row of the prompt.",
             "type": "boolean"
+          },
+          "number": {
+            "description": "Tells the command from the others in its pane.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
           }
         },
         "required": [
           "duration_ms",
-          "first_row"
+          "first_row",
+          "number"
         ]
       },
       "ImageSlice": {

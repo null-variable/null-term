@@ -42,7 +42,7 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AgentState, ChatId, ChatState, Direction, Event, FORWARD_HOST, GridSize, MuxError,
+    AgentState, ChatId, ChatState, Direction, Event, Excerpt, FORWARD_HOST, GridSize, MuxError,
     PairedClient, PaneId, QUICK_WINDOW, RecordingRequest, Request, Response, SpawnTarget, SplitDir,
     Tab, TabId, WindowId, WindowMode, WindowState,
 };
@@ -52,7 +52,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use terminal_view::{SuggestCommands, TerminalView, TextChanged, TextInput};
+use terminal_view::{AskAgent, SuggestCommands, TerminalView, TextChanged, TextInput};
 
 actions!(
     workspace,
@@ -191,15 +191,21 @@ struct BroadcastToTag(String);
 #[action(namespace = workspace, no_json)]
 struct ExportRecording(PathBuf);
 
-/// Sends the selection or the last command of the focused pane to the agent in this one.
+/// Text for an agent.
+#[derive(Clone, Copy, PartialEq)]
+struct Source {
+    from: PaneId,
+    what: Excerpt,
+}
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
-struct SendTo(Receiver);
+struct SendTo(Source, Receiver);
 
 /// Like [`SendTo`], but starts the agent first.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
-struct SendToNew(LaunchAgent);
+struct SendToNew(Source, LaunchAgent);
 
 /// Where an agent gets text.
 #[derive(Clone, Copy, PartialEq)]
@@ -2233,12 +2239,19 @@ impl Workspace {
         self.spawn_pane(request, input, window, cx)
     }
 
+    /// The selection or the last command of the focused pane.
+    fn source(&self, cx: &App) -> Option<Source> {
+        let from = self.focused_pane()?;
+        let selected = self.panes.get(&from)?.view.read(cx).selected();
+        let what = selected.map_or(Excerpt::LastCommand, Excerpt::Range);
+        Some(Source { from, what })
+    }
+
     /// Asks which agent to send to, the last one first. It can also be a new one.
-    fn send_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let from = self.focused_pane();
+    fn send_to_agent(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         let panes = self.tabs.list().iter().flat_map(|tab| tab.layout.panes());
         let mut agents: Vec<_> = panes
-            .filter(|id| Some(*id) != from)
+            .filter(|id| *id != source.from)
             .filter_map(|id| {
                 let program = &self.panes.get(&id)?.program;
                 let agent = program.agent.as_ref()?;
@@ -2265,11 +2278,11 @@ impl Workspace {
         }));
         agents.sort_by_key(|(id, _)| Some(*id) != self.last_agent);
         let running = agents.into_iter().map(|(id, title)| {
-            let action: Box<dyn Action> = Box::new(SendTo(id));
+            let action: Box<dyn Action> = Box::new(SendTo(source, id));
             (title, action)
         });
         let mut choices: Vec<_> = running.collect();
-        choices.extend(self.new_agents("New ", |agent| Box::new(SendToNew(agent))));
+        choices.extend(self.new_agents("New ", |agent| Box::new(SendToNew(source, agent))));
         self.open_palette(
             |cx| Palette::choose("Send to an agent", "Agents", choices, cx),
             window,
@@ -2278,12 +2291,13 @@ impl Workspace {
     }
 
     /// Starts the agent in a new tab, and sends to it once it takes text.
-    fn send_to_new(&mut self, agent: &LaunchAgent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(from) = self.focused_pane() else {
-            return;
-        };
-        let view = self.panes.get(&from).map(|pane| pane.view.read(cx));
-        let range = view.and_then(|view| view.selected());
+    fn send_to_new(
+        &mut self,
+        Source { from, what }: Source,
+        agent: &LaunchAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let client = self.client.clone();
         let ask = move |request| {
             let (reply, response) = oneshot::channel();
@@ -2295,7 +2309,7 @@ impl Workspace {
         let agent = agent.clone();
         cx.spawn_in(window, async move |this, cx| {
             // Without text there is no use in an agent.
-            let mut result = match ask(Request::GetTextForAgent { from, range }).await {
+            let mut result = match ask(Request::GetTextForAgent { from, what }).await {
                 Ok(result) => result,
                 // The mux is gone, which arrives as an event.
                 Err(_) => return,
@@ -2309,7 +2323,7 @@ impl Workspace {
                 let step = Duration::from_millis(100);
                 let mut waited = Duration::ZERO;
                 loop {
-                    let request = Request::SendToAgent { from, range, to };
+                    let request = Request::SendToAgent { from, what, to };
                     let Ok(sent) = ask(request).await else { return };
                     result = sent;
                     match &result {
@@ -2336,16 +2350,17 @@ impl Workspace {
         .detach();
     }
 
-    fn send_to(&mut self, to: Receiver, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(from) = self.focused_pane() else {
-            return;
-        };
-        let view = self.panes.get(&from).map(|pane| pane.view.read(cx));
-        let range = view.and_then(|view| view.selected());
+    fn send_to(
+        &mut self,
+        Source { from, what }: Source,
+        to: Receiver,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (reply, response) = oneshot::channel();
         let request = match to {
-            Receiver::Pane(to) => Request::SendToAgent { from, range, to },
-            Receiver::Chat(_) => Request::GetTextForAgent { from, range },
+            Receiver::Pane(to) => Request::SendToAgent { from, what, to },
+            Receiver::Chat(_) => Request::GetTextForAgent { from, what },
         };
         self.client.request(request, move |result| {
             let _ = reply.send(result);
@@ -3135,16 +3150,24 @@ impl Render for Workspace {
                     .detach();
             }))
             .on_action(
-                cx.listener(|this, SendToNew(agent): &SendToNew, window, cx| {
-                    this.send_to_new(agent, window, cx);
+                cx.listener(|this, SendToNew(source, agent): &SendToNew, window, cx| {
+                    this.send_to_new(*source, agent, window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &SendToAgent, window, cx| {
-                this.send_to_agent(window, cx);
+                if let Some(source) = this.source(cx) {
+                    this.send_to_agent(source, window, cx);
+                }
             }))
-            .on_action(cx.listener(|this, SendTo(pane): &SendTo, window, cx| {
-                this.send_to(*pane, window, cx);
+            .on_action(cx.listener(|this, ask: &AskAgent, window, cx| {
+                let (from, what) = (ask.pane, Excerpt::Command(ask.command));
+                this.send_to_agent(Source { from, what }, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, SendTo(source, to): &SendTo, window, cx| {
+                    this.send_to(*source, *to, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.select_theme(window, cx);
             }))
@@ -6716,7 +6739,9 @@ for line in sys.stdin:
             dir: None,
         };
         // Nothing starts without text to send.
-        cx.dispatch_action(SendToNew(demo.clone()));
+        let what = Excerpt::LastCommand;
+        let source = Source { from, what };
+        cx.dispatch_action(SendToNew(source, demo.clone()));
         let start = Instant::now();
         while !cx.has_pending_prompt() {
             assert!(start.elapsed() < PATIENCE, "there is no text yet");
@@ -6749,7 +6774,17 @@ for line in sys.stdin:
         wait_until(cx, "the command did not end", &|this| {
             matches!(this.panes[&from].last_command, Some((Some(2), _)))
         });
-        cx.dispatch_action(SendToAgent);
+        let start = Instant::now();
+        let button = loop {
+            if let Some(button) = cx.debug_bounds("ask-agent") {
+                break button;
+            }
+            assert!(start.elapsed() < PATIENCE, "there is no button");
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        };
+        cx.simulate_click(button.center(), Modifiers::default());
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         // The user goes on in the agent.
@@ -6780,7 +6815,7 @@ for line in sys.stdin:
         wait_for_command(cx, to);
 
         workspace.update_in(cx, |this, window, cx| this.reveal(from, window, cx));
-        cx.dispatch_action(SendToNew(demo));
+        cx.dispatch_action(SendToNew(source, demo));
         wait_for(&workspace, cx, &[1, 1, 1], (2, 0));
         let new = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
         wait_for_command(cx, new);

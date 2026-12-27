@@ -26,6 +26,9 @@ use unicode_width::UnicodeWidthChar;
 /// Characters that end a word, besides blanks.
 const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
 
+/// How wide the button is that asks an agent about a command.
+pub const ASK_COLS: u16 = 11;
+
 /// How long a smooth cursor takes to reach its new place.
 const SLIDE_TIME: Duration = Duration::from_millis(80);
 
@@ -287,6 +290,14 @@ impl Grid {
 
     pub fn selected(&self) -> Option<TextRange> {
         self.selection?.range(self.cols)
+    }
+
+    /// The column and row of the button for each command that failed, and the command's number.
+    pub fn asks(&self) -> impl Iterator<Item = (u16, u16, u64)> {
+        (0..).zip(&self.lines).filter_map(|(row, line)| {
+            let end = line.row.command?;
+            Some((place_ask(&line.row, end, self.cols)?, row, end.number))
+        })
     }
 
     /// Number of the first visible line, counted from the oldest one in the scrollback.
@@ -760,6 +771,15 @@ fn place_end(row: &Row, end: CommandEnd, cols: u16) -> Option<(u16, String)> {
     (col >= used + 2).then_some((col, text))
 }
 
+/// The column of the button that asks an agent about a command that failed. It is left of what
+/// `place_end` shows. `None` if there is no room.
+fn place_ask(row: &Row, end: CommandEnd, cols: u16) -> Option<u16> {
+    let (col, _) = place_end(row, end, cols).filter(|_| end.failed())?;
+    let used = row.runs.last().map_or(0, |run| run.col + run.cols);
+    let col = col.checked_sub(ASK_COLS + 1)?;
+    (col > used).then_some(col)
+}
+
 /// Where the marker of a command goes next to `row`, and the radius of its corners.
 fn place_marker(
     marker: config::Marker,
@@ -1059,9 +1079,18 @@ mod tests {
                 exit_code,
                 duration_ms: 2_790,
                 first_row,
+                number: 1,
             };
-            place_end(&line(text), end, cols)
+            let ask = place_ask(&line(text), end, cols);
+            (place_end(&line(text), end, cols), ask)
         };
+        let ask = |text, exit_code, first_row, cols| place(text, exit_code, first_row, cols).1;
+        assert_eq!(ask("$ x", Some(101), true, 28), Some(4));
+        assert_eq!(ask("$ x", Some(101), true, 27), None);
+        assert_eq!(ask("$ x", Some(101), false, 80), None);
+        assert_eq!(ask("$ x", Some(0), true, 80), None);
+        assert_eq!(ask("$ x", None, true, 80), None);
+        let place = |text, exit_code, first_row, cols| place(text, exit_code, first_row, cols).0;
         let failed = Some((9, "✗ 101 · 2.7s".into()));
         assert_eq!(place("$ x", Some(101), true, 21), failed);
         assert_eq!(

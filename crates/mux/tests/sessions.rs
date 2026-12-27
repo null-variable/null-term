@@ -2,10 +2,10 @@
 
 use ipc::{Client, Listener};
 use mux_protocol::{
-    AgentState, AgentStatus, ClientRole, Color, Envelope, Event, EventKind, Frame, GridSize,
-    MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, RecordingRequest, Request, Response,
-    ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange, WindowMode,
-    WindowState, read_message, write_message,
+    AgentState, AgentStatus, ClientRole, Color, Envelope, Event, EventKind, Excerpt, Frame,
+    GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, RecordingRequest, Request,
+    Response, ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange,
+    WindowMode, WindowState, read_message, write_message,
 };
 use std::{
     io,
@@ -743,8 +743,8 @@ fn the_last_command_is_typed_into_an_agent() {
     let from = spawn(&client, &["/bin/sh", "-c", script]);
     wait_for_text(&client, from, "broken");
     let send = |to| {
-        let range = None;
-        client.call(Request::SendToAgent { from, range, to })
+        let what = Excerpt::LastCommand;
+        client.call(Request::SendToAgent { from, what, to })
     };
     let plain = spawn(&client, &["/bin/cat"]);
     assert!(send(plain).is_err(), "there is no agent");
@@ -779,11 +779,31 @@ fn the_last_command_is_typed_into_an_agent() {
     let from = spawn(&client, &["/bin/sh", "-c", &script]);
     wait_for_text(&client, from, "broken");
     let agent = open("idle", "\\033[?2004h");
-    let (range, to) = (None, agent);
-    let request = Request::SendToAgent { from, range, to };
+    let (what, to) = (Excerpt::LastCommand, agent);
+    let request = Request::SendToAgent { from, what, to };
     assert_eq!(client.call(request).unwrap(), Response::Ok);
     wait_for_text(&client, agent, "^[[200~In /");
     wait_for_text(&client, agent, "(exit code 2)^[[201~");
+
+    let script = r"for i in 1 2; do printf '\033]133;A\007$ \033]133;B\007x\r\n\033]133;C;cmdline_url=run'$i'\007out'$i'\r\n\033]133;D;'$i'\007'; done; exec cat";
+    let from = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, from, "out2");
+    let request = Request::GetFrame {
+        pane: from,
+        since: 0,
+    };
+    let Response::Frame(frame) = client.call(request).unwrap() else {
+        panic!("not a frame");
+    };
+    let mut ends = frame.changed.iter().filter_map(|(_, row)| row.command);
+    let first = ends.find(|end| end.exit_code == Some(1)).unwrap().number;
+    let text = |number| {
+        let what = Excerpt::Command(number);
+        client.call(Request::GetTextForAgent { from, what })
+    };
+    let expected = "$ run1\nout1\n(exit code 1)".into();
+    assert_eq!(text(first).unwrap(), Response::Text(expected));
+    assert!(text(first + 100).is_err(), "there is no such command");
 
     let reply = |pane, text: &str| {
         let text = text.into();

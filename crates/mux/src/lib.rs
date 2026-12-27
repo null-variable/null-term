@@ -847,12 +847,12 @@ impl Mux {
                 text_response(self.pane(pane)?.term.lock().command_output())
             }
             Request::GetCommand { pane } => text_response(self.pane(pane)?.term.lock().command()),
-            Request::SendToAgent { from, range, to } => {
-                self.send_to_agent(from, range, to)?;
+            Request::SendToAgent { from, what, to } => {
+                self.send_to_agent(from, what, to)?;
                 Ok(Response::Ok)
             }
-            Request::GetTextForAgent { from, range } => {
-                text_response(self.text_for_agent(from, range)?)
+            Request::GetTextForAgent { from, what } => {
+                text_response(self.text_for_agent(from, what)?)
             }
             Request::ReplyToAgent { pane, text } => {
                 self.reply_to_agent(pane, &text)?;

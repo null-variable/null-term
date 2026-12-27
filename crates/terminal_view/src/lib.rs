@@ -24,7 +24,7 @@ use gpui::{
     UTF16Selection, WeakEntity, Window, actions, canvas, div, prelude::FluentBuilder, px, rgb,
 };
 pub use grid::duration;
-use grid::{Cell, Grid};
+use grid::{ASK_COLS, Cell, Grid};
 use input::Mouse;
 use ipc::Client;
 use mux_protocol::{
@@ -60,6 +60,15 @@ pub struct SendText(pub String);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = terminal, no_json)]
 pub struct SuggestCommands;
+
+/// The user wants to ask an agent about a command that failed.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal, no_json)]
+pub struct AskAgent {
+    pub pane: PaneId,
+    /// The number of the command.
+    pub command: u64,
+}
 
 const LINES_PER_WHEEL_NOTCH: f32 = 3.;
 /// Pause before searching again while the program prints.
@@ -683,6 +692,44 @@ impl TerminalView {
         })
     }
 
+    /// The buttons next to the commands that failed.
+    fn ask_buttons(&self) -> Vec<impl IntoElement + use<>> {
+        let Some((_, cell)) = self.layout else {
+            return Vec::new();
+        };
+        let [vertical, horizontal] = self.look.window.padding;
+        let colors = &self.look.colors;
+        let pane = self.pane;
+        let button = |(col, row, command): (u16, u16, u64)| {
+            div()
+                .id(("ask-agent", command))
+                .debug_selector(|| "ask-agent".into())
+                .role(Role::Button)
+                .aria_label("Ask Agent")
+                .absolute()
+                .left(px(horizontal) + cell.width * f32::from(col))
+                .top(px(vertical) + cell.height * f32::from(row))
+                .w(cell.width * f32::from(ASK_COLS))
+                .h(cell.height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .bg(rgb(colors.tab_bar))
+                .text_color(rgb(colors.foreground))
+                .text_size(px(self.font_size() * 0.85))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                // The text below is not selected then.
+                .block_mouse_except_scroll()
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(AskAgent { pane, command }), cx);
+                })
+                .child("Ask Agent")
+        };
+        self.grid.asks().map(button).collect()
+    }
+
     /// Sends a mouse event if the program asked for it.
     fn report_mouse(
         &mut self,
@@ -1224,6 +1271,7 @@ impl Render for TerminalView {
             // Below the marks of the commands, which are in the padding too.
             .children(padding.into_iter().flatten())
             .child(screen.size_full())
+            .children(self.ask_buttons())
             .children(announcement)
             .children(self.link_target(cx))
             .children(self.search.as_ref().map(|search| search.bar.clone()))

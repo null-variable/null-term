@@ -1133,12 +1133,14 @@ impl Terminal {
         let grid = self.term.grid();
         let prompt = |line| osc::find_prompt(&grid[Line(line)][..]);
         let here = prompt(line)?;
-        let (exit_code, duration) = self.commands.get(&here.id().parse().ok()?)?.end?;
+        let id = here.id().parse().ok()?;
+        let (exit_code, duration) = self.commands.get(&id)?.end?;
         let has_above = line > -(grid.history_size() as i32);
         Some(CommandEnd {
             exit_code,
             duration_ms: duration.as_millis() as u64,
             first_row: !has_above || prompt(line - 1).as_ref() != Some(&here),
+            number: id + 1,
         })
     }
 
@@ -1618,6 +1620,12 @@ mod tests {
             end("$ odd", None, true),
         ];
         assert_eq!(ended(&term, 0), all);
+        let rows = term.frame(0).changed;
+        let shown: Vec<_> = rows.iter().filter_map(|(_, row)| row.command).collect();
+        for end in shown {
+            let command = term.commands().find(|command| command.number == end.number);
+            assert_eq!(command.unwrap().exit_code, end.exit_code);
+        }
 
         // A prompt over two rows.
         let mut term = terminal(20, 8);

@@ -4,7 +4,7 @@ use crate::{
     Mux, agent_status,
     mcp::{check_open, mask, shorten},
 };
-use mux_protocol::{AgentState, MuxError, PaneId, TextRange};
+use mux_protocol::{AgentState, Excerpt, MuxError, PaneId};
 use std::path::Path;
 
 impl Mux {
@@ -12,36 +12,41 @@ impl Mux {
     pub(crate) fn send_to_agent(
         &self,
         from: PaneId,
-        range: Option<TextRange>,
+        what: Excerpt,
         to: PaneId,
     ) -> Result<(), MuxError> {
-        let text = self.text_for_agent(from, range)?;
+        let text = self.text_for_agent(from, what)?;
         self.paste_to_agent(to, &text, "")
     }
 
-    /// The range or, without one, the last command that ended.
-    pub(crate) fn text_for_agent(
-        &self,
-        from: PaneId,
-        range: Option<TextRange>,
-    ) -> Result<String, MuxError> {
+    pub(crate) fn text_for_agent(&self, from: PaneId, what: Excerpt) -> Result<String, MuxError> {
         let source = self.pane(from)?;
         // Only directories of this computer are known.
         let cwd = source.cwd.lock().unwrap().clone();
-        let cwd = cwd.filter(|_| range.is_none() && !source.is_remote());
+        let cwd = cwd.filter(|_| !matches!(what, Excerpt::Range(_)) && !source.is_remote());
         let place = cwd.map(|cwd| place(&cwd)).unwrap_or_default();
         let text = {
             let mut term = source.term.lock();
-            match range {
-                Some(range) => fit(&term.text(range)),
-                None => {
-                    let ended = term.commands().filter(|command| command.duration.is_some());
-                    let command = ended
-                        .last()
-                        .ok_or_else(|| busy("no command has ended yet"))?;
-                    let output = term.output_of(command.number).unwrap_or_default();
-                    describe(&place, &command.text, command.exit_code, &output)
-                }
+            let ended = |command: &term::ShellCommand| command.duration.is_some();
+            let last = term.commands().filter(ended).last();
+            let last = last.map(|command| command.number);
+            let number = match what {
+                Excerpt::Range(_) => None,
+                Excerpt::LastCommand => last,
+                Excerpt::Command(number) => Some(number),
+            };
+            if let Excerpt::Range(range) = what {
+                fit(&term.text(range))
+            } else {
+                let mut commands = term.commands().filter(ended);
+                let command = commands
+                    .find(|command| Some(command.number) == number)
+                    .ok_or_else(|| busy("there is no such command that has ended"))?;
+                drop(commands);
+                let output = term.output_of(command.number).unwrap_or_default();
+                // The shell may have been elsewhere for an earlier command.
+                let place = if number == last { place.as_str() } else { "" };
+                describe(place, &command.text, command.exit_code, &output)
             }
         };
         if text.is_empty() {

@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 60;
-pub const MIN_PROTOCOL: u16 = 60;
+pub const PROTOCOL: u16 = 61;
+pub const MIN_PROTOCOL: u16 = 61;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -152,14 +152,13 @@ pub enum Request {
     /// masked. Fails if no agent is ready for text there.
     SendToAgent {
         from: PaneId,
-        /// Without it, the last command that ended, with its output.
-        range: Option<TextRange>,
+        what: Excerpt,
         to: PaneId,
     },
     /// Answered with the text that `SendToAgent` would type.
     GetTextForAgent {
         from: PaneId,
-        range: Option<TextRange>,
+        what: Excerpt,
     },
     /// Types the user's answer into the agent in a pane and submits it. Fails if no agent is ready
     /// for text there.
@@ -1031,6 +1030,19 @@ pub struct CommandEnd {
     pub duration_ms: u64,
     /// Whether this is the first row of the prompt.
     pub first_row: bool,
+    /// Tells the command from the others in its pane.
+    pub number: u64,
+}
+
+/// What an agent gets from a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Excerpt {
+    /// The last command that ended, with its output.
+    LastCommand,
+    /// The command with this number, with its output.
+    Command(u64),
+    Range(TextRange),
 }
 
 impl CommandEnd {
