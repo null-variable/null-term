@@ -1,6 +1,6 @@
 //! Memory of terminals with a full scrollback, before and after packing each one:
-//! `scrollback <columns> <characters per line> <terminals>`. Needs `ps`, and `footprint` on macOS,
-//! where the resident size still counts pages that were freed.
+//! `scrollback <columns> <characters per line> <terminals> [<lines>]`. Needs `ps`, and `footprint` on
+//! macOS, where the resident size still counts pages that were freed.
 
 use mux_protocol::{GridSize, ScrollTo};
 use std::{process::Command, time::Instant};
@@ -22,20 +22,24 @@ fn memory() -> String {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1).map(|arg| arg.parse().unwrap());
+    let mut args = std::env::args()
+        .skip(1)
+        .map(|arg| arg.parse::<u32>().unwrap());
     let (Some(cols), Some(length), Some(count)) = (args.next(), args.next(), args.next()) else {
         panic!("expected the columns, the characters per line and the number of terminals");
     };
+    let lines = args.next().unwrap_or(10_000);
     println!("start: {}", memory());
     let line = "x".repeat(length as usize) + "\r\n";
     let mut terminals = Vec::new();
     for _ in 0..count {
         let mut term = Terminal::new(GridSize {
-            cols,
+            cols: cols as u16,
             rows: 24,
             cell_px: (8, 16),
         });
-        for _ in 0..12_000 {
+        term.set_scrollback(lines);
+        for _ in 0..lines + lines / 5 {
             term.advance(line.as_bytes());
         }
         println!("full: {}", memory());
