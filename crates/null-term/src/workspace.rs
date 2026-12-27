@@ -3647,7 +3647,7 @@ mod tests {
         let server = server.expect("OpenSSH has an SFTP server").to_string();
         workspace.update(cx, |this, cx| {
             let files = this.remote_files.get("nt-files").expect("a panel").clone();
-            files.update(cx, |files, _| files.set_argv(vec![server]));
+            files.update(cx, |files, _| files.set_argv(vec![server], None));
         });
 
         let wait = |name: &'static str, is_there: bool, cx: &mut VisualTestContext| {
@@ -3932,6 +3932,93 @@ mod tests {
         click("files-delete", cx);
         wait("remote-old.txt2", false, cx);
         assert!(!remote.join("old.txt2").exists());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_file_panel_copies_without_sftp(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-no-sftp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (remote, local) = (dir.join("remote"), dir.join("local"));
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("sent"), "sent").unwrap();
+        std::fs::write(dir.join("config.toml"), "[[hosts]]\nname = 'nt-scp'").unwrap();
+        let (client, mux) = start("no-sftp", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let until = |what: &str,
+                     cx: &mut VisualTestContext,
+                     is_so: &dyn Fn(&mut VisualTestContext) -> bool| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while !is_so(cx) {
+                assert!(begin.elapsed() < PATIENCE, "{what}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/cat".into()]),
+            cwd: None,
+            cwd_from: None,
+            host: Some("nt-scp".into()),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        until("the pane did not arrive", cx, &|cx| {
+            workspace.read_with(cx, |this, _| this.panes.contains_key(&pane))
+        });
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+        });
+        workspace.update(cx, |this, cx| {
+            let files = this.remote_files.get("nt-scp").expect("a panel").clone();
+            let refuses = "echo 'subsystem request failed on channel 0' >&2; exit 255";
+            let argv = ["sh", "-c", refuses].map(String::from).to_vec();
+            let scp = ["sh", "-c"].map(String::from).to_vec();
+            files.update(cx, |files, _| files.set_argv(argv, Some(scp)));
+        });
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            until(name, cx, &|cx| cx.debug_bounds(name).is_some());
+            let bounds = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        click("files-connect", cx);
+        click("scp-upload", cx);
+        cx.simulate_input("remote");
+        cx.simulate_keystrokes("enter");
+        until("it takes only full paths", cx, &|cx| {
+            cx.debug_bounds("files-problem").is_some()
+        });
+        click("scp-upload", cx);
+        cx.simulate_input(remote.to_str().unwrap());
+        cx.simulate_keystrokes("enter");
+        cx.simulate_path_prompt_response(|_| Some(vec![local.join("sent")]));
+        until("the file did not reach the host", cx, &|_| {
+            std::fs::read(remote.join("sent")).unwrap_or_default() == b"sent"
+        });
+        click("scp-download", cx);
+        cx.simulate_input(remote.join("sent").to_str().unwrap());
+        cx.simulate_keystrokes("enter");
+        let saved = local.join("saved");
+        cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        until("the file did not arrive", cx, &|_| {
+            std::fs::read(&saved).unwrap_or_default() == b"sent"
+        });
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

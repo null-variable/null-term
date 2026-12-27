@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 56;
-pub const MIN_PROTOCOL: u16 = 56;
+pub const PROTOCOL: u16 = 57;
+pub const MIN_PROTOCOL: u16 = 57;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -279,6 +279,12 @@ pub enum FilesRequest {
         password: Secret,
         /// Without it, everybody on the way can read the password and the files.
         tls: bool,
+    },
+    /// Like `Connect`, but for hosts without SFTP. Only `Copy` works with it.
+    ConnectScp {
+        /// Runs the command that is added at its end on the host.
+        cmd: Vec<String>,
+        env: Vec<(String, String)>,
     },
     /// Answered with `Response::Listing`. Relative paths start at the home directory.
     List {

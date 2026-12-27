@@ -41,6 +41,10 @@ pub struct RemoteFiles {
     host: Host,
     /// Speaks SFTP with the host.
     argv: Vec<String>,
+    /// Runs the command that is added at its end on the host, for one without SFTP.
+    scp_argv: Option<Vec<String>>,
+    /// Whether the connection has no listings, as the host has no SFTP.
+    only_copies: bool,
     /// The directory to show first.
     start: String,
     link: Link,
@@ -92,6 +96,10 @@ enum Purpose {
     NewDir,
     Rename(String),
     Mode(String),
+    /// The directory on the host for files that are chosen next.
+    UploadTo,
+    /// The file on the host.
+    DownloadFrom,
 }
 
 /// Asks for a name, or for permissions.
@@ -126,6 +134,13 @@ impl RemoteFiles {
         Self {
             client,
             argv: host.sftp_argv(),
+            // On a host behind another one, only SFTP is passed on.
+            scp_argv: host.sftp_command.is_none().then(|| {
+                let mut argv = host.command_argv("");
+                argv.pop();
+                argv
+            }),
+            only_copies: false,
             start: cwd
                 .or_else(|| host.directory.clone())
                 .unwrap_or_else(|| HOME.into()),
@@ -154,8 +169,9 @@ impl RemoteFiles {
     }
 
     #[cfg(all(test, unix))]
-    pub fn set_argv(&mut self, argv: Vec<String>) {
+    pub fn set_argv(&mut self, argv: Vec<String>, scp_argv: Option<Vec<String>>) {
         self.argv = argv;
+        self.scp_argv = scp_argv;
     }
 
     fn send(
@@ -248,7 +264,7 @@ impl RemoteFiles {
             password: Secret(password),
             tls: !self.host.allow_plain_ftp,
         };
-        self.connect_with(request, cx);
+        self.connect_with(request, None, cx);
     }
 
     /// The keychain may ask the user first, so this does not wait for it.
@@ -300,25 +316,44 @@ impl RemoteFiles {
         } else {
             Vec::new()
         };
+        let scp = self.scp_argv.clone().map(|cmd| FilesRequest::ConnectScp {
+            cmd,
+            env: env.clone(),
+        });
         let cmd = self.argv.clone();
-        self.connect_with(FilesRequest::Connect { cmd, env }, cx);
+        self.connect_with(FilesRequest::Connect { cmd, env }, scp, cx);
     }
 
-    fn connect_with(&mut self, request: FilesRequest, cx: &mut Context<Self>) {
+    /// Tries `scp` if the host turns out to have no SFTP.
+    fn connect_with(
+        &mut self,
+        request: FilesRequest,
+        scp: Option<FilesRequest>,
+        cx: &mut Context<Self>,
+    ) {
         self.link = Link::Connecting;
         self.problem = None;
-        self.send(request, cx, |this, result, cx| match result {
+        let only_copies = matches!(request, FilesRequest::ConnectScp { .. });
+        self.send(request, cx, move |this, result, cx| match result {
             Ok(Response::Remote(remote)) => {
                 this.link = Link::Ready(remote);
+                this.only_copies = only_copies;
+                if only_copies {
+                    this.listing = None;
+                    return;
+                }
                 let shown = this.listing.as_ref().map(|listing| listing.path.clone());
                 let path = shown.unwrap_or_else(|| this.start.clone());
                 this.list(path, true, cx);
             }
             Ok(_) => {}
-            Err(problem) => {
-                this.link = Link::None;
-                this.fail(problem);
-            }
+            Err(problem) => match scp.filter(|_| lacks_sftp(&problem)) {
+                Some(scp) => this.connect_with(scp, None, cx),
+                None => {
+                    this.link = Link::None;
+                    this.fail(problem);
+                }
+            },
         });
         cx.notify();
     }
@@ -699,10 +734,15 @@ impl RemoteFiles {
     }
 
     fn upload(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
-        let (Link::Ready(remote), Some(listing)) = (&self.link, &self.listing) else {
+        if let Some(listing) = &self.listing {
+            self.upload_to(listing.path.clone(), files, cx);
+        }
+    }
+
+    fn upload_to(&mut self, dir: String, files: &[PathBuf], cx: &mut Context<Self>) {
+        let Link::Ready(remote) = self.link else {
             return;
         };
-        let (remote, dir) = (*remote, listing.path.clone());
         self.problem = None;
         for local in files {
             if local.is_dir() {
@@ -731,7 +771,8 @@ impl RemoteFiles {
         self.upload(&files, cx);
     }
 
-    fn choose_uploads(&mut self, cx: &mut Context<Self>) {
+    /// Without `dir` they go where the listing is by then.
+    fn choose_uploads(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -741,7 +782,13 @@ impl RemoteFiles {
         cx.spawn(async move |this, cx| {
             let Ok(chosen) = chosen.await else { return };
             let _ = this.update(cx, |this, cx| match chosen {
-                Ok(files) => this.upload(&files.unwrap_or_default(), cx),
+                Ok(files) => {
+                    let files = files.unwrap_or_default();
+                    match dir {
+                        Some(dir) => this.upload_to(dir, &files, cx),
+                        None => this.upload(&files, cx),
+                    }
+                }
                 Err(error) => {
                     this.fail(format!("{error:#}"));
                     cx.notify();
@@ -752,16 +799,20 @@ impl RemoteFiles {
     }
 
     fn download(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected().filter(|(file, _)| !file.is_dir);
+        if let Some((_, path)) = selected {
+            self.download_from(path, cx);
+        }
+    }
+
+    fn download_from(&mut self, path: String, cx: &mut Context<Self>) {
         let Link::Ready(remote) = self.link else {
-            return;
-        };
-        let Some((file, path)) = self.selected().filter(|(file, _)| !file.is_dir) else {
             return;
         };
         let home = std::env::home_dir().unwrap_or_default();
         let downloads = home.join("Downloads");
         let dir = if downloads.is_dir() { downloads } else { home };
-        let chosen = cx.prompt_for_new_path(&dir, Some(&file.name));
+        let chosen = cx.prompt_for_new_path(&dir, path.rsplit('/').next());
         cx.spawn(async move |this, cx| {
             let Ok(chosen) = chosen.await else { return };
             let _ = this.update(cx, |this, cx| match chosen {
@@ -809,6 +860,8 @@ impl RemoteFiles {
     fn ask(&mut self, purpose: Purpose, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let hint = match purpose {
             Purpose::Mode(_) => "Permissions, like 644",
+            Purpose::UploadTo => "Folder on the host, like /srv",
+            Purpose::DownloadFrom => "File on the host, like /etc/hosts",
             _ => "Name",
         };
         let input = cx.new(|cx| TextInput::new(hint, cx));
@@ -825,11 +878,28 @@ impl RemoteFiles {
     }
 
     fn end_naming(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(naming), Some(listing)) = (&self.naming, &self.listing) else {
+        let Some(naming) = &self.naming else {
             return;
         };
-        if save {
-            let text = naming.input.read(cx).text().to_owned();
+        let text = naming.input.read(cx).text().to_owned();
+        let is_upload = matches!(naming.purpose, Purpose::UploadTo);
+        if is_upload || matches!(naming.purpose, Purpose::DownloadFrom) {
+            if save {
+                if !text.starts_with('/') || !is_upload && text.ends_with('/') {
+                    self.fail("Enter a full path that starts with a slash");
+                    cx.notify();
+                    return;
+                }
+                self.problem = None;
+                match is_upload {
+                    true => self.choose_uploads(Some(text), cx),
+                    false => self.download_from(text, cx),
+                }
+            }
+        } else if save {
+            let Some(listing) = &self.listing else {
+                return;
+            };
             let is_name = !matches!(text.as_str(), "" | "." | "..") && !text.contains('/');
             if let Link::Ready(remote) = self.link {
                 let request = match &naming.purpose {
@@ -850,6 +920,7 @@ impl RemoteFiles {
                         remote,
                         path: join(&listing.path, &text),
                     }),
+                    Purpose::UploadTo | Purpose::DownloadFrom => return,
                 };
                 match request {
                     Ok(request) => self.change(request, cx),
@@ -877,6 +948,35 @@ impl RemoteFiles {
         cx.stop_propagation();
     }
 
+    /// For a host without listings, where the user has to know the paths.
+    fn copy_tools(&self, shades: &Shades, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tool = |id: &'static str, label: &'static str| {
+            button(id, label, shades)
+                .debug_selector(move || id.into())
+                .px(px(10.))
+        };
+        let about = "This host has no SFTP, so its files cannot be listed. Single files can be \
+                     copied with scp if you know their paths.";
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(8.))
+            .child(text(11.5, shades.muted, about).whitespace_normal())
+            .child(
+                tool("scp-upload", "↑ Upload…").on_click(cx.listener(|this, _, window, cx| {
+                    this.ask(Purpose::UploadTo, String::new(), window, cx);
+                })),
+            )
+            .child(tool("scp-download", "↓ Download…").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.ask(Purpose::DownloadFrom, String::new(), window, cx);
+                },
+            )))
+    }
+
     fn tools(&self, shades: &Shades, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tool = |id: &'static str, label: &'static str| {
             button(id, label, shades)
@@ -901,7 +1001,7 @@ impl RemoteFiles {
             .border_color(shades.border)
             .child(
                 tool("files-upload", "↑ Upload")
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_uploads(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_uploads(None, cx))),
             )
             .child(
                 tool("files-paste", "Paste").on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
@@ -1298,6 +1398,7 @@ impl Render for RemoteFiles {
                 .child(asking.input.clone())
         });
         let protocol = match self.host.kind {
+            HostKind::Ssh if is_ready && self.only_copies => "Files · SCP",
             HostKind::Ssh => "Files · SFTP",
             HostKind::Ftp if self.host.allow_plain_ftp => "Files · FTP",
             HostKind::Ftp => "Files · FTPS",
@@ -1319,6 +1420,7 @@ impl Render for RemoteFiles {
         });
         let has_list = is_ready && self.listing.is_some();
         let tools = has_list.then(|| self.tools(shades, cx));
+        let copy_tools = (is_ready && self.only_copies).then(|| self.copy_tools(shades, cx));
         let listing = self.listing.as_ref().filter(|_| has_list);
         let listing = listing.map(|listing| self.list_view(listing, shades, cx));
         let all = transfers::all(cx).to_vec();
@@ -1418,6 +1520,7 @@ impl Render for RemoteFiles {
             .children(asking)
             .children(connect)
             .children(tools)
+            .children(copy_tools)
             .children(naming)
             .children(listing)
             .when(!has_list, |panel| panel.child(div().flex_1()))
@@ -1446,6 +1549,11 @@ fn copied_files(item: &ClipboardItem) -> Vec<PathBuf> {
 }
 
 /// Reads permissions like `644` or `0755`.
+/// Whether `ssh` failed because the host does not offer SFTP, or has no program for it.
+fn lacks_sftp(problem: &str) -> bool {
+    problem.contains("subsystem request failed") || problem.contains("sftp-server")
+}
+
 fn parse_mode(text: &str) -> Option<u32> {
     let is_mode = matches!(text.len(), 3 | 4) && text.bytes().all(|byte| byte.is_ascii_digit());
     u32::from_str_radix(text, 8).ok().filter(|_| is_mode)

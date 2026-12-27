@@ -185,6 +185,10 @@ impl Mux {
                 let remote = Remote::connect(&cmd, &env).await.map_err(failure)?;
                 self.keep_remote(client, remote)
             }
+            FilesRequest::ConnectScp { cmd, env } => {
+                let remote = Remote::connect_scp(&cmd, &env).await.map_err(failure)?;
+                self.keep_remote(client, remote)
+            }
             FilesRequest::ConnectFtp {
                 host,
                 port,

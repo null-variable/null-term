@@ -291,4 +291,8 @@ async fn a_failed_connection_tells_why() {
     ];
     let error = Remote::connect(&argv.map(String::from), &[]).await.err();
     assert_eq!(error.unwrap().to_string(), "Permission denied (publickey).");
+
+    let argv = ["sh", "-c", "echo Welcome >&2; exit 127"];
+    let error = Remote::connect(&argv.map(String::from), &[]).await.err();
+    assert_eq!(error.unwrap().to_string(), "the host has no sftp-server");
 }

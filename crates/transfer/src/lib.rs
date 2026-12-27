@@ -1,9 +1,10 @@
-//! Files on other computers, over SFTP or FTP.
+//! Files on other computers, over SFTP, FTP or SCP.
 //!
 //! For SFTP, the `ssh` of the system makes the connection, so the user's settings, keys, agent,
 //! jump hosts and known hosts all count the same as in a terminal.
 
 mod ftp;
+mod scp;
 
 pub use ftp::FtpLogin;
 
@@ -23,7 +24,8 @@ use std::{
 use tokio::{
     fs,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
-    process::{Child, Command},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
@@ -35,6 +37,8 @@ const COPY_BUFFER: usize = 256 * 1024;
 /// Links whose targets are looked up at the same time.
 const LOOKUPS: usize = 32;
 const KEPT_ERROR_BYTES: usize = 4096;
+/// How a shell ends when there is no such program.
+const NOT_FOUND: i32 = 127;
 /// Read and write for the owner only, until the file is complete.
 const PRIVATE: u32 = 0o600;
 
@@ -42,6 +46,67 @@ const PRIVATE: u32 = 0o600;
 pub enum Remote {
     Sftp(Box<Sftp>),
     Ftp(Box<ftp::Ftp>),
+    /// Only copies files.
+    Scp(scp::Scp),
+}
+
+/// A program that talks over its standard input and output. Dropping it ends it.
+struct Program {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    said: Arc<Mutex<Vec<u8>>>,
+    listening: JoinHandle<()>,
+}
+
+impl Program {
+    fn start(argv: &[String], env: &[(String, String)]) -> Result<Self> {
+        let (program, args) = argv.split_first().context("no program to connect with")?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("could not run {program}"))?;
+        let input = child.stdin.take().context("no input")?;
+        let output = child.stdout.take().context("no output")?;
+        let errors = child.stderr.take().context("no error output")?;
+        let said = Arc::new(Mutex::new(Vec::new()));
+        // Read to the end, as `ssh` would wait once the pipe is full.
+        let listening = tokio::spawn(keep_end(errors, said.clone()));
+        Ok(Self {
+            child,
+            input,
+            output,
+            said,
+            listening,
+        })
+    }
+}
+
+/// The last thing the program said, or else `error`.
+async fn reason(
+    child: &mut Child,
+    said: &Mutex<Vec<u8>>,
+    listening: JoinHandle<()>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let _ = child.start_kill();
+    // Programs that `ssh` started can keep the pipe open.
+    let _ = timeout(Duration::from_secs(1), listening).await;
+    let said = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
+    let reason = said.lines().map(str::trim).rfind(|line| !line.is_empty());
+    reason.map_or(error, |reason| anyhow!("{reason}"))
 }
 
 pub struct Sftp {
@@ -147,11 +212,17 @@ impl Remote {
         Ok(Self::Ftp(Box::new(ftp::Ftp::connect(login).await?)))
     }
 
+    /// For hosts without SFTP. `argv` has to run the command that is added at its end on the host.
+    pub async fn connect_scp(argv: &[String], env: &[(String, String)]) -> Result<Self> {
+        Ok(Self::Scp(scp::Scp::connect(argv, env).await?))
+    }
+
     /// Lists a directory. Paths that are not absolute start at the home directory.
     pub async fn list(&self, path: &str) -> Result<Listing> {
         let mut listing = match self {
             Self::Sftp(sftp) => sftp.list(path).await?,
             Self::Ftp(ftp) => ftp.list(path).await?,
+            Self::Scp(_) => bail!("scp can only copy files"),
         };
         listing
             .files
@@ -163,6 +234,7 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.create_dir(path).await,
             Self::Ftp(ftp) => ftp.create_dir(path).await,
+            Self::Scp(_) => bail!("scp can only copy files"),
         }
     }
 
@@ -171,6 +243,7 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.rename(from, to).await,
             Self::Ftp(ftp) => ftp.rename(from, to).await,
+            Self::Scp(_) => bail!("scp can only copy files"),
         }
     }
 
@@ -179,6 +252,7 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.remove(path).await,
             Self::Ftp(ftp) => ftp.remove(path).await,
+            Self::Scp(scp) => scp.remove(path).await,
         }
     }
 
@@ -187,6 +261,7 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.set_mode(path, mode).await,
             Self::Ftp(ftp) => ftp.set_mode(path, mode).await,
+            Self::Scp(_) => bail!("scp can only copy files"),
         }
     }
 
@@ -211,6 +286,7 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.download(from, to, replace, control, progress).await,
             Self::Ftp(ftp) => ftp.download(from, to, replace, control, progress).await,
+            Self::Scp(scp) => scp.download(from, to, replace, control, progress).await,
         }
     }
 
@@ -226,35 +302,20 @@ impl Remote {
         match self {
             Self::Sftp(sftp) => sftp.upload(from, to, replace, control, progress).await,
             Self::Ftp(ftp) => ftp.upload(from, to, replace, control, progress).await,
+            Self::Scp(scp) => scp.upload(from, to, replace, control, progress).await,
         }
     }
 }
 
 impl Sftp {
     async fn connect(argv: &[String], env: &[(String, String)]) -> Result<Self> {
-        let (program, args) = argv.split_first().context("no program to connect with")?;
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .envs(env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut ssh = command
-            .spawn()
-            .with_context(|| format!("could not run {program}"))?;
-        let input = ssh.stdin.take().context("no input")?;
-        let output = ssh.stdout.take().context("no output")?;
-        let errors = ssh.stderr.take().context("no error output")?;
-        let said = Arc::new(Mutex::new(Vec::new()));
-        // Read to the end, as `ssh` would wait once the pipe is full.
-        let listening = tokio::spawn(keep_end(errors, said.clone()));
+        let Program {
+            child: mut ssh,
+            input,
+            output,
+            said,
+            listening,
+        } = Program::start(argv, env)?;
 
         let config = Config {
             request_timeout_secs: CONNECT_LIMIT,
@@ -271,12 +332,15 @@ impl Sftp {
                 Ok(Self { sftp, _ssh: ssh })
             }
             Err(error) => {
-                let _ = ssh.start_kill();
-                // Programs that `ssh` started can keep the pipe open.
-                let _ = timeout(Duration::from_secs(1), listening).await;
-                let said = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
-                let reason = said.lines().map(str::trim).rfind(|line| !line.is_empty());
-                Err(reason.map_or(error, |reason| anyhow!("{reason}")))
+                // Its output can end a little before `ssh` itself.
+                let status = timeout(Duration::from_secs(1), ssh.wait()).await;
+                if let Ok(Ok(status)) = status
+                    && status.code() == Some(NOT_FOUND)
+                {
+                    // The host does not say so by itself.
+                    bail!("the host has no sftp-server");
+                }
+                Err(reason(&mut ssh, &said, listening, error).await)
             }
         }
     }

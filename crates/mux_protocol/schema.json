@@ -1,5 +1,5 @@
 {
-  "protocol": 56,
+  "protocol": 57,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1541,6 +1541,48 @@
             },
             "required": [
               "ConnectFtp"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Like `Connect`, but for hosts without SFTP. Only `Copy` works with it.",
+            "type": "object",
+            "properties": {
+              "ConnectScp": {
+                "type": "object",
+                "properties": {
+                  "cmd": {
+                    "description": "Runs the command that is added at its end on the host.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "env": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  }
+                },
+                "required": [
+                  "cmd",
+                  "env"
+                ]
+              }
+            },
+            "required": [
+              "ConnectScp"
             ],
             "additionalProperties": false
           },
