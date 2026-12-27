@@ -63,6 +63,8 @@ command = ["gemini", "--acp"]
 
 A new conversation works in the repository or directory of the focused pane. It goes on while the GUI restarts.
 
+On macOS and Linux, commands of the agent run in new tabs, where you can watch and type. null-term asks before each one, unless you allow them for the session. Commands such as `rm -rf` are asked about every time. The tab of a finished command stays until the agent runs the next one.
+
 `snippet:` in the command palette types one at the prompt, and you press Enter to run it. `{{host}}` becomes the host of the pane, or `localhost`. With broadcast input on, each of its panes gets the command for its own host.
 
 ## Theme editor

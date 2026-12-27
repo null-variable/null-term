@@ -495,6 +495,11 @@ impl Pane {
     pub fn kill(&self) {
         self.closing.store(true, Ordering::SeqCst);
         let _ = self.dismiss.try_send(());
+        self.end_program();
+    }
+
+    /// A pane that stays goes on to show the output.
+    pub fn end_program(&self) {
         // Fails only when the program has already exited.
         let _ = self.killer.lock().unwrap().kill();
     }
@@ -778,8 +783,13 @@ fn show_end(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>, code:
         return false;
     }
     let message = format!("{LEAVE_MODES}{message}");
-    let events = pane.term.lock().advance(message.as_bytes());
-    pane.ended.send_replace(Some(code));
+    let events = {
+        let mut term = pane.term.lock();
+        let events = term.advance(message.as_bytes());
+        // Under the same lock, so that `Mux::output` can tell the message from the output.
+        pane.ended.send_replace(Some(code));
+        events
+    };
     mux.update_ssh(&pane, |ssh| ssh.set_args(None));
     mux.pane_changed(&pane, events);
     true

@@ -1,5 +1,8 @@
 //! Conversations with agents over the Agent Client Protocol.
 
+mod terminal;
+
+use self::terminal::Terminals;
 use crate::{
     Mux, State, io_error,
     mcp::{RISKY, mask, shorten},
@@ -12,12 +15,15 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             CancelNotification, ClientCapabilities, ContentBlock, ContentChunk,
-            FileSystemCapabilities, Implementation, InitializeRequest, NewSessionRequest,
+            CreateTerminalRequest, CreateTerminalResponse, FileSystemCapabilities, Implementation,
+            InitializeRequest, KillTerminalRequest, KillTerminalResponse, NewSessionRequest,
             PermissionOptionKind, PlanEntryStatus, PromptRequest, ReadTextFileRequest,
-            ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-            RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification,
-            SessionUpdate, StopReason, TextContent, ToolCallLocation, ToolCallStatus,
-            WriteTextFileRequest, WriteTextFileResponse,
+            ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
+            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            SelectedPermissionOutcome, SessionNotification, SessionUpdate, StopReason,
+            TerminalOutputRequest, TextContent, ToolCallLocation, ToolCallStatus,
+            WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
+            WriteTextFileResponse,
         },
     },
 };
@@ -368,6 +374,21 @@ impl Mux {
         let (updated, asked, read, written) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         let (read_root, write_root) = (root.clone(), root.clone());
+        let (opener, shown, waited, killer, releaser) = (
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        );
+        let open_root = root.clone();
+        let opened = Arc::new(Terminals::default());
+        let (show_from, wait_from, kill_from, release_from) = (
+            opened.clone(),
+            opened.clone(),
+            opened.clone(),
+            opened.clone(),
+        );
         Client
             .v1()
             .on_receive_notification(
@@ -409,12 +430,76 @@ impl Mux {
                 },
                 agent_client_protocol::on_receive_request!(),
             )
+            .on_receive_request(
+                async move |request: CreateTerminalRequest, responder, cx| {
+                    let (mux, opened, root) = (opener.clone(), opened.clone(), open_root.clone());
+                    // Other messages must not wait for the user.
+                    cx.spawn(async move {
+                        match mux.open_terminal(id, &opened, &root, request).await {
+                            Ok(terminal) => {
+                                responder.respond(CreateTerminalResponse::new(terminal))
+                            }
+                            Err(error) => responder.respond_with_error(refusal(&error)),
+                        }
+                    })
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: TerminalOutputRequest, responder, _cx| match show_from
+                    .find(&request.terminal_id)
+                {
+                    Ok(terminal) => responder.respond(shown.terminal_output(&terminal)),
+                    Err(error) => responder.respond_with_error(refusal(&error)),
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: WaitForTerminalExitRequest, responder, cx| {
+                    let terminal = match wait_from.find(&request.terminal_id) {
+                        Ok(terminal) => terminal,
+                        Err(error) => return responder.respond_with_error(refusal(&error)),
+                    };
+                    let mux = waited.clone();
+                    // Other messages must not wait for the command.
+                    cx.spawn(async move {
+                        let status = mux.terminal_end(terminal.pane).await;
+                        responder.respond(WaitForTerminalExitResponse::new(status))
+                    })
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: KillTerminalRequest, responder, _cx| match kill_from
+                    .find(&request.terminal_id)
+                {
+                    Ok(terminal) => {
+                        killer.kill_terminal(terminal.pane);
+                        responder.respond(KillTerminalResponse::new())
+                    }
+                    Err(error) => responder.respond_with_error(refusal(&error)),
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: ReleaseTerminalRequest, responder, _cx| match release_from
+                    .find(&request.terminal_id)
+                {
+                    Ok(terminal) => {
+                        releaser.release_terminal(&release_from, terminal.pane);
+                        responder.respond(ReleaseTerminalResponse::new())
+                    }
+                    Err(error) => responder.respond_with_error(refusal(&error)),
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
             .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
                 let files = FileSystemCapabilities::new()
                     .read_text_file(true)
                     .write_text_file(true);
                 let hello = InitializeRequest::new(ProtocolVersion::V1)
-                    .client_capabilities(ClientCapabilities::new().fs(files))
+                    // The arguments of commands are quoted for POSIX shells.
+                    .client_capabilities(ClientCapabilities::new().fs(files).terminal(cfg!(unix)))
                     .client_info(Implementation::new("null-term", env!("CARGO_PKG_VERSION")));
                 cx.send_request(hello).block_task().await?;
                 let session = cx.send_request(NewSessionRequest::new(root));
@@ -596,7 +681,7 @@ fn invalid(field: &str, reason: &str) -> MuxError {
     }
 }
 
-fn refusal(error: &io::Error) -> Error {
+fn refusal(error: &impl std::fmt::Display) -> Error {
     Error::invalid_params().data(json!(error.to_string()))
 }
 

@@ -9,7 +9,7 @@ mod worktree;
 
 pub use control::check_open;
 pub use output::{mask, secrets, shorten};
-pub use run::RISKY;
+pub use run::{RISKY, check_command, check_cwd};
 
 use crate::{
     Mux, NewPane, agent_status,

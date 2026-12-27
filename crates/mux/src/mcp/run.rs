@@ -5,7 +5,7 @@ use super::{
     control::{check_open, encode},
     output,
 };
-use crate::{NewPane, Run, new_token, pane};
+use crate::{Mux, NewPane, Run, new_token, pane};
 use mux_protocol::{Event, MuxError, PaneId, SpawnTarget, TextPoint, TextRange};
 use regex::Regex;
 use serde::Deserialize;
@@ -131,12 +131,7 @@ impl Server {
         })?;
         let end = self.wait_for_end(id, Duration::from_millis(limit)).await?;
 
-        let mut text = self.output(id)?;
-        if let End::Exit(code) = end
-            && let Some(output) = text.strip_suffix(&pane::end_message(code))
-        {
-            text = output.trim_end().into();
-        }
+        let (text, _) = self.mux.output(id)?;
         let text = output::mask(&text);
         let (completion, exit_code) = match end {
             End::Exit(code) => ("process_exit", Some(code)),
@@ -380,21 +375,29 @@ impl Server {
             }
         }
     }
+}
 
-    /// All text that a pane still has.
-    fn output(&self, id: PaneId) -> Result<String, MuxError> {
-        let pane = self.mux.pane(id)?;
-        let mut term = pane.term.lock();
-        let end = TextPoint {
-            line: (term.line_count() as u32).saturating_sub(1),
-            col: u16::MAX,
+impl Mux {
+    /// All text that a pane still has from its programs, and the exit code once it has ended.
+    pub fn output(&self, id: PaneId) -> Result<(String, Option<u32>), MuxError> {
+        let pane = self.pane(id)?;
+        let (text, code) = {
+            let mut term = pane.term.lock();
+            let end = TextPoint {
+                line: (term.line_count() as u32).saturating_sub(1),
+                col: u16::MAX,
+            };
+            let text = term.text(TextRange {
+                start: TextPoint { line: 0, col: 0 },
+                end,
+                block: false,
+            });
+            // Under the same lock, as it is set together with the message.
+            (text, *pane.ended.borrow())
         };
-        let text = term.text(TextRange {
-            start: TextPoint { line: 0, col: 0 },
-            end,
-            block: false,
-        });
-        Ok(text.trim_end().into())
+        let text = text.trim_end();
+        let output = code.and_then(|code| text.strip_suffix(&pane::end_message(code)));
+        Ok((output.unwrap_or(text).trim_end().into(), code))
     }
 }
 

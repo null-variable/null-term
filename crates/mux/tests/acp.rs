@@ -74,6 +74,21 @@ while True:
         tool = {"toolCallId": "p", "title": "Run " + rest}
         answer = ask("session/request_permission", toolCall=tool, options=options)
         say(answer["result"]["outcome"].get("optionId", "cancelled"))
+    elif word in ("run", "kill"):
+        answer = ask("terminal/create", command=rest, outputByteLimit=1000)
+        if "result" in answer:
+            terminal = answer["result"]["terminalId"]
+            if word == "kill":
+                ask("terminal/kill", terminalId=terminal)
+            ended = ask("terminal/wait_for_exit", terminalId=terminal)["result"]
+            shown = ask("terminal/output", terminalId=terminal)["result"]
+            assert shown["exitStatus"] == ended
+            ask("terminal/release", terminalId=terminal)
+            assert "error" in ask("terminal/output", terminalId=terminal)
+            last = shown["output"].split("\n")[-1]
+            say("killed" if word == "kill" else f"{last}, code {ended['exitCode']}")
+        else:
+            say("refused")
     elif word == "wait":
         while receive().get("method") != "session/cancel":
             pass
@@ -193,7 +208,8 @@ impl Panel {
         self.chat.entries.last().unwrap().clone()
     }
 
-    fn decide(&mut self, decision: Decision) {
+    /// Answers the next request, which has to be about this.
+    fn decide(&mut self, about: &str, can_remember: bool, decision: Decision) {
         let deadline = Instant::now() + PATIENCE;
         let request = loop {
             match self.event(deadline) {
@@ -203,8 +219,8 @@ impl Panel {
             }
         };
         assert_eq!(request.from, Subject::Chat(self.chat.id));
-        assert!(request.detail.contains("Run tests"), "{request:?}");
-        assert!(!request.can_remember);
+        assert!(request.detail.contains(about), "{request:?}");
+        assert_eq!(request.can_remember, can_remember);
         self.client
             .call(Request::DecidePermission {
                 id: request.id,
@@ -271,7 +287,7 @@ fn the_user_decides_about_tools_and_can_stop_a_turn() {
     panel.wait_for(|state| *state == ChatState::Ready);
     for (decision, answer) in [(Decision::AllowOnce, "yes"), (Decision::Deny, "no")] {
         panel.prompt("permit tests");
-        panel.decide(decision);
+        panel.decide("Run tests", false, decision);
         panel.wait_for(|state| *state == ChatState::Ready);
         assert_eq!(panel.chat.entries.last(), Some(&said(answer)));
     }
@@ -284,6 +300,47 @@ fn the_user_decides_about_tools_and_can_stop_a_turn() {
     panel.wait_for(|state| *state == ChatState::Ready);
     let stopped = ChatEntry::Notice("Stopped.".into());
     assert_eq!(panel.chat.entries.last(), Some(&stopped));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn commands_run_in_panes_once_the_user_allows_them() {
+    let (socket, root) = start("terminal");
+    let mut panel = Panel::open(&socket, &root, &["python3", "-c", AGENT]);
+    panel.wait_for(|state| *state == ChatState::Ready);
+    let panes = |panel: &Panel| match panel.client.call(Request::GetState).unwrap() {
+        Response::State { panes, .. } => panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+
+    panel.prompt("run echo no");
+    panel.decide("echo no", true, Decision::Deny);
+    panel.wait_for(|state| *state == ChatState::Ready);
+    assert_eq!(panel.chat.entries.last(), Some(&said("refused")));
+    assert!(panes(&panel).is_empty());
+
+    panel.prompt("run echo out; exit 3");
+    panel.decide("echo out; exit 3", true, Decision::AllowSession);
+    panel.wait_for(|state| *state == ChatState::Ready);
+    assert_eq!(panel.chat.entries.last(), Some(&said("out, code 3")));
+    // Released, but still there for the user.
+    let first = panes(&panel);
+    assert_eq!(first.len(), 1);
+
+    // Not asked again, and it takes the place of the first one.
+    assert_eq!(panel.answer("kill exec sleep 60"), said("killed"));
+    let deadline = Instant::now() + PATIENCE;
+    while panes(&panel).contains(&first[0]) {
+        assert!(Instant::now() < deadline, "the first pane stays");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(panes(&panel).len(), 1);
+
+    // Asked every time.
+    panel.prompt("run rm -rf nothing");
+    panel.decide("rm -rf nothing", false, Decision::Deny);
+    panel.wait_for(|state| *state == ChatState::Ready);
+    assert_eq!(panel.chat.entries.last(), Some(&said("refused")));
     fs::remove_dir_all(root).unwrap();
 }
 
