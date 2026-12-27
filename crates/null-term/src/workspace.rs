@@ -4079,7 +4079,8 @@ exec cat
         assert!(cx.debug_bounds("status-recording").is_none());
 
         let mut recording = std::fs::read_to_string(&file).unwrap();
-        recording += "[99.0,\"o\",\"TOKEN=abc\"]\n";
+        // Not hexadecimal, as the prompt can show such a host name.
+        recording += "[99.0,\"o\",\"TOKEN=hunter2\"]\n";
         std::fs::write(&file, recording).unwrap();
         let exported = file.with_file_name("exported.cast");
         cx.dispatch_action(ExportRecording(file.clone()));
@@ -4094,7 +4095,7 @@ exec cat
         cx.simulate_prompt_answer("OK");
         let text = std::fs::read_to_string(&exported).unwrap();
         assert!(text.contains("TOKEN=***"), "{text}");
-        assert!(!text.contains("abc"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
