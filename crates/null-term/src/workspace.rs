@@ -1211,6 +1211,7 @@ impl Workspace {
             None => "Settings · Appearance",
         };
         let look = terminal_view::appearance(cx);
+        let compared = screen.editor.read(cx).compared();
         let has_buttons = self.titlebar == Titlebar::Integrated
             && cfg!(target_os = "macos")
             && !window.is_fullscreen();
@@ -1261,6 +1262,9 @@ impl Workspace {
                     &screen.themes,
                     &screen.editor,
                     screen.clients.as_deref(),
+                    compared
+                        .as_ref()
+                        .map(|(name, look)| (name.as_str(), &**look)),
                 )),
         )
     }
@@ -4498,6 +4502,26 @@ exec cat
             cx.run_until_parked();
         };
         let old = red(cx);
+
+        // Another theme next to the one in use changes no pane.
+        let compared = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| {
+                let editor = &this.settings.as_ref().unwrap().editor;
+                editor.read(cx).compared().map(|(name, _)| name)
+            })
+        };
+        cx.dispatch_action(OpenSettings);
+        click("theme-compare", cx);
+        let first = compared(cx).unwrap();
+        assert_ne!(first, "null-dark");
+        click("compare-next", cx);
+        assert_ne!(compared(cx).unwrap(), first);
+        click("compare-previous", cx);
+        assert_eq!(compared(cx).unwrap(), first);
+        assert_eq!(red(cx), old);
+        click("theme-compare", cx);
+        assert_eq!(compared(cx), None);
+        cx.simulate_keystrokes("escape");
 
         // Closing the settings takes back what is not saved.
         cx.dispatch_action(OpenSettings);

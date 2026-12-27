@@ -31,7 +31,8 @@ const PAGES: [(&str, bool); 11] = [
 ];
 
 /// `top` is the bar over it. `themes` has the names of all themes and of the one in use.
-/// With `clients`, the page about MCP is open instead of the theme editor.
+/// With `clients`, the page about MCP is open instead of the theme editor. `compared` is the
+/// theme to show next to the one in use.
 pub fn settings_screen(
     look: &Appearance,
     shades: &Shades,
@@ -39,6 +40,7 @@ pub fn settings_screen(
     themes: &(Vec<String>, String),
     editor: &Entity<ThemeEditor>,
     clients: Option<&[PairedClient]>,
+    compared: Option<(&str, &Appearance)>,
 ) -> impl IntoElement + use<> {
     let body = div()
         .flex()
@@ -47,7 +49,33 @@ pub fn settings_screen(
         .child(pages(shades, themes, clients.is_some()));
     let body = match clients {
         Some(clients) => body.child(mcp_page(clients, shades)),
-        None => body.child(editor.clone()).child(preview(look, shades)),
+        None => {
+            let title = compared.map_or("Preview", |_| themes.1.as_str());
+            let other = compared.map(|(name, look)| {
+                let shades = Shades::new(&look.colors);
+                let step = |id: &'static str, label: &'static str, by| {
+                    let editor = editor.clone();
+                    button(id, label, &shades)
+                        .debug_selector(move || id.into())
+                        .on_click(move |_, _, cx| {
+                            editor.update(cx, |editor, cx| editor.compare_next(by, cx));
+                        })
+                };
+                let steps = div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(6.))
+                    .ml_auto()
+                    .child(step("compare-previous", "‹", -1))
+                    .child(step("compare-next", "›", 1));
+                preview(look, &shades, name, Some(steps))
+                    .border_l_1()
+                    .border_color(shades.border)
+            });
+            body.child(editor.clone())
+                .child(preview(look, shades, title, None))
+                .children(other)
+        }
     };
     div()
         .debug_selector(|| "settings-screen".into())
@@ -174,7 +202,7 @@ fn pages(
 }
 
 /// Sample output in the colors of the theme.
-fn preview(look: &Appearance, shades: &Shades) -> impl IntoElement + use<> {
+fn preview(look: &Appearance, shades: &Shades, title: &str, steps: Option<Div>) -> Div {
     let line = |parts: Vec<(&'static str, Hsla)>| {
         let parts = parts
             .into_iter()
@@ -204,6 +232,8 @@ fn preview(look: &Appearance, shades: &Shades) -> impl IntoElement + use<> {
         .flex_1()
         .min_w_0()
         .overflow_hidden()
+        .bg(shades.background)
+        .text_color(shades.foreground)
         .child(
             div()
                 .flex()
@@ -214,8 +244,15 @@ fn preview(look: &Appearance, shades: &Shades) -> impl IntoElement + use<> {
                 .px(px(14.))
                 .border_b_1()
                 .border_color(shades.border)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Preview"))
-                .child(text(12.5, shades.muted, "Sample output")),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.to_owned()),
+                )
+                .child(text(12.5, shades.muted, "Sample output"))
+                .children(steps),
         )
         .child(
             div()

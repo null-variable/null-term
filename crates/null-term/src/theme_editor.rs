@@ -4,14 +4,14 @@ use crate::{
     chrome::{Shades, badge, button, main_button, not_ready, text},
     settings::{self, Settings},
 };
-use config::{Changes, Colors, READABLE, Slot, contrast};
+use config::{Appearance, Changes, Colors, READABLE, Slot, contrast};
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
     Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     canvas, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use terminal_view::{TextChanged, TextInput};
 
 const NAMES: [&str; 8] = [
@@ -44,6 +44,8 @@ pub struct ThemeEditor {
     shade_bounds: Rc<Cell<Bounds<Pixels>>>,
     hue_bounds: Rc<Cell<Bounds<Pixels>>>,
     problem: Option<SharedString>,
+    /// The theme next to the one in use, as its file has it.
+    compared: Option<(String, Arc<Appearance>)>,
 }
 
 impl ThemeEditor {
@@ -71,12 +73,54 @@ impl ThemeEditor {
             shade_bounds: Rc::default(),
             hue_bounds: Rc::default(),
             problem: None,
+            compared: None,
         };
         this.show_selected(cx);
         this
     }
 
+    pub fn compared(&self) -> Option<(String, Arc<Appearance>)> {
+        self.compared.clone()
+    }
+
+    fn toggle_compare(&mut self, cx: &mut Context<Self>) {
+        if self.compared.take().is_none() {
+            self.compare(self.name.clone(), 1, cx);
+        }
+        cx.notify();
+    }
+
+    /// Compares with the theme that many places further in the list.
+    pub fn compare_next(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some((name, _)) = self.compared.clone() {
+            self.compare(name, by, cx);
+        }
+    }
+
+    fn compare(&mut self, from: String, by: isize, cx: &mut Context<Self>) {
+        let names = settings::themes(cx).0;
+        let at = names.iter().position(|name| *name == from).unwrap_or(0);
+        self.problem = None;
+        // A theme with a mistake in its file is passed over.
+        for step in 1..=names.len() as isize {
+            let next = (at as isize + by * step).rem_euclid(names.len() as isize);
+            let name = &names[next as usize];
+            match settings::theme_look(name, cx) {
+                Ok(look) => {
+                    self.compared = Some((name.clone(), look));
+                    break;
+                }
+                Err(problem) => self.problem = Some(problem.into()),
+            }
+        }
+        cx.notify();
+    }
+
     fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some((name, _)) = self.compared.take() {
+            let look = settings::theme_look(&name, cx).ok();
+            self.compared = look.map(|look| (name, look));
+        }
         let name = settings::themes(cx).1;
         if name != self.name {
             self.name = name;
@@ -461,10 +505,13 @@ impl Render for ThemeEditor {
             .ml_auto()
             .when(!has_changes, |revert| revert.opacity(0.5))
             .on_click(cx.listener(|this, _, _, cx| this.revert(cx)));
-        let compare = not_ready(
-            button("theme-compare", "Compare Themes", shades),
-            "Comparing themes",
-        );
+        let compare = match self.compared {
+            Some(_) => "Stop Comparing",
+            None => "Compare Themes",
+        };
+        let compare = button("theme-compare", compare, shades)
+            .debug_selector(|| "theme-compare".into())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx)));
 
         div()
             .id("settings-editor")

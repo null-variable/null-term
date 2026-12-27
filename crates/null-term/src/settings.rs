@@ -9,6 +9,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -120,6 +121,15 @@ pub fn themes(cx: &App) -> (Vec<String>, String) {
 pub fn preview_theme(name: &str, cx: &mut App) {
     let dark = is_dark(cx);
     preview(|dir| config::preview_theme(dir, name, dark), cx);
+}
+
+/// How everything would look with the theme, without showing it anywhere.
+pub fn theme_look(name: &str, cx: &App) -> Result<Arc<Appearance>, String> {
+    let settings = cx.try_global::<Settings>();
+    let settings = settings.ok_or("The settings are not available")?;
+    let dark = is_dark(cx);
+    let config = config::preview_theme(&settings.dir, name, dark)?;
+    Ok(if dark { config.dark } else { config.light })
 }
 
 /// Shows the theme in use with other colors, until `end_preview` or `save_colors`.
