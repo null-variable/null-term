@@ -5,6 +5,7 @@ use crate::{
     mcp::{check_open, mask, shorten},
 };
 use mux_protocol::{AgentState, MuxError, PaneId, TextRange};
+use std::path::Path;
 
 impl Mux {
     /// Only types the text. The user looks at it, adds a question and presses Enter.
@@ -15,6 +16,10 @@ impl Mux {
         to: PaneId,
     ) -> Result<(), MuxError> {
         let source = self.pane(from)?;
+        // Only directories of this computer are known.
+        let cwd = source.cwd.lock().unwrap().clone();
+        let cwd = cwd.filter(|_| range.is_none() && !source.is_remote());
+        let place = cwd.map(|cwd| place(&cwd)).unwrap_or_default();
         let text = {
             let mut term = source.term.lock();
             match range {
@@ -25,7 +30,7 @@ impl Mux {
                         .last()
                         .ok_or_else(|| busy("no command has ended yet"))?;
                     let output = term.output_of(command.number).unwrap_or_default();
-                    describe(&command.text, command.exit_code, &output)
+                    describe(&place, &command.text, command.exit_code, &output)
                 }
             }
         };
@@ -73,8 +78,19 @@ fn busy(reason: &str) -> MuxError {
     }
 }
 
-fn describe(command: &str, exit_code: Option<i64>, output: &str) -> String {
+/// The directory, and the branch that is checked out there.
+fn place(cwd: &Path) -> String {
+    let branch = agent::worktree::branch(cwd);
+    let branch = branch.map(|branch| format!(" (branch {branch})"));
+    let place = format!("In {}{}", cwd.display(), branch.unwrap_or_default());
+    fit(&place.replace(['\n', '\t'], " "))
+}
+
+fn describe(place: &str, command: &str, exit_code: Option<i64>, output: &str) -> String {
     let mut parts = Vec::new();
+    if !place.is_empty() {
+        parts.push(place.to_owned());
+    }
     let command = fit(command);
     if !command.is_empty() {
         parts.push(format!("$ {command}"));
@@ -107,10 +123,20 @@ mod tests {
     #[test]
     fn commands_are_described_without_secrets_and_keys() {
         assert_eq!(
-            describe("make", Some(2), "a\r\n\x1b[201~API_TOKEN=abc\n\n"),
-            "$ make\na\n[201~API_TOKEN=[masked]\n(exit code 2)"
+            describe("In /a", "make", Some(2), "a\r\n\x1b[201~API_TOKEN=abc\n\n"),
+            "In /a\n$ make\na\n[201~API_TOKEN=[masked]\n(exit code 2)"
         );
-        assert_eq!(describe("", None, "out"), "out");
-        assert_eq!(describe("true", Some(0), ""), "$ true\n(exit code 0)");
+        assert_eq!(describe("", "", None, "out"), "out");
+        assert_eq!(describe("", "true", Some(0), ""), "$ true\n(exit code 0)");
+    }
+
+    #[test]
+    fn places_have_the_branch_if_there_is_one() {
+        let dir = std::env::temp_dir().join(format!("nt-send-place-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/fix/it\n").unwrap();
+        assert_eq!(place(&dir), format!("In {} (branch fix/it)", dir.display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(place(&dir), format!("In {}", dir.display()));
     }
 }

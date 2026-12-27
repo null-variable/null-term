@@ -775,6 +775,16 @@ fn the_last_command_is_typed_into_an_agent() {
     wait_for_text(&client, agent, "^[[200~$ make");
     wait_for_text(&client, agent, "broken");
 
+    let script = script.replacen("printf '", r"printf '\033]7;file:///\007", 1);
+    let from = spawn(&client, &["/bin/sh", "-c", &script]);
+    wait_for_text(&client, from, "broken");
+    let agent = open("idle", "\\033[?2004h");
+    let (range, to) = (None, agent);
+    let request = Request::SendToAgent { from, range, to };
+    assert_eq!(client.call(request).unwrap(), Response::Ok);
+    wait_for_text(&client, agent, "^[[200~In /");
+    wait_for_text(&client, agent, "(exit code 2)^[[201~");
+
     let reply = |pane, text: &str| {
         let text = text.into();
         client.call(Request::ReplyToAgent { pane, text })
