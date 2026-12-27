@@ -15,6 +15,16 @@ impl Mux {
         range: Option<TextRange>,
         to: PaneId,
     ) -> Result<(), MuxError> {
+        let text = self.text_for_agent(from, range)?;
+        self.paste_to_agent(to, &text, "")
+    }
+
+    /// The range or, without one, the last command that ended.
+    pub(crate) fn text_for_agent(
+        &self,
+        from: PaneId,
+        range: Option<TextRange>,
+    ) -> Result<String, MuxError> {
         let source = self.pane(from)?;
         // Only directories of this computer are known.
         let cwd = source.cwd.lock().unwrap().clone();
@@ -37,8 +47,7 @@ impl Mux {
         if text.is_empty() {
             return Err(busy("there is no text to send"));
         }
-
-        self.paste_to_agent(to, &text, "")
+        Ok(text)
     }
 
     /// The user wrote the text without seeing the pane, so it must not answer anything else.

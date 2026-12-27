@@ -1,5 +1,5 @@
 {
-  "protocol": 59,
+  "protocol": 60,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -625,6 +625,39 @@
             },
             "required": [
               "SendToAgent"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Answered with the text that `SendToAgent` would type.",
+            "type": "object",
+            "properties": {
+              "GetTextForAgent": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "range": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/TextRange"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "from"
+                ]
+              }
+            },
+            "required": [
+              "GetTextForAgent"
             ],
             "additionalProperties": false
           },

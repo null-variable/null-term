@@ -851,6 +851,9 @@ impl Mux {
                 self.send_to_agent(from, range, to)?;
                 Ok(Response::Ok)
             }
+            Request::GetTextForAgent { from, range } => {
+                text_response(self.text_for_agent(from, range)?)
+            }
             Request::ReplyToAgent { pane, text } => {
                 self.reply_to_agent(pane, &text)?;
                 Ok(Response::Ok)

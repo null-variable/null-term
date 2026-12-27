@@ -49,6 +49,8 @@ pub struct AgentPanel {
     /// The conversation that `list` is about.
     listed: Option<ChatId>,
     input: Entity<TextInput>,
+    /// Text from a terminal that goes along with the next message of a conversation.
+    attached: Option<(ChatId, String)>,
     /// Covers the conversation.
     review: Option<Review>,
     /// For the selected line of the review.
@@ -74,6 +76,7 @@ impl AgentPanel {
             list: ListState::new(0, ListAlignment::Bottom, px(200.)),
             listed: None,
             input: cx.new(|cx| TextInput::new("Message the agent…", cx)),
+            attached: None,
             review: None,
             comment: cx.new(|cx| TextInput::new("What should change here?", cx)),
             starting: false,
@@ -93,6 +96,19 @@ impl AgentPanel {
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
         let mut inputs = [&self.input, &self.comment].into_iter();
         inputs.any(|input| input.focus_handle(cx).is_focused(window))
+    }
+
+    /// Shows the text to the user, who adds a question and sends it.
+    pub fn attach(
+        &mut self,
+        chat: ChatId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(Some(chat), cx);
+        self.attached = Some((chat, text));
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     /// Without its text field, the panel must not keep the keyboard.
@@ -215,16 +231,30 @@ impl AgentPanel {
         let Some(chat) = self.chat(cx) else { return };
         let (chat, is_ready) = (chat.id, chat.state == ChatState::Ready);
         let text = self.input.read(cx).text().to_owned();
-        if !is_ready || text.trim().is_empty() {
+        let attached = self.attached.as_ref().filter(|(to, _)| *to == chat);
+        let attached = attached.map(|(_, text)| text.clone());
+        let parts = [Some(text.as_str()), attached.as_deref()];
+        let parts = parts
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty());
+        let message = parts.collect::<Vec<_>>().join("\n\n");
+        if !is_ready || message.is_empty() {
             return;
+        }
+        if attached.is_some() {
+            self.attached = None;
         }
         self.input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         let prompt = AcpRequest::Prompt {
             chat,
-            text: text.clone(),
+            text: message,
         };
         self.request(prompt, cx, move |this, result, cx| {
+            if result.is_err() && this.attached.is_none() {
+                this.attached = attached.map(|text| (chat, text));
+            }
             // The user gets the text back, unless there is a new one.
             if result.is_err() && this.input.read(cx).text().is_empty() {
                 this.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -361,6 +391,36 @@ impl AgentPanel {
                 .into_any_element()
         });
         let plan = (!chat.plan.is_empty()).then(|| show_plan(&chat.plan, shades));
+        let attached = self.attached.as_ref().filter(|(to, _)| *to == id);
+        let attached = attached.map(|(_, text)| {
+            card(shades)
+                .id("agent-attached")
+                .debug_selector(|| "agent-attached".into())
+                .flex_none()
+                .mx(px(14.))
+                .mb(px(8.))
+                .child(
+                    row()
+                        .child(aside("Goes along with your message", shades.muted))
+                        .child(
+                            small(button("agent-detach", "Remove", shades))
+                                .debug_selector(|| "agent-detach".into())
+                                .ml_auto()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.attached = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("agent-attached-text")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .text_size(px(11.5))
+                        .child(text.clone()),
+                )
+        });
         let bottom = match &chat.state {
             ChatState::Failed(reason) => div()
                 .debug_selector(|| "agent-failed".into())
@@ -399,6 +459,7 @@ impl AgentPanel {
             .min_h_0()
             .child(div().flex_1().min_h_0().child(entries.size_full()))
             .children(plan)
+            .children(attached)
             .child(
                 div()
                     .flex_none()

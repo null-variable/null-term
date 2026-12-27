@@ -42,9 +42,9 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AgentState, Direction, Event, FORWARD_HOST, GridSize, MuxError, PairedClient, PaneId,
-    QUICK_WINDOW, RecordingRequest, Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId,
-    WindowMode, WindowState,
+    AgentState, ChatId, ChatState, Direction, Event, FORWARD_HOST, GridSize, MuxError,
+    PairedClient, PaneId, QUICK_WINDOW, RecordingRequest, Request, Response, SpawnTarget, SplitDir,
+    Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{
     collections::HashMap,
@@ -194,7 +194,15 @@ struct ExportRecording(PathBuf);
 /// Sends the selection or the last command of the focused pane to the agent in this one.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
-struct SendTo(PaneId);
+struct SendTo(Receiver);
+
+/// Where an agent gets text.
+#[derive(Clone, Copy, PartialEq)]
+enum Receiver {
+    Pane(PaneId),
+    /// A conversation in the Agent Panel.
+    Chat(ChatId),
+}
 
 /// Drags one of the tab's dividers.
 struct DividerDrag {
@@ -253,7 +261,7 @@ pub struct Workspace {
     panes: HashMap<PaneId, PaneView>,
     broadcast: Option<Broadcast>,
     /// The agent that was last sent something.
-    last_agent: Option<PaneId>,
+    last_agent: Option<Receiver>,
     /// A pane this window opened, whose layout has not arrived yet.
     opening: Option<PaneId>,
     disconnected: bool,
@@ -2206,9 +2214,20 @@ impl Workspace {
                 let name = agent.app.as_ref().unwrap_or(&program.name);
                 let place = program.cwd.as_deref().map(short_path);
                 let place = place.map(|place| format!(" in {place}"));
-                Some((id, format!("{name}{}", place.unwrap_or_default())))
+                let title = format!("{name}{}", place.unwrap_or_default());
+                Some((Receiver::Pane(id), title))
             })
             .collect();
+        let chats = crate::chats::all(cx).iter();
+        let chats = chats.filter(|chat| !matches!(chat.state, ChatState::Failed(_)));
+        agents.extend(chats.map(|chat| {
+            let title = format!(
+                "{} in the Agent Panel, {}",
+                chat.name,
+                short_path(&chat.root)
+            );
+            (Receiver::Chat(chat.id), title)
+        }));
         agents.sort_by_key(|(id, _)| Some(*id) != self.last_agent);
         match &agents[..] {
             [] => {
@@ -2233,24 +2252,37 @@ impl Workspace {
         }
     }
 
-    fn send_to(&mut self, to: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_to(&mut self, to: Receiver, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.focused_pane() else {
             return;
         };
         let view = self.panes.get(&from).map(|pane| pane.view.read(cx));
         let range = view.and_then(|view| view.selected());
         let (reply, response) = oneshot::channel();
-        self.client
-            .request(Request::SendToAgent { from, range, to }, move |result| {
-                let _ = reply.send(result);
-            });
+        let request = match to {
+            Receiver::Pane(to) => Request::SendToAgent { from, range, to },
+            Receiver::Chat(_) => Request::GetTextForAgent { from, range },
+        };
+        self.client.request(request, move |result| {
+            let _ = reply.send(result);
+        });
         cx.spawn_in(window, async move |this, cx| {
             // Without an answer the mux is gone, which arrives as an event.
             let Ok(result) = response.await else { return };
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
+                Ok(response) => {
                     this.last_agent = Some(to);
-                    this.reveal(to, window, cx);
+                    match (to, response) {
+                        (Receiver::Chat(chat), Response::Text(text)) => {
+                            this.show_panel(Some(Panel::Agent), cx);
+                            this.agent_panel
+                                .update(cx, |panel, cx| panel.attach(chat, text, window, cx));
+                        }
+                        (Receiver::Pane(pane), _) => {
+                            this.reveal(pane, window, cx);
+                        }
+                        _ => {}
+                    }
                 }
                 Err(error) => {
                     let title = "Could not send to the agent";
@@ -6286,6 +6318,44 @@ for line in sys.stdin:
         click("panel-files", cx);
         assert!(!is_typing(cx));
         click("panel-agent", cx);
+
+        // The last command goes along with a message, once the user has seen it.
+        let from = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+        let data = r#"exec sh -c "printf '\033]133;A\007> \033]133;B\007x\r\n\033]133;C;cmdline_url=make\007broken\r\n\033]133;D;2\007\033]133;A\007> \033]133;B\007'; exec cat""#;
+        let data = format!("{data}\r").into_bytes();
+        client.call(Request::Input { pane: from, data }).unwrap();
+        let begin = Instant::now();
+        while !workspace.read_with(cx, |this, _| {
+            matches!(this.panes[&from].last_command, Some((Some(2), _)))
+        }) {
+            assert!(begin.elapsed() < PATIENCE, "the command did not end");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        cx.dispatch_action(SendToAgent);
+        wait("agent-attached", true, cx);
+        click("agent-detach", cx);
+        wait("agent-attached", false, cx);
+        cx.dispatch_action(SendToAgent);
+        wait("agent-attached", true, cx);
+        assert!(is_typing(cx));
+        cx.simulate_input("why");
+        cx.simulate_keystrokes("enter");
+        wait("agent-attached", false, cx);
+        let begin = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let chat = cx.update(|_, cx| crate::chats::all(cx)[0].clone());
+            let is_sent = chat.entries.iter().any(|entry| {
+                matches!(entry, ChatEntry::User(text) if text.starts_with("why\n\n")
+                    && text.contains("$ make") && text.ends_with("(exit code 2)"))
+            });
+            if is_sent && chat.state == ChatState::Ready {
+                break;
+            }
+            assert!(begin.elapsed() < PATIENCE, "{chat:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
 
         click("agent-input", cx);
         cx.simulate_input("quit");

@@ -131,7 +131,7 @@ While another app is in front, the system notifies you about agents that need yo
 
 ## Agents
 
-`Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, directory and Git branch, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.
+`Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, directory and Git branch, into an agent in the same window. For a conversation in the Agent Panel, the text is shown above the message field, and goes along with your next message unless you remove it. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.
 
 When an agent asks for permission while another app is in front, the system notification has buttons to allow it once or deny it. Requests that are too long to show in full, or that need a decision every time, can only be allowed in the app. On macOS, the notification of an agent that is done or needs input also has a Reply button, which sends your message to the agent.
 

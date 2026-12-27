@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 59;
-pub const MIN_PROTOCOL: u16 = 59;
+pub const PROTOCOL: u16 = 60;
+pub const MIN_PROTOCOL: u16 = 60;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -155,6 +155,11 @@ pub enum Request {
         /// Without it, the last command that ended, with its output.
         range: Option<TextRange>,
         to: PaneId,
+    },
+    /// Answered with the text that `SendToAgent` would type.
+    GetTextForAgent {
+        from: PaneId,
+        range: Option<TextRange>,
     },
     /// Types the user's answer into the agent in a pane and submits it. Fails if no agent is ready
     /// for text there.
