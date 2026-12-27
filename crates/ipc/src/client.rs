@@ -256,6 +256,7 @@ mod tests {
             entries: vec![ChatEntry::Agent("Hello".into())],
             plan: Vec::new(),
             usage: None,
+            session: None,
         };
         let change = ChatChange::Text {
             index: 0,

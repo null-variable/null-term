@@ -18,7 +18,12 @@ pub enum AcpRequest {
         cmd: Vec<String>,
         /// The only directory whose files the agent gets through the mux.
         root: PathBuf,
+        /// Goes on with this session of the agent instead of a new one.
+        session: Option<String>,
     },
+    /// Asks a new agent for its earlier sessions in `root`. Answered with `Response::Sessions`,
+    /// and other requests are answered in the meantime.
+    Sessions { cmd: Vec<String>, root: PathBuf },
     /// Fails while the agent is still busy with the last one.
     Prompt { chat: ChatId, text: String },
     /// Stops the agent's turn, but not the conversation.
@@ -33,6 +38,15 @@ pub enum AcpRequest {
         cmd: Vec<String>,
         text: String,
     },
+}
+
+/// An earlier conversation that an agent can go on with, also one from its terminal interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct AgentSession {
+    pub id: String,
+    /// Empty if the agent has none.
+    pub title: String,
 }
 
 /// A shell command from an agent. It must never run unseen.
@@ -62,6 +76,8 @@ pub struct Chat {
     pub name: String,
     pub root: PathBuf,
     pub state: ChatState,
+    /// What the agent calls the conversation, once it has begun.
+    pub session: Option<String>,
     /// Oldest first.
     pub entries: Vec<ChatEntry>,
     pub plan: Vec<PlanStep>,
@@ -75,6 +91,7 @@ impl Chat {
         match change {
             ChatChange::Opened(chat) => *self = chat,
             ChatChange::State(state) => self.state = state,
+            ChatChange::Session(session) => self.session = Some(session),
             ChatChange::Entry { index, entry } => match self.entries.get_mut(index as usize) {
                 Some(old) => *old = entry,
                 None => self.entries.push(entry),
@@ -171,6 +188,7 @@ pub enum ChatChange {
     /// Replaces all that is known about the conversation, if it is not a new one.
     Opened(Chat),
     State(ChatState),
+    Session(String),
     /// Replaces the entry at `index`, or adds it if it is the next one.
     Entry {
         index: u32,

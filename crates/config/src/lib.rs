@@ -922,11 +922,19 @@ pub struct AcpAgent {
     /// The program and its arguments. It must speak the Agent Client Protocol on its standard
     /// input and output.
     pub command: Vec<String>,
+    /// The shell command that goes on with a conversation in a terminal, such as
+    /// `claude --resume {{session}}`.
+    pub resume: Option<String>,
 }
 
 fn check_acp_agents(agents: &[AcpAgent]) -> Result<(), String> {
     let mut names = std::collections::HashSet::new();
-    for AcpAgent { name, command } in agents {
+    for AcpAgent {
+        name,
+        command,
+        resume,
+    } in agents
+    {
         if name.trim().is_empty() || !names.insert(name) {
             return Err(format!(
                 "{FILE}: every ACP agent needs a name of its own, unlike \"{name}\""
@@ -936,6 +944,13 @@ fn check_acp_agents(agents: &[AcpAgent]) -> Result<(), String> {
         if !has_program || command.iter().any(|arg| arg.contains('\0')) {
             return Err(format!(
                 "{FILE}: the command of the ACP agent \"{name}\" must start with a program"
+            ));
+        }
+        let is_wrong =
+            |resume: &String| !resume.contains("{{session}}") || resume.contains(char::is_control);
+        if resume.as_ref().is_some_and(is_wrong) {
+            return Err(format!(
+                "{FILE}: `resume` of the ACP agent \"{name}\" must be one line with {{{{session}}}}"
             ));
         }
     }
@@ -2186,6 +2201,7 @@ mod tests {
             "[[acp_agents]]\nname = ''\ncommand = ['a']".into(),
             "[[acp_agents]]\nname = 'a'\ncommand = []".into(),
             "[[acp_agents]]\nname = 'a'\ncommand = ['']".into(),
+            format!("{text}\nresume = 'gemini --resume'"),
         ] {
             assert!(resolve(&wrong, Path::new("")).is_err(), "{wrong}");
         }

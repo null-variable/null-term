@@ -63,6 +63,8 @@ command = ["gemini", "--acp"]
 
 A new conversation works in the repository or directory of the focused pane. It goes on while the GUI restarts.
 
+`Earlier…` lists the conversations that the agent had in that directory, if it can go on with them. End the agent in its terminal before you go on with its conversation in the panel. For the way back, add the shell command that resumes a conversation to the agent, such as `resume = "claude --resume {{session}}"`. `Terminal` then ends the conversation in the panel and runs that command in a new tab.
+
 On macOS and Linux, commands of the agent run in new tabs, where you can watch and type. null-term asks before each one, unless you allow them for the session. Commands such as `rm -rf` are asked about every time. The tab of a finished command stays until the agent runs the next one.
 
 `Review` shows what changed in the repository since the last commit. Click a line to comment on it, and send all comments to the agent at once. This needs `git`.

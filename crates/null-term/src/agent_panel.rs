@@ -19,8 +19,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AcpRequest, Chat, ChatEntry, ChatId, ChatState, PlanState, PlanStep, Request, Response,
-    ToolState, ToolUse,
+    AcpRequest, AgentSession, Chat, ChatEntry, ChatId, ChatState, PlanState, PlanStep, Request,
+    Response, ToolState, ToolUse,
 };
 use std::{path::PathBuf, sync::Arc};
 use terminal_view::TextInput;
@@ -31,6 +31,12 @@ const MAX_FILES: usize = 3;
 
 /// The user is done typing here.
 pub struct LeavePanel;
+
+/// A conversation goes on in a terminal, with this shell command.
+pub struct ResumeInTerminal {
+    pub root: PathBuf,
+    pub command: String,
+}
 
 pub struct AgentPanel {
     client: Arc<Client>,
@@ -49,10 +55,13 @@ pub struct AgentPanel {
     comment: Entity<TextInput>,
     /// While the mux starts an agent.
     starting: bool,
+    /// The earlier sessions of an agent in `root`, once the user asks for them.
+    earlier: Option<(AcpAgent, Vec<AgentSession>)>,
     problem: Option<SharedString>,
 }
 
 impl EventEmitter<LeavePanel> for AgentPanel {}
+impl EventEmitter<ResumeInTerminal> for AgentPanel {}
 
 impl AgentPanel {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
@@ -68,6 +77,7 @@ impl AgentPanel {
             review: None,
             comment: cx.new(|cx| TextInput::new("What should change here?", cx)),
             starting: false,
+            earlier: None,
             problem: None,
         }
     }
@@ -75,6 +85,7 @@ impl AgentPanel {
     pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.root != root {
             self.root = root;
+            self.earlier = None;
             cx.notify();
         }
     }
@@ -135,7 +146,47 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn start(&mut self, agent: &AcpAgent, cx: &mut Context<Self>) {
+    fn find_earlier(&mut self, agent: AcpAgent, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|_| !self.starting) else {
+            return;
+        };
+        self.starting = true;
+        self.problem = None;
+        self.earlier = None;
+        let request = AcpRequest::Sessions {
+            cmd: agent.command.clone(),
+            root: root.clone(),
+        };
+        self.request(request, cx, move |this, result, _| {
+            this.starting = false;
+            match result {
+                // The user may have gone elsewhere in the meantime.
+                Ok(Response::Sessions(sessions)) if this.root.as_ref() == Some(&root) => {
+                    this.earlier = Some((agent, sessions));
+                }
+                other => this.check(other),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Ends the conversation here first, as two agents must not write to one session.
+    fn move_to_terminal(
+        &mut self,
+        chat: ChatId,
+        root: PathBuf,
+        command: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.request(AcpRequest::Close { chat }, cx, |this, result, cx| {
+            if result.is_ok() {
+                cx.emit(ResumeInTerminal { root, command });
+            }
+            this.check(result);
+        });
+    }
+
+    fn start(&mut self, agent: &AcpAgent, session: Option<String>, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone().filter(|_| !self.starting) else {
             return;
         };
@@ -145,11 +196,15 @@ impl AgentPanel {
             name: agent.name.clone(),
             cmd: agent.command.clone(),
             root,
+            session,
         };
         self.request(request, cx, |this, result, _| {
             this.starting = false;
             match result {
-                Ok(Response::Chat(chat)) => this.shown = Some(chat),
+                Ok(Response::Chat(chat)) => {
+                    this.shown = Some(chat);
+                    this.earlier = None;
+                }
                 other => this.check(other),
             }
         });
@@ -232,15 +287,51 @@ impl AgentPanel {
         let can_start = self.root.is_some() && !self.starting;
         let agents = agents.into_iter().enumerate().filter(|_| can_start);
         let agents = agents.map(|(index, agent)| {
-            button(
+            let known = agent.clone();
+            let new = button(
                 ("agent-start", index),
                 format!("New {} Conversation", agent.name),
                 shades,
             )
             .debug_selector(move || format!("agent-start-{index}"))
-            .on_click(cx.listener(move |this, _, _, cx| this.start(&agent, cx)))
+            .flex_1()
+            .on_click(cx.listener(move |this, _, _, cx| this.start(&agent, None, cx)));
+            let earlier = button(("agent-earlier", index), "Earlier…", shades)
+                .debug_selector(move || format!("agent-earlier-{index}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.find_earlier(known.clone(), cx)));
+            row().child(new).child(earlier)
         });
         let agents: Vec<_> = agents.collect();
+        let earlier = self.earlier.as_ref().filter(|_| can_start);
+        let earlier = earlier.map(|(agent, sessions)| {
+            let title = if sessions.is_empty() {
+                format!("{} has no conversation to go on with here.", agent.name)
+            } else {
+                format!("Earlier with {}", agent.name)
+            };
+            let sessions = sessions.iter().enumerate().map(|(index, session)| {
+                let (agent, id) = (agent.clone(), session.id.clone());
+                let title = match session.title.trim() {
+                    "" => &session.id,
+                    title => title,
+                };
+                card(shades)
+                    .id(("agent-session", index))
+                    .debug_selector(move || format!("agent-session-{index}"))
+                    .cursor_pointer()
+                    .child(div().min_w_0().truncate().child(title.to_owned()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.start(&agent, Some(id.clone()), cx);
+                    }))
+            });
+            let sessions: Vec<_> = sessions.collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().text_color(shades.muted).child(title))
+                .children(sessions)
+        });
         div()
             .flex()
             .flex_col()
@@ -249,6 +340,7 @@ impl AgentPanel {
             .children(open)
             .child(div().text_color(shades.muted).child(hint))
             .children(agents)
+            .children(earlier)
     }
 
     fn conversation(&mut self, chat: &Chat, shades: &Shades, cx: &mut Context<Self>) -> Div {
@@ -340,6 +432,14 @@ impl AgentPanel {
             );
             text(11., shades.muted, label)
         });
+        let terminal = resume_command(chat, settings::acp_agents(cx)).map(|command| {
+            let root = chat.root.clone();
+            small(button("agent-terminal", "Terminal", shades))
+                .debug_selector(|| "agent-terminal".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.move_to_terminal(id, root.clone(), command.clone(), cx);
+                }))
+        });
         panel_header(shades)
             .child(
                 small(button("agent-back", "‹", shades))
@@ -353,6 +453,7 @@ impl AgentPanel {
                     .flex_none()
                     .ml_auto()
                     .children(usage)
+                    .children(terminal)
                     .child(
                         small(button("agent-review", "Review", shades))
                             .debug_selector(|| "agent-review".into())
@@ -405,6 +506,20 @@ impl Render for AgentPanel {
             .child(content)
             .children(problem)
     }
+}
+
+/// `None` while the agent is busy, or if it is not known how to go on in a terminal.
+fn resume_command(chat: &Chat, agents: &[AcpAgent]) -> Option<String> {
+    let session = chat.session.as_deref()?;
+    // It comes from the agent and becomes part of a shell command.
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let is_safe =
+        session.starts_with(|c: char| c.is_ascii_alphanumeric()) && session.chars().all(is_plain);
+    if chat.state != ChatState::Ready || !is_safe {
+        return None;
+    }
+    let agent = agents.iter().find(|agent| agent.name == chat.name)?;
+    Some(agent.resume.as_ref()?.replace("{{session}}", session))
 }
 
 fn small(button: Stateful<Div>) -> Stateful<Div> {

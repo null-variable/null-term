@@ -522,9 +522,9 @@ impl Mux {
                     });
                     continue;
                 }
-                Request::Acp(AcpRequest::Suggest { pane, cmd, text })
-                    if role == ClientRole::Gui =>
-                {
+                Request::Acp(
+                    request @ (AcpRequest::Suggest { .. } | AcpRequest::Sessions { .. }),
+                ) if role == ClientRole::Gui => {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build();
@@ -534,7 +534,7 @@ impl Mux {
                             let left = left.clone();
                             // Waits for the agent, and for nobody once the client is gone.
                             thread::spawn(move || {
-                                let asking = left.run_until_cancelled(mux.suggest(pane, cmd, text));
+                                let asking = left.run_until_cancelled(mux.ask_agent(request));
                                 if let Some(body) = runtime.block_on(asking) {
                                     let _ = outgoing.send(Envelope::Response { id, body });
                                 }

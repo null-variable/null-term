@@ -6,8 +6,8 @@ mod acp;
 mod layout;
 
 pub use acp::{
-    AcpRequest, Chat, ChatChange, ChatEntry, ChatId, ChatState, ChatUsage, PlanState, PlanStep,
-    Risk, Suggestion, ToolState, ToolUse,
+    AcpRequest, AgentSession, Chat, ChatChange, ChatEntry, ChatId, ChatState, ChatUsage, PlanState,
+    PlanStep, Risk, Suggestion, ToolState, ToolUse,
 };
 pub use layout::{
     QUICK_WINDOW, SplitDir, SplitTree, Tab, TabId, WindowId, WindowMode, WindowState,
@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 45;
-pub const MIN_PROTOCOL: u16 = 45;
+pub const PROTOCOL: u16 = 46;
+pub const MIN_PROTOCOL: u16 = 46;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -339,6 +339,8 @@ pub enum Response {
     Pairs(Vec<PairedClient>),
     /// Best first. Empty if the agent knows none.
     Suggestions(Vec<Suggestion>),
+    /// As the agent orders them. Empty if it cannot go on with any.
+    Sessions(Vec<AgentSession>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

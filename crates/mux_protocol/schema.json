@@ -1,5 +1,5 @@
 {
-  "protocol": 45,
+  "protocol": 46,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1759,6 +1759,13 @@
                   "root": {
                     "description": "The only directory whose files the agent gets through the mux.",
                     "type": "string"
+                  },
+                  "session": {
+                    "description": "Goes on with this session of the agent instead of a new one.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -1770,6 +1777,34 @@
             },
             "required": [
               "Start"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Asks a new agent for its earlier sessions in `root`. Answered with `Response::Sessions`,\nand other requests are answered in the meantime.",
+            "type": "object",
+            "properties": {
+              "Sessions": {
+                "type": "object",
+                "properties": {
+                  "cmd": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "root": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "cmd",
+                  "root"
+                ]
+              }
+            },
+            "required": [
+              "Sessions"
             ],
             "additionalProperties": false
           },
@@ -2169,6 +2204,22 @@
               "Suggestions"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "As the agent orders them. Empty if it cannot go on with any.",
+            "type": "object",
+            "properties": {
+              "Sessions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/AgentSession"
+                }
+              }
+            },
+            "required": [
+              "Sessions"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -2523,6 +2574,13 @@
           },
           "state": {
             "$ref": "#/$defs/ChatState"
+          },
+          "session": {
+            "description": "What the agent calls the conversation, once it has begun.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "entries": {
             "description": "Oldest first.",
@@ -3268,6 +3326,23 @@
           }
         ]
       },
+      "AgentSession": {
+        "description": "An earlier conversation that an agent can go on with, also one from its terminal interface.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "description": "Empty if the agent has none.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ]
+      },
       "MuxError": {
         "oneOf": [
           {
@@ -3962,6 +4037,18 @@
             },
             "required": [
               "State"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Session"
             ],
             "additionalProperties": false
           },

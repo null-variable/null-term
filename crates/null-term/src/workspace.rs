@@ -7,7 +7,7 @@ mod status_menu;
 pub use bars::short_path;
 
 use crate::{
-    agent_panel::{AgentPanel, LeavePanel},
+    agent_panel::{AgentPanel, LeavePanel, ResumeInTerminal},
     chrome::{NotReady, Shades, button, main_button, text},
     file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
@@ -372,6 +372,14 @@ impl Workspace {
                 if panel.read(cx).is_typing(window, cx) {
                     this.show_active(window, cx);
                 }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &agent_panel,
+            window,
+            |this, _, resumed: &ResumeInTerminal, window, cx| {
+                this.run_in(Some(resumed.root.clone()), &resumed.command, window, cx);
             },
         )
         .detach();
@@ -5122,7 +5130,13 @@ for line in sys.stdin:
     message = json.loads(line)
     method = message.get("method")
     if method == "initialize":
-        send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+        can = {"loadSession": True, "sessionCapabilities": {"list": {}}}
+        send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": can})
+    elif method == "session/list":
+        session = {"sessionId": "s", "cwd": message["params"]["cwd"], "title": "Old work"}
+        send(id=message["id"], result={"sessions": [session]})
+    elif method == "session/load":
+        send(id=message["id"], result={})
     elif method == "session/new":
         send(id=message["id"], result={"sessionId": "s"})
     elif method == "session/prompt":
@@ -5144,7 +5158,8 @@ for line in sys.stdin:
         let script = dir.join("agent.py");
         std::fs::write(&script, ECHO_AGENT).unwrap();
         let config = format!(
-            "[[acp_agents]]\nname = 'Echo'\ncommand = ['python3', '{}']",
+            "[[acp_agents]]\nname = 'Echo'\ncommand = ['python3', '{}']\n\
+             resume = 'echo again-{{{{session}}}}'",
             script.display()
         );
         std::fs::write(dir.join("config.toml"), config).unwrap();
@@ -5212,6 +5227,27 @@ for line in sys.stdin:
         assert!(!is_typing(cx));
         click("agent-close", cx);
         wait("agent-start-0", true, cx);
+        assert!(cx.update(|_, cx| crate::chats::all(cx).is_empty()));
+
+        // An earlier session goes on here, and then in a terminal.
+        click("agent-earlier-0", cx);
+        click("agent-session-0", cx);
+        wait("agent-send", true, cx);
+        let old: Vec<_> = workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
+        click("agent-terminal", cx);
+        let begin = Instant::now();
+        let pane = loop {
+            cx.run_until_parked();
+            let new = workspace.read_with(cx, |this, _| {
+                this.panes.keys().copied().find(|pane| !old.contains(pane))
+            });
+            if let Some(pane) = new {
+                break pane;
+            }
+            assert!(begin.elapsed() < PATIENCE, "no terminal opens");
+            thread::sleep(Duration::from_millis(10));
+        };
+        wait_for_text(&client, pane, "again-s", cx);
         assert!(cx.update(|_, cx| crate::chats::all(cx).is_empty()));
 
         client.call(Request::Shutdown).unwrap();

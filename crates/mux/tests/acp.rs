@@ -47,7 +47,20 @@ while True:
     message = receive()
     method, reason = message.get("method"), "end_turn"
     if method == "initialize":
-        send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
+        can = {"loadSession": True, "sessionCapabilities": {"list": {}}}
+        can = {} if "forgetful" in sys.argv else can
+        send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": can})
+        continue
+    if method == "session/list":
+        here = {"sessionId": "s", "cwd": message["params"]["cwd"], "title": "Old\nwork"}
+        other = {"sessionId": "o", "cwd": "/", "title": "Elsewhere"}
+        send(id=message["id"], result={"sessions": [here, other]})
+        continue
+    if method == "session/load":
+        assert message["params"]["sessionId"] == "s"
+        update("user_message_chunk", content={"type": "text", "text": "before"})
+        say("answer")
+        send(id=message["id"], result={})
         continue
     if method == "session/new":
         send(id=message["id"], result={"sessionId": "s"})
@@ -143,10 +156,20 @@ fn attach(socket: &Path) -> (Client, Receiver<Event>) {
 }
 
 fn open(client: &Client, root: &Path, cmd: &[&str]) -> io::Result<ChatId> {
+    open_session(client, root, cmd, None)
+}
+
+fn open_session(
+    client: &Client,
+    root: &Path,
+    cmd: &[&str],
+    session: Option<&str>,
+) -> io::Result<ChatId> {
     let request = AcpRequest::Start {
         name: "Test".into(),
         cmd: cmd.iter().map(|arg| arg.to_string()).collect(),
         root: root.into(),
+        session: session.map(Into::into),
     };
     client
         .call(Request::Acp(request))
@@ -262,6 +285,51 @@ fn a_turn_is_shown_alike_to_every_client() {
     let chat = panel.chat.id;
     panel.call(AcpRequest::Close { chat }).unwrap();
     assert!(chats(&other).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_earlier_session_goes_on() {
+    let (socket, root) = start("resume");
+    let (client, _events) = attach(&socket);
+    let sessions = |cmd: &[&str]| {
+        let cmd = cmd.iter().map(|arg| arg.to_string()).collect();
+        let root = root.clone();
+        match client.call(Request::Acp(AcpRequest::Sessions { cmd, root })) {
+            Ok(Response::Sessions(sessions)) => sessions,
+            other => panic!("{other:?}"),
+        }
+    };
+    let agent = ["python3", "-c", AGENT];
+    let forgetful = ["python3", "-c", AGENT, "forgetful"];
+    let found = sessions(&agent);
+    assert_eq!(found.len(), 1);
+    assert_eq!((&*found[0].id, &*found[0].title), ("s", "Old work"));
+    assert!(sessions(&forgetful).is_empty());
+
+    let wait = |id: ChatId| {
+        let begin = Instant::now();
+        loop {
+            let chat = chats(&client).into_iter().find(|chat| chat.id == id);
+            let chat = chat.unwrap();
+            if chat.state != ChatState::Starting {
+                return chat;
+            }
+            assert!(begin.elapsed() < PATIENCE, "{chat:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let chat = wait(open_session(&client, &root, &agent, Some("s")).unwrap());
+    assert_eq!(chat.state, ChatState::Ready);
+    assert_eq!(chat.session.as_deref(), Some("s"));
+    assert_eq!(
+        chat.entries,
+        [ChatEntry::User("before".into()), said("answer")]
+    );
+    let chat = wait(open_session(&client, &root, &forgetful, Some("s")).unwrap());
+    assert!(matches!(chat.state, ChatState::Failed(_)), "{chat:?}");
+
+    client.call(Request::Shutdown).unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -1,5 +1,6 @@
 //! Conversations with agents over the Agent Client Protocol.
 
+mod sessions;
 mod suggest;
 mod terminal;
 
@@ -17,14 +18,14 @@ use agent_client_protocol::{
         schema::{
             CancelNotification, ClientCapabilities, ContentBlock, ContentChunk,
             CreateTerminalRequest, CreateTerminalResponse, FileSystemCapabilities, Implementation,
-            InitializeRequest, KillTerminalRequest, KillTerminalResponse, NewSessionRequest,
-            PermissionOptionKind, PlanEntryStatus, PromptRequest, ReadTextFileRequest,
-            ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
-            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-            SelectedPermissionOutcome, SessionNotification, SessionUpdate, StopReason,
-            TerminalOutputRequest, TextContent, ToolCallLocation, ToolCallStatus,
-            WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
-            WriteTextFileResponse,
+            InitializeRequest, KillTerminalRequest, KillTerminalResponse, LoadSessionRequest,
+            NewSessionRequest, PermissionOptionKind, PlanEntryStatus, PromptRequest,
+            ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest,
+            ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest,
+            RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionNotification,
+            SessionUpdate, StopReason, TerminalOutputRequest, TextContent, ToolCallLocation,
+            ToolCallStatus, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
+            WriteTextFileRequest, WriteTextFileResponse,
         },
     },
 };
@@ -190,6 +191,10 @@ impl State {
 
     fn update_chat(&mut self, id: ChatId, update: SessionUpdate) {
         match update {
+            // Later on, the prompts are known already.
+            SessionUpdate::UserMessageChunk(chunk) if self.is_starting(id) => {
+                self.add_text(id, chunk, ChatEntry::User);
+            }
             SessionUpdate::AgentMessageChunk(chunk) => self.add_text(id, chunk, ChatEntry::Agent),
             SessionUpdate::AgentThoughtChunk(chunk) => self.add_text(id, chunk, ChatEntry::Thought),
             SessionUpdate::ToolCall(call) => {
@@ -233,6 +238,11 @@ impl State {
         }
     }
 
+    fn is_starting(&self, id: ChatId) -> bool {
+        let open = self.chats.0.get(&id);
+        open.is_some_and(|open| open.chat.state == ChatState::Starting)
+    }
+
     /// Nobody waits for the answers any more.
     fn end_chat_requests(&mut self, id: ChatId) {
         let error = MuxError::Denied {
@@ -245,7 +255,12 @@ impl State {
 impl Mux {
     pub fn handle_acp(self: &Arc<Self>, request: AcpRequest) -> Result<Response, MuxError> {
         match request {
-            AcpRequest::Start { name, cmd, root } => self.start_chat(name, cmd, root),
+            AcpRequest::Start {
+                name,
+                cmd,
+                root,
+                session,
+            } => self.start_chat(name, cmd, root, session),
             AcpRequest::Prompt { chat, text } => {
                 if text.trim().is_empty() {
                     return Err(invalid("text", "is empty"));
@@ -285,7 +300,9 @@ impl Mux {
                 state.broadcast(Event::ChatChanged { chat, change });
                 Ok(Response::Ok)
             }
-            AcpRequest::Suggest { .. } => unreachable!("answered in `serve_client`"),
+            AcpRequest::Suggest { .. } | AcpRequest::Sessions { .. } => {
+                unreachable!("answered in `serve_client`")
+            }
         }
     }
 
@@ -294,6 +311,7 @@ impl Mux {
         name: String,
         cmd: Vec<String>,
         root: PathBuf,
+        session: Option<String>,
     ) -> Result<Response, MuxError> {
         let agent = agent_of(&cmd)?;
         if !root.is_absolute() || !root.is_dir() {
@@ -319,6 +337,7 @@ impl Mux {
             name: line(&name),
             root: root.clone(),
             state: ChatState::Starting,
+            session: None,
             entries: Vec::new(),
             plan: Vec::new(),
             usage: None,
@@ -326,7 +345,7 @@ impl Mux {
         let thread = {
             let (mux, closed) = (self.clone(), closed.clone());
             thread::spawn(move || {
-                let talk = mux.clone().talk(id, agent, root, received);
+                let talk = mux.clone().talk(id, agent, root, session, received);
                 // Without a result, it was closed and is not in the state any more.
                 let Some(result) = runtime.block_on(closed.run_until_cancelled(talk)) else {
                     return;
@@ -361,6 +380,7 @@ impl Mux {
         id: ChatId,
         agent: AcpAgent,
         root: PathBuf,
+        session: Option<String>,
         mut orders: UnboundedReceiver<Order>,
     ) -> Result<(), Error> {
         let (updated, asked, read, written) =
@@ -493,9 +513,23 @@ impl Mux {
                     // The arguments of commands are quoted for POSIX shells.
                     .client_capabilities(ClientCapabilities::new().fs(files).terminal(cfg!(unix)))
                     .client_info(Implementation::new("null-term", env!("CARGO_PKG_VERSION")));
-                cx.send_request(hello).block_task().await?;
-                let session = cx.send_request(NewSessionRequest::new(root));
-                let session = session.block_task().await?.session_id;
+                let hello = cx.send_request(hello).block_task().await?;
+                let session = match session {
+                    Some(_) if !hello.agent_capabilities.load_session => {
+                        return Err(refusal(&"the agent cannot go on with a session"));
+                    }
+                    Some(session) => {
+                        let session = SessionId::new(session);
+                        let load = LoadSessionRequest::new(session.clone(), root);
+                        cx.send_request(load).block_task().await?;
+                        session
+                    }
+                    None => {
+                        let session = cx.send_request(NewSessionRequest::new(root));
+                        session.block_task().await?.session_id
+                    }
+                };
+                self.change_chat(id, ChatChange::Session(session.to_string()));
                 self.change_chat(id, ChatChange::State(ChatState::Ready));
 
                 loop {
