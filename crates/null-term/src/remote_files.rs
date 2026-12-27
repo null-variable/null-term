@@ -427,6 +427,38 @@ impl RemoteFiles {
         });
     }
 
+    /// Copies again what found another file in its place.
+    fn overwrite(&mut self, old: Transfer, cx: &mut Context<Self>) {
+        transfers::dismiss(old.id, cx);
+        self.copy(old.remote, old.direction, old.local, old.path, true, cx);
+    }
+
+    /// Copies again under a name that is free, as far as is known here.
+    fn keep_both(&mut self, old: Transfer, cx: &mut Context<Self>) {
+        let (mut local, mut path) = (old.local, old.path);
+        match old.direction {
+            Direction::Download => {
+                let name = local.file_name().unwrap_or_default().to_string_lossy();
+                let name = free_name(&name, |name| local.with_file_name(name).exists());
+                local.set_file_name(name);
+            }
+            Direction::Upload => {
+                let (dir, name) = path.rsplit_once('/').unwrap_or_default();
+                let all = transfers::all(cx);
+                let listing = self.listing.as_ref();
+                let listing = listing.filter(|listing| join(&listing.path, name) == path);
+                let name = free_name(name, |name| {
+                    let path = join(dir, name);
+                    let mut files = listing.iter().flat_map(|listing| &listing.files);
+                    files.any(|file| file.name == name) || all.iter().any(|one| one.path == path)
+                });
+                path = join(dir, &name);
+            }
+        }
+        transfers::dismiss(old.id, cx);
+        self.copy(old.remote, old.direction, local, path, false, cx);
+    }
+
     fn find_edit(&mut self, path: &str) -> Option<&mut Edit> {
         self.edits.iter_mut().find(|edit| edit.path == path)
     }
@@ -1003,13 +1035,15 @@ impl RemoteFiles {
         };
         let replace = (transfer.state == TransferState::Exists).then(|| {
             let old = transfer.clone();
-            act(format!("transfer-replace-{id}"), "Overwrite").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let old = old.clone();
-                    transfers::dismiss(old.id, cx);
-                    this.copy(old.remote, old.direction, old.local, old.path, true, cx);
-                },
-            ))
+            act(format!("transfer-replace-{id}"), "Overwrite")
+                .on_click(cx.listener(move |this, _, _, cx| this.overwrite(old.clone(), cx)))
+        });
+        // An edited file belongs to the one on the host, and not to a second one.
+        let is_edit = self.edits.iter().any(|edit| edit.local == transfer.local);
+        let both = (transfer.state == TransferState::Exists && !is_edit).then(|| {
+            let old = transfer.clone();
+            act(format!("transfer-both-{id}"), "Keep both")
+                .on_click(cx.listener(move |this, _, _, cx| this.keep_both(old.clone(), cx)))
         });
         let hold = (!transfer.state.is_over()).then(|| {
             let is_paused = transfer.state == TransferState::Paused;
@@ -1035,6 +1069,14 @@ impl RemoteFiles {
                 },
             ))
         });
+        // Three choices do not fit next to the name.
+        let (beside, choices) = match replace {
+            None => (Some(end), None),
+            Some(replace) => {
+                let choices = div().flex().gap(px(8.));
+                (None, Some(choices.child(replace).children(both).child(end)))
+            }
+        };
         let below = match &transfer.state {
             TransferState::Failed { reason } => Some(reason.clone()),
             _ => transfers::pace(transfer, cx),
@@ -1069,11 +1111,11 @@ impl RemoteFiles {
                             .truncate(),
                     )
                     .child(text(11.5, color, info).flex_none())
-                    .children(replace)
                     .children(retry)
                     .children(hold)
-                    .child(end),
+                    .children(beside),
             )
+            .children(choices)
             .children(bar)
             .children(below.map(|below| text(11.5, shades.muted, below).whitespace_normal()))
     }
@@ -1200,6 +1242,37 @@ impl Render for RemoteFiles {
             .iter()
             .map(|transfer| self.transfer(transfer, shades, cx))
             .collect();
+        let existing = all.iter().filter(|one| one.state == TransferState::Exists);
+        let existing: Vec<_> = existing.cloned().collect();
+        let for_all = (existing.len() > 1).then(|| {
+            let act = |id: &'static str, label: &'static str| {
+                button(id, label, shades)
+                    .debug_selector(move || id.into())
+                    .py(px(2.))
+            };
+            let skipped: Vec<_> = existing.iter().map(|one| one.id).collect();
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(8.))
+                .child(
+                    act("transfers-replace-all", "Overwrite all").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            for old in existing.clone() {
+                                this.overwrite(old, cx);
+                            }
+                        },
+                    )),
+                )
+                .child(act("transfers-skip-all", "Skip all").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        for id in &skipped {
+                            transfers::dismiss(*id, cx);
+                        }
+                        cx.notify();
+                    },
+                )))
+        });
         let transfers = (count > 0).then(|| {
             div()
                 .id("transfers")
@@ -1215,6 +1288,7 @@ impl Render for RemoteFiles {
                 .border_t_1()
                 .border_color(shades.border)
                 .child(text(11., shades.muted, format!("Transfers · {count}")).flex_none())
+                .children(for_all)
                 .children(rows)
         });
         right_panel(WIDTH, shades)
@@ -1247,6 +1321,15 @@ impl Render for RemoteFiles {
     }
 }
 
+/// Like `a (2).txt`.
+fn free_name(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let (stem, end) = name.split_at(dot.unwrap_or(name.len()));
+    let names = (2_u64..).map(|number| format!("{stem} ({number}){end}"));
+    let mut free = names.skip_while(|name| is_taken(name));
+    free.next().unwrap_or_default()
+}
+
 fn join(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
 }
@@ -1272,6 +1355,15 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_file_gets_a_free_name() {
+        let taken = ["a (2).txt", "a (3).txt"];
+        let name = |name| free_name(name, |name| taken.contains(&name));
+        let names = ["a.txt", "b.tar.gz", ".env", "README"].map(name);
+        let wanted = ["a (4).txt", "b.tar (2).gz", ".env (2)", "README (2)"];
+        assert_eq!(names, wanted);
+    }
 
     #[test]
     fn paths_of_hosts_have_slashes_everywhere() {

@@ -3725,6 +3725,55 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
 
+        // Both files can stay, and one answer can be for all.
+        wait("remote-new.txt", true, cx);
+        drop_file(cx);
+        let begin = Instant::now();
+        let existing = loop {
+            cx.run_until_parked();
+            let found = cx.update(|_, cx| {
+                let mut all = crate::transfers::all(cx).iter();
+                let found = all.find(|one| one.state == mux_protocol::TransferState::Exists);
+                found.map(|one| one.id)
+            });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(begin.elapsed() < PATIENCE, "nobody asked about the file");
+            thread::sleep(Duration::from_millis(10));
+        };
+        click(format!("transfer-both-{existing}").leak(), cx);
+        wait("remote-new (2).txt", true, cx);
+        let names = ["new.txt", "new (2).txt"];
+        for name in names {
+            std::fs::write(local.join(name), "third").unwrap();
+        }
+        let drop_both = |cx: &mut VisualTestContext| {
+            let position = cx.debug_bounds("remote-files").unwrap().center();
+            let paths = names.iter().map(|name| local.join(name)).collect();
+            let paths = gpui::ExternalPaths(paths);
+            cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+            cx.simulate_event(gpui::FileDropEvent::Submit { position });
+            cx.run_until_parked();
+        };
+        drop_both(cx);
+        click("transfers-skip-all", cx);
+        wait("transfers-skip-all", false, cx);
+        for name in names {
+            assert_eq!(std::fs::read(remote.join(name)).unwrap(), b"second");
+        }
+        drop_both(cx);
+        click("transfers-replace-all", cx);
+        let begin = Instant::now();
+        while names
+            .iter()
+            .any(|name| std::fs::read(remote.join(name)).unwrap_or_default() != b"third")
+        {
+            assert!(begin.elapsed() < PATIENCE, "the files were not replaced");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
         click("remote-old.txt", cx);
         click("files-download", cx);
         let saved = local.join("saved.txt");
