@@ -6,8 +6,8 @@ mod acp;
 mod layout;
 
 pub use acp::{
-    AcpRequest, AgentSession, Chat, ChatChange, ChatEntry, ChatId, ChatState, ChatUsage, PlanState,
-    PlanStep, Risk, Suggestion, ToolState, ToolUse,
+    AcpRequest, AgentSession, Chat, ChatChange, ChatCost, ChatEntry, ChatId, ChatState, ChatUsage,
+    PlanState, PlanStep, Risk, Suggestion, ToolState, ToolUse,
 };
 pub use layout::{
     QUICK_WINDOW, SplitDir, SplitTree, Tab, TabId, WindowId, WindowMode, WindowState,
@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 48;
-pub const MIN_PROTOCOL: u16 = 48;
+pub const PROTOCOL: u16 = 49;
+pub const MIN_PROTOCOL: u16 = 49;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.

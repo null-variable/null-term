@@ -30,8 +30,8 @@ use agent_client_protocol::{
     },
 };
 use mux_protocol::{
-    AcpRequest, Chat, ChatChange, ChatEntry, ChatId, ChatState, ChatUsage, Decision, Event,
-    MuxError, PlanState, PlanStep, Response, Subject, ToolState, ToolUse,
+    AcpRequest, Chat, ChatChange, ChatCost, ChatEntry, ChatId, ChatState, ChatUsage, Decision,
+    Event, MuxError, PlanState, PlanStep, Response, Subject, ToolState, ToolUse,
 };
 use serde_json::json;
 use std::{
@@ -230,7 +230,11 @@ impl State {
             }
             SessionUpdate::UsageUpdate(usage) => {
                 let (used, size) = (usage.used, usage.size);
-                self.change_chat(id, ChatChange::Usage(ChatUsage { used, size }));
+                let cost = usage.cost.map(|cost| ChatCost {
+                    micros: (cost.amount * 1e6).round() as u64,
+                    currency: agent::visible(&cost.currency).chars().take(8).collect(),
+                });
+                self.change_chat(id, ChatChange::Usage(ChatUsage { used, size, cost }));
             }
             _ => {}
         }

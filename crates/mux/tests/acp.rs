@@ -74,6 +74,8 @@ while True:
         update("tool_call", toolCallId="t", title="Look", status="pending")
         update("tool_call_update", toolCallId="t", status="completed")
         update("plan", entries=[{"content": "Rest", "priority": "low", "status": "in_progress"}])
+        update("usage_update", used=10, size=100, cost={"amount": 0.25, "currency": "USD"})
+        update("usage_update", used=20, size=100)
     elif word == "read":
         answer = ask("fs/read_text_file", path=rest)
         say(answer["result"]["content"] if "result" in answer else "refused")
@@ -279,6 +281,11 @@ fn a_turn_is_shown_alike_to_every_client() {
     assert_eq!(*text, said("Hello"));
     assert_eq!((&*tool.title, tool.state), ("Look", ToolState::Done));
     assert_eq!(panel.chat.plan[0].state, PlanState::Running);
+    // The cost stays known when the agent only tells the tokens.
+    let usage = panel.chat.usage.clone().unwrap();
+    let cost = usage.cost.unwrap();
+    assert_eq!((usage.used, usage.size), (20, 100));
+    assert_eq!((cost.micros, &*cost.currency), (250_000, "USD"));
 
     let (other, _events) = attach(&socket);
     assert_eq!(chats(&other), [panel.chat.clone()]);

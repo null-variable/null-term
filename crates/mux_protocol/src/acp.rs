@@ -111,7 +111,12 @@ impl Chat {
                 }
             }
             ChatChange::Plan(plan) => self.plan = plan,
-            ChatChange::Usage(usage) => self.usage = Some(usage),
+            ChatChange::Usage(mut usage) => {
+                // Agents may leave it out until a turn ends.
+                let known = self.usage.take().and_then(|usage| usage.cost);
+                usage.cost = usage.cost.or(known);
+                self.usage = Some(usage);
+            }
             ChatChange::Closed => {}
         }
     }
@@ -175,11 +180,22 @@ pub enum PlanState {
 }
 
 /// Tokens in the context of the agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ChatUsage {
     pub used: u64,
     pub size: u64,
+    /// Of the whole conversation, if the agent tells.
+    pub cost: Option<ChatCost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ChatCost {
+    /// Millionths of the currency.
+    pub micros: u64,
+    /// Such as `USD`.
+    pub currency: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

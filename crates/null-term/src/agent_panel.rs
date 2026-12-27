@@ -19,8 +19,8 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AcpRequest, AgentSession, Chat, ChatEntry, ChatId, ChatState, PlanState, PlanStep, Request,
-    Response, ToolState, ToolUse,
+    AcpRequest, AgentSession, Chat, ChatCost, ChatEntry, ChatId, ChatState, PlanState, PlanStep,
+    Request, Response, ToolState, ToolUse,
 };
 use std::{path::PathBuf, sync::Arc};
 use terminal_view::TextInput;
@@ -424,12 +424,15 @@ impl AgentPanel {
             return panel_header(shades).child("Agent");
         };
         let id = chat.id;
-        let usage = chat.usage.map(|usage| {
-            let label = format!(
+        let usage = chat.usage.as_ref().map(|usage| {
+            let mut label = format!(
                 "{} / {} tokens",
                 thousands(usage.used),
                 thousands(usage.size)
             );
+            if let Some(cost) = &usage.cost {
+                label = format!("{label} · {}", price(cost));
+            }
             text(11., shades.muted, label)
         });
         let terminal = resume_command(chat, settings::acp_agents(cx)).map(|command| {
@@ -633,5 +636,31 @@ fn thousands(count: u64) -> String {
     match count {
         0..1000 => count.to_string(),
         _ => format!("{}k", count / 1000),
+    }
+}
+
+fn price(cost: &ChatCost) -> String {
+    // Less than a cent would look like nothing.
+    let decimals = if cost.micros < 10_000 { 4 } else { 2 };
+    let amount = format!("{:.decimals$}", cost.micros as f64 / 1e6);
+    match &*cost.currency {
+        "USD" => format!("${amount}"),
+        currency => format!("{amount} {currency}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prices_show_small_amounts_and_other_currencies() {
+        let price = |micros, currency: &str| {
+            let currency = currency.into();
+            price(&ChatCost { micros, currency })
+        };
+        assert_eq!(price(1_234_000, "USD"), "$1.23");
+        assert_eq!(price(1_200, "USD"), "$0.0012");
+        assert_eq!(price(500_000, "EUR"), "0.50 EUR");
     }
 }

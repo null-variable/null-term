@@ -1,5 +1,5 @@
 {
-  "protocol": 48,
+  "protocol": 49,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -2792,11 +2792,41 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0
+          },
+          "cost": {
+            "description": "Of the whole conversation, if the agent tells.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ChatCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "used",
           "size"
+        ]
+      },
+      "ChatCost": {
+        "type": "object",
+        "properties": {
+          "micros": {
+            "description": "Millionths of the currency.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "currency": {
+            "description": "Such as `USD`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "micros",
+          "currency"
         ]
       },
       "Frame": {
