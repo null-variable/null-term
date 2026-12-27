@@ -4497,23 +4497,17 @@ exec cat
         wait_for(&workspace, cx, &[1], (0, 0));
         let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
         cx.simulate_accessibility_activation();
-        // The first output is only what later output is compared with.
-        for (name, is_told) in [("first", false), ("second", true)] {
-            let data = format!("echo {name}-$((40+2))\n").into_bytes();
-            client.call(Request::Input { pane, data }).unwrap();
-            let wanted = format!("{name}-42");
+        let until = |cx: &mut VisualTestContext, is_so: &dyn Fn(&str) -> bool| {
             let start = Instant::now();
             loop {
                 cx.update(|window, cx| {
                     window.simulate_next_frame(cx);
                     window.refresh();
                 });
-                cx.executor().advance_clock(Duration::from_millis(100));
                 cx.run_until_parked();
                 let tree = cx.update(|window, _| window.debug_a11y_tree_json());
                 let tree = tree.unwrap_or_default();
-                let parsed = serde_json::from_str(&tree).unwrap_or_default();
-                if says(&parsed, &wanted) || !is_told && tree.contains(&wanted) {
+                if is_so(&tree) {
                     break;
                 }
                 assert!(start.elapsed() < Duration::from_secs(20), "{tree}");
@@ -4540,7 +4534,20 @@ exec cat
         cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
         cx.simulate_input("ROW-30-");
         assert!(wait_for_text(&client, pane, "row-30-", cx) > 0);
+        };
+        // The time stands still meanwhile, so that all of it comes before the first announcement.
+        for name in ["first", "wide", "second"] {
+            if name == "wide" {
+                cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+            }
+            let data = format!("echo {name}-$((40+2))\n").into_bytes();
+            client.call(Request::Input { pane, data }).unwrap();
+            until(cx, &|tree| tree.contains(&format!("{name}-42")));
         // "row-30" is also found in "row-300-", which is newer.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        until(cx, &|tree| {
+            says(&serde_json::from_str(tree).unwrap_or_default(), "second-42")
+        });
         cx.simulate_keystrokes("backspace");
         thread::sleep(Duration::from_millis(200));
         cx.run_until_parked();

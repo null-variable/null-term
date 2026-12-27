@@ -300,8 +300,14 @@ impl TerminalView {
             self.announcing = None;
             return;
         }
-        if self.heard.is_none() {
-            self.heard = self.grid.heard();
+        let now = self.grid.heard();
+        let (old_cols, cols) = (
+            self.heard.as_ref().map(|heard| heard.cols),
+            now.as_ref().map(|now| now.cols),
+        );
+        // Lines wrap at other places in another width, so what comes next is compared with these.
+        if old_cols.is_none() || cols.is_some() && cols != old_cols {
+            self.heard = now;
             return;
         }
         if self.announcing.is_some() {
