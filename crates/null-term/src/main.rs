@@ -17,6 +17,7 @@ mod permissions;
 mod picture;
 mod play;
 mod quick;
+mod recent;
 mod remote;
 mod remote_files;
 mod settings;

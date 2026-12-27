@@ -1534,6 +1534,8 @@ impl Workspace {
     }
 
     fn connect(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        // The sidebar keeps its order for now, so that nothing moves under the mouse.
+        crate::recent::add(&to.name, cx);
         if to.kind == HostKind::Ftp {
             self.open_ftp(to, window, cx);
             return;

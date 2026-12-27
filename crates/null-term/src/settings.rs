@@ -371,11 +371,13 @@ pub fn snippets(cx: &App) -> &[config::Snippet] {
         .map_or(&[], |settings| &settings.config.snippets)
 }
 
-/// The hosts to connect to, with those that `ssh` knows now.
+/// The hosts to connect to, with those that `ssh` knows now. The ones used last come first.
 pub fn hosts(cx: &App) -> Vec<Host> {
-    cx.try_global::<Settings>()
-        .map(|settings| config::all_hosts(&settings.config.hosts))
-        .unwrap_or_default()
+    let settings = cx.try_global::<Settings>();
+    let hosts = settings.map(|settings| config::all_hosts(&settings.config.hosts));
+    let mut hosts = hosts.unwrap_or_default();
+    crate::recent::sort(&mut hosts, cx);
+    hosts
 }
 
 pub fn notifications(cx: &App) -> config::Notifications {

@@ -1,7 +1,7 @@
 use crate::{
     keymap, notifications,
     quick::{self, Order},
-    remote, settings, teleport, update,
+    recent, remote, settings, teleport, update,
     windows::{self, Events, State},
     workspace::spawn_shell,
 };
@@ -78,6 +78,10 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     terminal_view::init(cx);
     keymap::init(cx);
     notifications::init(client.clone(), cx);
+    match ipc::socket_path() {
+        Ok(socket) => recent::init(socket.with_extension("recent.json"), cx),
+        Err(error) => eprintln!("could not load the recent connections: {error}"),
+    }
     let is_remote = remote::is_remote(cx);
     if let Some(dir) = config::dir() {
         let client = client.clone();
