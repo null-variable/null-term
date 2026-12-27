@@ -6618,6 +6618,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "alacritty_terminal",
+ "base64 0.22.1",
  "gethostname",
  "memchr",
  "mux_protocol",
@@ -6641,9 +6642,12 @@ name = "terminal_view"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "anyhow",
  "config",
+ "flate2",
  "futures",
  "gpui",
+ "image",
  "ipc",
  "mux_protocol",
  "unicode-width",

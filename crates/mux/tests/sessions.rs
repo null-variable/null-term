@@ -301,6 +301,27 @@ fn text_can_be_read_back_from_the_scrollback() {
 }
 
 #[test]
+fn pictures_of_programs_can_be_fetched() {
+    let (socket, _mux) = start("pictures", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    // One pixel, as "abc" in base64.
+    let script = r"printf '\033_Ga=T,f=24,s=1,v=1,q=2;YWJj\033\\end'; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, pane, "end");
+    let frame = frame(&client, pane);
+    let mut slices = frame.changed.iter().flat_map(|(_, row)| &row.images);
+    let key = slices.next().expect("no picture in the rows").key;
+    let get = |key| match client.call(Request::GetImage { pane, key }).unwrap() {
+        Response::Image(image) => image,
+        other => panic!("{other:?}"),
+    };
+    let image = get(key).unwrap();
+    assert_eq!((image.width, image.height), (1, 1));
+    assert_eq!(image.data, b"abc");
+    assert!(get(key + 1).is_none());
+}
+
+#[test]
 fn the_scrollback_can_be_searched() {
     let (socket, _mux) = start("search", Duration::from_secs(60));
     let (client, _events) = attach(&socket);

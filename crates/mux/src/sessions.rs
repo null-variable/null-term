@@ -16,7 +16,7 @@ use std::{
 use term::Terminal;
 
 /// Raise with any change to what is saved, that of a terminal included.
-const FORMAT: u16 = 1;
+const FORMAT: u16 = 2;
 /// How much a sudden end can lose at most.
 const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 const LAYOUT: &str = "layout";

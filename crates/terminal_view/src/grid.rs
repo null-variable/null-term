@@ -8,14 +8,15 @@ use crate::{
 use config::{Appearance, Config};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Font, FontFallbacks, FontFeatures, FontWeight, Hsla,
-    Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font, outline,
-    point, px, rgb, size,
+    Pixels, Point, RenderImage, ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font,
+    outline, point, px, rgb, size,
 };
 use mux_protocol::{
     CommandEnd, Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style,
     TextPoint, TextRange,
 };
 use std::{
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -84,6 +85,8 @@ pub struct Grid {
     pub matches: Vec<TextRange>,
     /// Index of the match the user is at.
     pub current_match: usize,
+    /// The pictures in view, by key. `None` for those that are not there yet or broken.
+    pub images: HashMap<u32, Option<Arc<RenderImage>>>,
     cols: u16,
     lines: Vec<Line>,
     /// What the line layouts were made with.
@@ -102,6 +105,7 @@ impl Default for Grid {
             selection: None,
             matches: Vec::new(),
             current_match: 0,
+            images: HashMap::new(),
             cols: 0,
             lines: Vec::new(),
             appearance: Config::default().dark,
@@ -196,6 +200,37 @@ impl Grid {
             text
         });
         lines.collect()
+    }
+
+    pub fn shown_images(&self) -> HashSet<u32> {
+        let slices = self.lines.iter().flat_map(|line| &line.row.images);
+        slices.map(|slice| slice.key).collect()
+    }
+
+    /// Each line draws its own part, as the lines can be apart.
+    fn paint_images(&self, origin: Point<Pixels>, cell: Cell, window: &mut Window) {
+        for (row, line) in self.lines.iter().enumerate() {
+            for slice in &line.row.images {
+                let Some(Some(image)) = self.images.get(&slice.key) else {
+                    continue;
+                };
+                let cols = slice.cols.min(self.cols.saturating_sub(slice.col));
+                let part =
+                    cell.bounds(origin, (slice.col, row as u16), cols, window.scale_factor());
+                let top = origin.y + cell.height * (row as f32 - f32::from(slice.row));
+                let room = size(
+                    cell.width * f32::from(slice.cols),
+                    cell.height * f32::from(slice.rows),
+                );
+                let pixels = image.size(0).map(|side| side.0 as f32);
+                let zoom = (room.width / px(pixels.width)).min(room.height / px(pixels.height));
+                let whole =
+                    Bounds::new(point(part.left(), top), pixels.map(|side| px(side * zoom)));
+                // One that does not fit into the memory of the GPU is left out.
+                let _ =
+                    window.paint_image(part, whole, Default::default(), image.clone(), 0, false);
+            }
+        }
     }
 
     /// Drops the selection when the text under it changes.
@@ -408,6 +443,7 @@ impl Grid {
                 window.paint_quad(fill(bounds, *color));
             }
         }
+        self.paint_images(origin, cell, window);
         // In the padding next to the prompts, as far as there is any.
         let padding = appearance.window.padding[1];
         let blocks = &appearance.command_blocks;

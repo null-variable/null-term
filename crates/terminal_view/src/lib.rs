@@ -2,6 +2,7 @@
 
 mod find;
 mod grid;
+mod images;
 mod input;
 mod selection;
 mod spoken;
@@ -229,6 +230,12 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
+        cx.on_release(|view, cx| {
+            for image in view.grid.images.drain().filter_map(|(_, image)| image) {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         view.fetch_frame(window, cx);
         view
     }
@@ -260,6 +267,7 @@ impl TerminalView {
                     view.show_cursor();
                 }
                 view.grid.apply(frame);
+                view.update_images(window, cx);
                 if changed {
                     view.refresh_search(cx);
                     view.follow_output(window, cx);

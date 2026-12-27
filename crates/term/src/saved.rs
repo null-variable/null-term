@@ -3,7 +3,9 @@
 //! `alacritty_terminal` keeps some of its state to itself. That is found out by trying what the
 //! terminal does, on a grid that is put back afterwards.
 
-use crate::{Command, Terminal, Unmarked, options, osc::Scanner, packed::PackedRow};
+use crate::{
+    Command, Terminal, Unmarked, graphics::Graphics, options, osc::Scanner, packed::PackedRow,
+};
 use alacritty_terminal::{
     Term,
     event::{Event as VtEvent, EventListener},
@@ -85,6 +87,7 @@ struct Saved {
     unmarked: Unmarked,
     commands: Vec<(u64, SavedCommand)>,
     osc: Scanner,
+    graphics: Graphics,
     unfinished: Vec<u8>,
     packed: VecDeque<PackedRow>,
     primary: Screen,
@@ -208,8 +211,14 @@ impl Terminal {
             running: self.running,
             unmarked: self.unmarked.clone(),
             commands: commands.collect(),
+            // The parser ignores what is inside, which can be longer than the tail.
+            unfinished: if self.osc.is_in_apc() {
+                b"\x1b_".to_vec()
+            } else {
+                unfinished(&self.tail).to_vec()
+            },
             osc: std::mem::take(&mut self.osc),
-            unfinished: unfinished(&self.tail).to_vec(),
+            graphics: std::mem::take(&mut self.graphics),
             packed: std::mem::take(&mut self.packed),
             primary,
             alternate: alternate.as_ref().map(Screen::new),
@@ -226,6 +235,7 @@ impl Terminal {
         };
         let bytes = postcard::to_stdvec(&saved).expect("everything in it can be written");
         self.osc = saved.osc;
+        self.graphics = saved.graphics;
         self.packed = saved.packed;
         if let Some(alternate) = alternate {
             self.term.swap_alt();
@@ -246,6 +256,7 @@ impl Terminal {
         saved.running = None;
         saved.unmarked = Unmarked::default();
         saved.osc = Scanner::default();
+        saved.graphics.give_up();
         saved.unfinished.clear();
         saved.alternate = None;
         saved.modes = Self::new(saved.size).term.mode().bits();
@@ -280,6 +291,7 @@ impl Terminal {
         // Not known anymore.
         terminal.is_typed_into = true;
         terminal.osc = saved.osc;
+        terminal.graphics = saved.graphics;
         let now = Instant::now();
         let commands = saved.commands.into_iter().map(|(prompt, command)| {
             let started = command.started;
@@ -616,6 +628,22 @@ mod tests {
         };
         assert_eq!((count("line 0"), count("line 29")), (1, 1));
         assert_eq!((count("q new"), count("full")), (1, 0));
+    }
+
+    #[test]
+    fn pictures_are_kept_even_half_sent() {
+        let data = "AAAA".repeat(30 * 30);
+        let output = format!("a\x1b_Ga=T,f=24,s=30,v=30,i=1,q=2;{data}\x1b\\b");
+        for cut in [3, 20, 60, output.len() - 2, output.len()] {
+            let mut kept = terminal();
+            kept.advance(&output.as_bytes()[..cut]);
+            let mut restored = Terminal::restore(&kept.save()).unwrap();
+            restored.advance(&output.as_bytes()[cut..]);
+            let row = restored.frame(0).changed.remove(0).1;
+            assert_eq!(row.runs[0].text, "a", "cut at {cut}");
+            assert_eq!(row.images.len(), 1, "cut at {cut}");
+            assert!(restored.image(row.images[0].key).is_some());
+        }
     }
 
     #[test]

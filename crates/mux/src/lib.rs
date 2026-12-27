@@ -857,6 +857,9 @@ impl Mux {
             Request::GetLink { pane, at } => {
                 Ok(Response::Link(self.pane(pane)?.term.lock().link(at)))
             }
+            Request::GetImage { pane, key } => {
+                Ok(Response::Image(self.pane(pane)?.term.lock().image(key)))
+            }
             Request::Search {
                 pane,
                 pattern,

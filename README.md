@@ -19,6 +19,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 - **macOS**: open null-term once and dismiss the warning, then choose **Open Anyway** in System Settings → Privacy & Security.
 - **Windows**: if SmartScreen appears, choose **More info** → **Run anyway**.
 
+## Pictures
+
+Programs can show pictures in a pane with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/), also over SSH. They have to send the data itself, as PNG, RGB or RGBA: null-term does not open files that a program names. Animations, cut-outs and layers are not supported.
+
 ## Broadcast input
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead, and `Pane: Broadcast to Hosts by Tag` those in the tab whose host has a tag that you choose. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` neither get nor send broadcast input.

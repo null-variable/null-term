@@ -645,6 +645,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "alacritty_terminal",
+ "base64",
  "gethostname",
  "memchr",
  "mux_protocol",

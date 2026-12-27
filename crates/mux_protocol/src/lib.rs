@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 50;
-pub const MIN_PROTOCOL: u16 = 50;
+pub const PROTOCOL: u16 = 51;
+pub const MIN_PROTOCOL: u16 = 51;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -176,6 +176,11 @@ pub enum Request {
     GetLink {
         pane: PaneId,
         at: TextPoint,
+    },
+    /// Fetches a picture that a row shows.
+    GetImage {
+        pane: PaneId,
+        key: u32,
     },
     /// Asks the GUI to show or hide the quick terminal. Fails if none is attached.
     ToggleQuick,
@@ -337,6 +342,8 @@ pub enum Response {
     Text(String),
     Matches(Vec<TextRange>),
     Link(Option<Link>),
+    /// `None` if the program has deleted it.
+    Image(Option<Image>),
     Remote(RemoteId),
     Listing(Listing),
     Transfer(TransferId),
@@ -920,6 +927,40 @@ pub struct Row {
     pub runs: Vec<Run>,
     /// Set on the prompts of shell commands that ended.
     pub command: Option<CommandEnd>,
+    pub images: Vec<ImageSlice>,
+}
+
+/// The part of a picture that one row shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImageSlice {
+    pub col: u16,
+    /// Never stands for another picture in the same pane.
+    pub key: u32,
+    /// Which row of the picture this is.
+    pub row: u16,
+    /// The cells that the whole picture has to fit into.
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Image {
+    pub format: ImageFormat,
+    /// Whether `data` is compressed with zlib. Nobody has checked its size then.
+    pub is_compressed: bool,
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum ImageFormat {
+    Png,
+    Rgb,
+    Rgba,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

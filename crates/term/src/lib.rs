@@ -1,5 +1,6 @@
 //! The only crate that touches `alacritty_terminal`.
 
+mod graphics;
 mod link;
 mod osc;
 mod packed;
@@ -18,11 +19,11 @@ use alacritty_terminal::{
         color::Colors,
     },
     vte::ansi::{
-        Color as VtColor, CursorShape as VtCursorShape, CursorStyle, NamedColor, Processor,
+        Color as VtColor, CursorShape as VtCursorShape, CursorStyle, Handler, NamedColor, Processor,
     },
 };
 use mux_protocol::{
-    Color, CommandEnd, Cursor, CursorShape, Frame, FrameVersion, GridSize, Modes, Row, Run,
+    Color, CommandEnd, Cursor, CursorShape, Frame, FrameVersion, GridSize, Image, Modes, Row, Run,
     RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
 };
 use packed::PackedRow;
@@ -147,6 +148,9 @@ pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
     osc: osc::Scanner,
+    graphics: graphics::Graphics,
+    /// Pictures came or went, which the grid does not report.
+    has_new_graphics: bool,
     /// Numbers the prompts, to tell neighbouring ones apart.
     prompt: u64,
     /// The prompt whose command runs now.
@@ -186,6 +190,8 @@ impl Terminal {
             term: Term::new(options(scrollback), &Size(size), listener.clone()),
             parser: Processor::new(),
             osc: osc::Scanner::default(),
+            graphics: graphics::Graphics::default(),
+            has_new_graphics: false,
             prompt: 0,
             running: None,
             unmarked: Unmarked::default(),
@@ -362,7 +368,7 @@ impl Terminal {
         self.trim_packed();
         self.stamp_damage();
         let is_end = |event: &TermEvent| matches!(event, TermEvent::CommandFinished { .. });
-        if marked.iter().any(is_end) {
+        if std::mem::take(&mut self.has_new_graphics) || marked.iter().any(is_end) {
             // The prompt may be anywhere on the screen.
             self.row_versions.fill(self.version);
         }
@@ -481,9 +487,67 @@ impl Terminal {
                 self.listener.send_event(VtEvent::PtyWrite(reply));
                 return None;
             }
+            osc::Mark::Graphics(sequence) => {
+                self.draw(&sequence);
+                return None;
+            }
         }
         self.set_link(link);
         event
+    }
+
+    fn draw(&mut self, sequence: &[u8]) {
+        if self.sync_deadline().is_some() {
+            // The cursor is only in place once everything before is drawn.
+            self.parser.stop_sync(&mut self.term);
+        }
+        let outcome = self.graphics.run(sequence, self.size.cell_px);
+        if let Some(reply) = outcome.reply {
+            self.listener.send_event(VtEvent::PtyWrite(reply));
+        }
+        if outcome.clears_screen {
+            for line in 0..self.size.rows as i32 {
+                for cell in &mut self.term.grid_mut()[Line(line)][..] {
+                    if cell.hyperlink().as_ref().is_some_and(graphics::is_mark) {
+                        cell.set_hyperlink(None);
+                    }
+                }
+            }
+        }
+        if let Some(place) = &outcome.place {
+            self.place(place);
+        }
+        self.has_new_graphics |=
+            outcome.clears_screen || outcome.is_changed || outcome.place.is_some();
+    }
+
+    /// Puts a picture where the cursor is, and the cursor behind its last line.
+    /// shortcut: text written over the first cell of a line takes that line of the picture away.
+    fn place(&mut self, place: &graphics::Place) {
+        let start = self.term.grid().cursor.point;
+        for row in 0..place.rows {
+            let line = if place.keeps_cursor {
+                start.line + i32::from(row)
+            } else {
+                self.term.grid().cursor.point.line
+            };
+            if line.0 >= self.size.rows as i32 {
+                break;
+            }
+            let mark = graphics::mark(place, row);
+            self.term.grid_mut()[line][start.column].set_hyperlink(Some(mark));
+            if !place.keeps_cursor && row + 1 < place.rows {
+                self.term.linefeed();
+            }
+        }
+        if !place.keeps_cursor {
+            self.term.move_forward(place.cols.into());
+        }
+    }
+
+    /// By the key in an `ImageSlice`.
+    pub fn image(&self, key: u32) -> Option<Image> {
+        self.graphics.image(key).cloned()
     }
 
     fn set_link(&mut self, link: Option<Hyperlink>) {
@@ -981,8 +1045,12 @@ impl Terminal {
         let line = &grid[Line(row as i32 - grid.display_offset() as i32)];
         let colors = self.term.colors();
         let mut runs: Vec<Run> = Vec::new();
+        let mut images = Vec::new();
         for col in 0..self.size.cols as usize {
             let cell = &line[Column(col)];
+            let slice = cell.hyperlink();
+            let slice = slice.and_then(|link| graphics::slice(&link, col as u16));
+            images.extend(slice.filter(|slice| self.graphics.image(slice.key).is_some()));
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
@@ -1026,7 +1094,11 @@ impl Terminal {
             }
         }
         let command = self.command_end(row as i32 - grid.display_offset() as i32);
-        Row { runs, command }
+        Row {
+            runs,
+            command,
+            images,
+        }
     }
 
     /// How the command typed on a line of the grid ended.
@@ -1236,6 +1308,55 @@ mod tests {
             ]
         );
         assert_eq!(frame.cursor.unwrap().col, 7);
+    }
+
+    #[test]
+    fn pictures_move_with_the_text() {
+        let picture = |control: &str| {
+            let data = "AAAA".repeat(16 * 32);
+            format!("\x1b_Ga=T,f=24,s=16,v=32,{control};{data}\x1b\\")
+        };
+        let slices = |term: &Terminal| {
+            let rows = term.frame(0).changed.into_iter();
+            rows.flat_map(|(row, line)| {
+                let slices = line.images.into_iter();
+                slices.map(move |slice| (row, slice.col, slice.row))
+            })
+            .collect::<Vec<_>>()
+        };
+        let mut term = terminal(20, 4);
+        let events = term.advance(format!("one\r\n  {}x", picture("i=1")).as_bytes());
+        assert_eq!(events, [TermEvent::Reply("\x1b_Gi=1;OK\x1b\\".into())]);
+        assert_eq!(slices(&term), [(1, 2, 0), (2, 2, 1)]);
+        let cursor = term.frame(0).cursor.unwrap();
+        assert_eq!((cursor.row, cursor.col), (2, 5));
+
+        term.advance(b"\r\n2\r\n3\r\n4\r\n5\r\n6");
+        assert_eq!(slices(&term), []);
+        term.pack();
+        term.scroll(ScrollTo::Line(1));
+        assert_eq!(slices(&term).len(), 2);
+        term.resize(GridSize {
+            cols: 12,
+            rows: 4,
+            cell_px: (8, 16),
+        });
+        term.scroll(ScrollTo::Line(1));
+        assert_eq!(slices(&term).len(), 2);
+
+        let before = term.version();
+        term.advance(b"\x1b_Ga=d,d=I,i=1\x1b\\");
+        assert_eq!(slices(&term), []);
+        assert_eq!(term.frame(before).changed.len(), 4);
+
+        term.scroll(ScrollTo::Bottom);
+        term.advance(b"\x1b[2J\x1b[H");
+        term.advance(picture("C=1").as_bytes());
+        let cursor = term.frame(0).cursor.unwrap();
+        assert_eq!((cursor.row, cursor.col), (0, 0));
+        assert_eq!(slices(&term), [(0, 0, 0), (1, 0, 1)]);
+        term.advance(b"\x1b_Ga=d\x1b\\");
+        assert_eq!(slices(&term), []);
     }
 
     #[test]

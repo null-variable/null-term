@@ -8,9 +8,12 @@ publish.workspace = true
 [dependencies]
 # The version that GPUI uses.
 accesskit = "0.24"
+anyhow.workspace = true
 config.workspace = true
+flate2.workspace = true
 futures.workspace = true
 gpui.workspace = true
+image.workspace = true
 ipc.workspace = true
 mux_protocol.workspace = true
 unicode-width.workspace = true

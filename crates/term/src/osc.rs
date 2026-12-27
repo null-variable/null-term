@@ -1,5 +1,6 @@
-//! Picks out the OSC sequences that `alacritty_terminal` ignores.
+//! Picks out the OSC sequences that `alacritty_terminal` ignores, and those with pictures.
 
+use crate::graphics;
 use alacritty_terminal::term::cell::{Cell, Hyperlink};
 use memchr::memchr;
 use percent_encoding::{percent_decode, percent_decode_str};
@@ -28,9 +29,14 @@ enum State {
     Ground,
     Escape,
     Osc,
+    Apc,
 }
 
 impl Scanner {
+    pub fn is_in_apc(&self) -> bool {
+        matches!(self.state, State::Apc)
+    }
+
     /// Calls `found` with what is inside each sequence that ends in `bytes`, or `RESET`, and the
     /// index after it.
     pub fn scan(&mut self, mut bytes: &[u8], mut found: impl FnMut(&[u8], usize)) {
@@ -50,22 +56,39 @@ impl Scanner {
                     }
                     self.state = match bytes[0] {
                         b']' => State::Osc,
+                        b'_' => State::Apc,
                         ESC => State::Escape,
                         _ => State::Ground,
                     };
                     self.text.clear();
+                    if self.is_in_apc() {
+                        self.text.extend_from_slice(b"\x1b_");
+                    }
                     1
                 }
-                State::Osc => {
-                    let is_end = |byte: &u8| matches!(*byte, BEL | CAN | SUB | ESC);
+                State::Osc | State::Apc => {
+                    let is_apc = self.is_in_apc();
+                    let max = if is_apc {
+                        graphics::MAX_SEQUENCE
+                    } else {
+                        MAX_LEN
+                    };
+                    let is_end =
+                        |byte: &u8| matches!(*byte, CAN | SUB | ESC) || *byte == BEL && !is_apc;
                     let end = bytes.iter().position(is_end);
                     let text = &bytes[..end.unwrap_or(bytes.len())];
                     // One more than allowed marks it as too long.
-                    let room = MAX_LEN + 1 - self.text.len();
+                    let room = max + 1 - self.text.len();
                     self.text.extend_from_slice(&text[..text.len().min(room)]);
                     let Some(end) = end else { return };
-                    if self.text.len() <= MAX_LEN {
+                    let is_wanted =
+                        !is_apc || bytes[end] == ESC && self.text.starts_with(graphics::START);
+                    if self.text.len() <= max && is_wanted {
                         found(&self.text, len - bytes.len() + end + 1);
+                    }
+                    if is_apc {
+                        // Pictures take much memory.
+                        self.text = Vec::new();
                     }
                     // The escape may start the next sequence, or be half of the terminator.
                     self.state = match bytes[end] {
@@ -94,6 +117,8 @@ pub(crate) enum Mark {
     Status(agent::Report),
     /// The program asks whether it can report its status.
     StatusQuery,
+    /// A picture, or something about one.
+    Graphics(Vec<u8>),
 }
 
 pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
@@ -102,6 +127,9 @@ pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
             id: String::new(),
             status: None,
         }));
+    }
+    if let Some(sequence) = osc.strip_prefix(graphics::START) {
+        return Some(Mark::Graphics(sequence.to_vec()));
     }
     if agent::is_query(osc) {
         return Some(Mark::StatusQuery);

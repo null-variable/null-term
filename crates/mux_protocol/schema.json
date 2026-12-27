@@ -1,5 +1,5 @@
 {
-  "protocol": 50,
+  "protocol": 51,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -722,6 +722,35 @@
             },
             "required": [
               "GetLink"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Fetches a picture that a row shows.",
+            "type": "object",
+            "properties": {
+              "GetImage": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "key": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "pane",
+                  "key"
+                ]
+              }
+            },
+            "required": [
+              "GetImage"
             ],
             "additionalProperties": false
           },
@@ -2146,6 +2175,26 @@
             "additionalProperties": false
           },
           {
+            "description": "`None` if the program has deleted it.",
+            "type": "object",
+            "properties": {
+              "Image": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Image"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "Image"
+            ],
+            "additionalProperties": false
+          },
+          {
             "type": "object",
             "properties": {
               "Remote": {
@@ -2917,10 +2966,17 @@
                 "type": "null"
               }
             ]
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ImageSlice"
+            }
           }
         },
         "required": [
-          "runs"
+          "runs",
+          "images"
         ]
       },
       "Run": {
@@ -3106,6 +3162,51 @@
           "first_row"
         ]
       },
+      "ImageSlice": {
+        "description": "The part of a picture that one row shows.",
+        "type": "object",
+        "properties": {
+          "col": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "key": {
+            "description": "Never stands for another picture in the same pane.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "row": {
+            "description": "Which row of the picture this is.",
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "cols": {
+            "description": "The cells that the whole picture has to fit into.",
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "rows": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "required": [
+          "col",
+          "key",
+          "row",
+          "cols",
+          "rows"
+        ]
+      },
       "Cursor": {
         "type": "object",
         "properties": {
@@ -3239,6 +3340,52 @@
         "required": [
           "uri",
           "range"
+        ]
+      },
+      "Image": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "$ref": "#/$defs/ImageFormat"
+          },
+          "is_compressed": {
+            "description": "Whether `data` is compressed with zlib. Nobody has checked its size then.",
+            "type": "boolean"
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          }
+        },
+        "required": [
+          "format",
+          "is_compressed",
+          "width",
+          "height",
+          "data"
+        ]
+      },
+      "ImageFormat": {
+        "type": "string",
+        "enum": [
+          "Png",
+          "Rgb",
+          "Rgba"
         ]
       },
       "Listing": {

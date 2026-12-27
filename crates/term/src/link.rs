@@ -19,7 +19,9 @@ static URL: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) fn find(rows: Vec<(u32, Vec<Cell>)>, at: TextPoint) -> Option<Link> {
     let row = &rows.iter().find(|(line, _)| *line == at.line)?.1;
     let marked = row.get(at.col as usize)?.hyperlink();
-    if let Some(marked) = marked.filter(|link| !crate::osc::is_prompt(link)) {
+    if let Some(marked) =
+        marked.filter(|link| !crate::osc::is_prompt(link) && !crate::graphics::is_mark(link))
+    {
         let uri = marked.uri();
         let whole = URL
             .find(uri)
