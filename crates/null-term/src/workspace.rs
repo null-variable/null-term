@@ -4355,6 +4355,19 @@ mod tests {
             wait_for_text(&client, pane, mark, cx);
             screen(&client, pane)
         };
+        // `cat` repeats a finished line, which would split what is typed in the meantime.
+        let wait_for_answer = |pane, line: &str, cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            loop {
+                let shown = screen(&client, pane);
+                if shown.replace('\n', "").matches(line).count() > 1 {
+                    break;
+                }
+                assert!(start.elapsed() < PATIENCE, "no answer to {line}:\n{shown}");
+                cx.run_until_parked();
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
 
         focus(from, cx);
         assert!(cx.debug_bounds("status-broadcast").is_none());
@@ -4369,6 +4382,9 @@ mod tests {
             wait_for_text(&client, pane, "typedpasted", cx);
         }
         cx.simulate_keystrokes("enter");
+        for pane in [from, peer] {
+            wait_for_answer(pane, "typedpasted", cx);
+        }
         cx.dispatch_action(InsertSnippet("to-{{host}}".into()));
         for pane in [from, peer] {
             wait_for_text(&client, pane, "to-localhost", cx);
@@ -4415,8 +4431,9 @@ mod tests {
         }
         // On a line of its own, as the panes are too narrow for more.
         for pane in [from, peer, danger, third] {
-            let data = b"\r".to_vec();
+            let data = b"m5\r".to_vec();
             client.call(Request::Input { pane, data }).unwrap();
+            wait_for_answer(pane, "m5", cx);
         }
         cx.simulate_input("chosen");
         for pane in [from, peer] {
