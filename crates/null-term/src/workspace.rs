@@ -4167,6 +4167,123 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_file_panel_asks_about_host_keys(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-host-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let remote = dir.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::write(remote.join("a.txt"), "").unwrap();
+        let settings = format!(
+            "[[hosts]]\nname = 'nt-key'\ndirectory = '{}'",
+            remote.display()
+        );
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let servers = [
+            "/usr/libexec/sftp-server",
+            "/usr/lib/openssh/sftp-server",
+            "/usr/lib/ssh/sftp-server",
+            "/usr/libexec/openssh/sftp-server",
+        ];
+        let server = servers.iter().find(|path| Path::new(path).exists());
+        let server = server.expect("OpenSSH SFTP server");
+        // Stands for `ssh` and the program that it asks.
+        let (known, says) = (dir.join("known"), dir.join("says"));
+        let script = format!(
+            "#!/bin/sh\n[ -e '{known}' ] && exec {server}\n\
+             [ \"$NULL_TERM_TRUSTED_KEY\" = SHA256:new ] && touch '{known}' && exit 255\n\
+             [ -n \"$NULL_TERM_TRUSTED_KEY\" ] && cat '{says}' >&2\n\
+             echo 'Host key verification failed.' >&2\nexit 255\n",
+            known = known.display(),
+            says = says.display(),
+        );
+        let ssh = dir.join("ssh");
+        // Written by another process, as Linux runs no file that is still open for writing here.
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"])
+            .arg(script)
+            .arg(&ssh)
+            .status();
+        assert!(written.unwrap().success());
+        let (client, mux) = start("host-key", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/cat".into()]),
+            cwd: None,
+            cwd_from: None,
+            host: Some("nt-key".into()),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        let begin = Instant::now();
+        while !workspace.read_with(cx, |this, _| this.panes.contains_key(&pane)) {
+            assert!(begin.elapsed() < PATIENCE, "the pane did not arrive");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+        });
+        workspace.update(cx, |this, cx| {
+            let files = this.remote_files.get("nt-key").expect("a panel").clone();
+            let argv = vec![ssh.to_str().unwrap().to_owned()];
+            files.update(cx, |files, _| files.set_argv(argv, None));
+        });
+        let wait = |name: &'static str, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_none() {
+                assert!(begin.elapsed() < PATIENCE, "{name}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            wait(name, cx);
+            let bounds = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        // Without the key, there is only the reason.
+        std::fs::write(&says, "").unwrap();
+        click("files-connect", cx);
+        wait("files-problem", cx);
+        assert!(cx.debug_bounds("files-host-key").is_none());
+        // A changed one cannot be trusted here.
+        let changed = "SHA256:other.\nHost key for web has changed and\n";
+        std::fs::write(&says, changed).unwrap();
+        click("files-connect", cx);
+        wait("files-host-key", cx);
+        assert!(cx.debug_bounds("files-trust-key").is_none());
+        let new = "The authenticity of host 'web' can't be established.\nis: SHA256:new\n";
+        std::fs::write(&says, new).unwrap();
+        click("files-connect", cx);
+        click("files-refuse-key", cx);
+        assert!(cx.debug_bounds("files-host-key").is_none());
+        assert!(!known.exists());
+        click("files-connect", cx);
+        wait("files-trust-key", cx);
+        assert!(cx.debug_bounds("files-connect").is_none());
+        click("files-trust-key", cx);
+        wait("remote-a.txt", cx);
+        assert!(cx.debug_bounds("files-host-key").is_none());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
     fn the_file_panel_follows_a_typed_ssh(cx: &mut TestAppContext) {
         let (client, mux) = start("typed-ssh", cx);
         let window = wait_for_windows(cx, 1)[0];

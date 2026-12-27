@@ -3,7 +3,8 @@
 use crate::{
     chrome::{Shades, button, main_button, panel_header, right_panel, text},
     file_panel::{Folder, WIDTH, read_folder, size_text},
-    password, settings,
+    host_key::{self, HostKey},
+    password, remote, settings,
     transfers::{self, Transfers},
     workspace::short_path,
 };
@@ -68,6 +69,8 @@ pub struct RemoteFiles {
     edits: Vec<Edit>,
     /// What the user allowed a program on the host to copy, until there is a connection.
     asked: Option<(Direction, String)>,
+    /// The key of the host that `ssh` did not accept.
+    host_key: Option<HostKey>,
     problem: Option<SharedString>,
 }
 
@@ -188,6 +191,7 @@ impl RemoteFiles {
             copies: Vec::new(),
             edits: Vec::new(),
             asked: None,
+            host_key: None,
             problem: None,
         }
     }
@@ -383,6 +387,7 @@ impl RemoteFiles {
     ) {
         self.link = Link::Connecting;
         self.problem = None;
+        self.host_key = None;
         let only_copies = matches!(request, FilesRequest::ConnectScp { .. });
         self.send(request, cx, move |this, result, cx| match result {
             Ok(Response::Remote(remote)) => {
@@ -402,6 +407,10 @@ impl RemoteFiles {
             Ok(_) => {}
             Err(problem) => match scp.filter(|_| lacks_sftp(&problem)) {
                 Some(scp) => this.connect_with(scp, None, cx),
+                // shortcut: in a window of another machine, `ssh` runs there, out of reach.
+                None if host_key::is_refused(&problem) && !remote::is_remote(cx) => {
+                    this.ask_about_key(problem, cx);
+                }
                 None => {
                     this.link = Link::None;
                     this.asked = None;
@@ -410,6 +419,109 @@ impl RemoteFiles {
             },
         });
         cx.notify();
+    }
+
+    /// `ssh` did not tell the key when it failed with `problem`.
+    fn ask_about_key(&mut self, problem: String, cx: &mut Context<Self>) {
+        let argv = self.argv.clone();
+        let checking = cx
+            .background_executor()
+            .spawn(async move { host_key::check(&argv, None) });
+        cx.spawn(async move |this, cx| {
+            let result = checking.await;
+            let _ = this.update(cx, |this, cx| {
+                this.link = Link::None;
+                match result {
+                    Ok(Some(key)) => this.host_key = Some(key),
+                    // It may be about a host that only another one reaches.
+                    Ok(None) | Err(_) => {
+                        this.asked = None;
+                        this.fail(problem);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Connects again once `ssh` knows the key. If the host shows yet another one, that fails, and
+    /// the user is asked about it.
+    fn trust_key(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.host_key.take() else {
+            return;
+        };
+        self.link = Link::Connecting;
+        let argv = self.argv.clone();
+        let checking = cx
+            .background_executor()
+            .spawn(async move { host_key::check(&argv, Some(&key.fingerprint)) });
+        cx.spawn(async move |this, cx| {
+            let result = checking.await;
+            let _ = this.update(cx, |this, cx| {
+                this.link = Link::None;
+                match result {
+                    Ok(_) => this.connect(cx),
+                    Err(error) => {
+                        this.asked = None;
+                        this.fail(format!("{error:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refuse_key(&mut self, cx: &mut Context<Self>) {
+        self.host_key = None;
+        self.asked = None;
+        cx.notify();
+    }
+
+    fn key_card(&self, key: &HostKey, shades: &Shades, cx: &mut Context<Self>) -> Div {
+        let line = |color, line: String| text(11.5, color, line).whitespace_normal();
+        let card = div()
+            .debug_selector(|| "files-host-key".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(8.))
+            .mx(px(14.))
+            .my(px(8.))
+            .p(px(10.))
+            .rounded(px(6.))
+            .bg(shades.raised);
+        let server = &key.server;
+        let fingerprint = line(shades.foreground, key.fingerprint.clone());
+        if key.is_changed {
+            let warning = format!(
+                "The key of {server} has changed. Somebody may be posing as the host, or it was \
+                 set up again. This is its key now:"
+            );
+            let help = format!(
+                "Ask who runs the host. Only if the key is right, remove the old one with \
+                 ssh-keygen -R \"{server}\" and connect again."
+            );
+            return card
+                .child(line(shades.red, warning))
+                .child(fingerprint)
+                .child(line(shades.muted, help));
+        }
+        let question = format!(
+            "{server} is not known yet. Compare its key with the one that you got from who runs \
+             the host:"
+        );
+        let trust = main_button("files-trust-key", "Trust and connect", shades)
+            .debug_selector(|| "files-trust-key".into())
+            .on_click(cx.listener(|this, _, _, cx| this.trust_key(cx)));
+        let refuse = button("files-refuse-key", "Cancel", shades)
+            .debug_selector(|| "files-refuse-key".into())
+            .on_click(cx.listener(|this, _, _, cx| this.refuse_key(cx)));
+        card.child(line(shades.foreground, question))
+            .child(fingerprint)
+            .child(div().flex().gap(px(8.)).child(trust).child(refuse))
     }
 
     /// `or_home` shows the home directory if this one cannot be read.
@@ -1595,7 +1707,10 @@ impl Render for RemoteFiles {
             (_, Some(listing)) => Some(listing.path.clone()),
             _ => None,
         };
+        let is_new_key = self.host_key.as_ref().is_some_and(|key| !key.is_changed);
         let connect = match self.link {
+            // The card has its own button.
+            Link::None if is_new_key => None,
             Link::None => Some("Connect"),
             Link::Connecting => None,
             // The connection may have ended.
@@ -1620,6 +1735,8 @@ impl Render for RemoteFiles {
                 .px(px(14.))
                 .py(px(8.))
         });
+        let host_key = self.host_key.as_ref();
+        let host_key = host_key.map(|key| self.key_card(key, shades, cx));
         let input_box = |name: &'static str| {
             div()
                 .debug_selector(move || name.into())
@@ -1761,6 +1878,7 @@ impl Render for RemoteFiles {
             }))
             .children(warning)
             .children(problem)
+            .children(host_key)
             .children(asking)
             .children(connect)
             .children(tools)

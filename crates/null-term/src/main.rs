@@ -8,6 +8,7 @@ mod eyedropper;
 mod file_panel;
 mod gui;
 mod host_form;
+mod host_key;
 mod keymap;
 mod mcp;
 mod notifications;
@@ -46,6 +47,9 @@ fn main() -> Result<()> {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         // SAFETY: takes no pointers. Fails when there is no console to print to.
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    if let (Ok(trusted), [question]) = (std::env::var(host_key::TRUSTED_ENV), &args[..]) {
+        return host_key::answer(&trusted, question);
     }
     if let (Ok(host), [question]) = (std::env::var(password::HOST_ENV), &args[..]) {
         return password::answer(&host, question);
