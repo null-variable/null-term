@@ -592,26 +592,33 @@ impl RemoteFiles {
             *seen |= transfer.is_some();
             if is_over {
                 let done = transfer.filter(|transfer| transfer.state == TransferState::Done);
-                ended.push((edit.path.clone(), *id, done.map(|done| done.direction)));
+                ended.push((
+                    edit.path.clone(),
+                    *id,
+                    done.map(|done| (done.direction, done.done_bytes)),
+                ));
                 edit.transfer = None;
                 edit.busy = false;
             }
         }
         for (path, id, done) in ended {
             match done {
-                Some(Direction::Download) => {
+                Some((Direction::Download, _)) => {
                     transfers::dismiss(id, cx);
                     self.open_edit(&path, cx);
                 }
-                Some(Direction::Upload) => {
+                Some((Direction::Upload, sent)) => {
                     // Or every save would leave a line in the list.
                     transfers::dismiss(id, cx);
                     if let Some(edit) = self.find_edit(&path) {
                         edit.busy = true;
                     }
-                    self.look(path, cx, |this, path, found, cx| {
+                    self.look(path, cx, move |this, path, found, cx| {
                         if let Some(edit) = this.find_edit(path) {
-                            edit.theirs = found;
+                            // Somebody else may have written the file since, which the user has
+                            // not seen. A link does not tell the size of the file.
+                            // shortcut: another file of the same size is not noticed.
+                            edit.theirs = found.filter(|file| file.is_link || file.size == sent);
                             edit.busy = false;
                         }
                         this.send_edit(path, cx);
