@@ -1010,9 +1010,20 @@ impl RemoteFiles {
                 },
             ))
         });
-        let reason = match &transfer.state {
+        let retry = matches!(transfer.state, TransferState::Failed { .. }).then(|| {
+            let old = transfer.clone();
+            act(format!("transfer-retry-{id}"), "Retry").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let old = old.clone();
+                    transfers::dismiss(old.id, cx);
+                    // Asks again before it replaces something.
+                    this.copy(old.remote, old.direction, old.local, old.path, false, cx);
+                },
+            ))
+        });
+        let below = match &transfer.state {
             TransferState::Failed { reason } => Some(reason.clone()),
-            _ => None,
+            _ => transfers::pace(transfer, cx),
         };
         let bar = (transfer.state == TransferState::Running).then(|| {
             div().h(px(4.)).rounded(px(2.)).bg(shades.border).child(
@@ -1041,10 +1052,11 @@ impl RemoteFiles {
                     )
                     .child(text(11.5, color, info).flex_none())
                     .children(replace)
+                    .children(retry)
                     .child(end),
             )
             .children(bar)
-            .children(reason.map(|reason| text(11.5, shades.muted, reason).whitespace_normal()))
+            .children(below.map(|below| text(11.5, shades.muted, below).whitespace_normal()))
     }
 }
 

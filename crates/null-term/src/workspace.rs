@@ -3693,6 +3693,38 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
 
+        // What failed can be tried again.
+        let set_mode = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            std::fs::set_permissions(&remote, mode).unwrap();
+        };
+        std::fs::remove_file(remote.join("new.txt")).unwrap();
+        set_mode(0o500);
+        drop_file(cx);
+        let begin = Instant::now();
+        let failed = loop {
+            cx.run_until_parked();
+            let found = cx.update(|_, cx| {
+                let mut all = crate::transfers::all(cx).iter();
+                let found =
+                    all.find(|one| matches!(one.state, mux_protocol::TransferState::Failed { .. }));
+                found.map(|one| one.id)
+            });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(begin.elapsed() < PATIENCE, "the upload did not fail");
+            thread::sleep(Duration::from_millis(10));
+        };
+        set_mode(0o700);
+        click(format!("transfer-retry-{failed}").leak(), cx);
+        let begin = Instant::now();
+        while std::fs::read(remote.join("new.txt")).unwrap_or_default() != b"second" {
+            assert!(begin.elapsed() < PATIENCE, "the file was not sent again");
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+
         click("remote-old.txt", cx);
         click("files-download", cx);
         let saved = local.join("saved.txt");
