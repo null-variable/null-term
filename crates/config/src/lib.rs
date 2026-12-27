@@ -881,6 +881,8 @@ pub struct Config {
     /// Whether Ctrl+C copies while text is selected, except on macOS.
     pub copy_on_ctrl_c: bool,
     pub confirm_paste: ConfirmPaste,
+    /// Whether `#` at an empty prompt asks an agent for commands.
+    pub suggest_on_hash: bool,
     /// The defaults, then the user's. Later ones win.
     pub keybindings: Vec<KeyBinding>,
 }
@@ -968,12 +970,25 @@ struct ConfigFile {
     keybindings: Vec<KeyBinding>,
 }
 
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct KeysTable {
     /// Has no effect on macOS.
     copy_on_ctrl_c: CopyOnCtrlC,
     confirm_paste: ConfirmPaste,
+    /// Whether `#` at an empty prompt asks the first ACP agent for commands. Has no effect
+    /// without such an agent, or if the shell does not mark its prompts.
+    suggest_on_hash: bool,
+}
+
+impl Default for KeysTable {
+    fn default() -> Self {
+        Self {
+            copy_on_ctrl_c: CopyOnCtrlC::default(),
+            confirm_paste: ConfirmPaste::default(),
+            suggest_on_hash: true,
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Deserialize, JsonSchema)]
@@ -1617,6 +1632,7 @@ fn resolve(text: &str, dir: &Path) -> Result<Config, String> {
         acp_agents: file.acp_agents,
         copy_on_ctrl_c: file.keys.copy_on_ctrl_c == CopyOnCtrlC::WhenSelected,
         confirm_paste: file.keys.confirm_paste,
+        suggest_on_hash: file.keys.suggest_on_hash,
         keybindings,
     })
 }
@@ -2543,6 +2559,9 @@ mod tests {
             load_files("ctrl-c", &[(FILE, &text)]).map(|config| config.copy_on_ctrl_c)
         };
         assert!(Config::default().copy_on_ctrl_c);
+        assert!(Config::default().suggest_on_hash);
+        let off = load_files("hash", &[(FILE, "keys.suggest_on_hash = false")]);
+        assert!(!off.unwrap().suggest_on_hash);
         assert_eq!(copies("when_selected"), Ok(true));
         assert_eq!(copies("never"), Ok(false));
         assert!(copies("always").unwrap_err().contains("line 1: "));

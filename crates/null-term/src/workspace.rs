@@ -50,7 +50,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use terminal_view::TerminalView;
+use terminal_view::{SuggestCommands, TerminalView};
 
 actions!(
     workspace,
@@ -2590,6 +2590,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, snippet: &InsertSnippet, window, cx| {
                 this.insert_snippet(&snippet.0, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SuggestCommands, window, cx| {
+                if this.palette.is_none() {
+                    this.toggle_palette(window, cx);
+                }
+                if let Some(palette) = &this.palette {
+                    palette.view.update(cx, Palette::begin_wish);
+                }
+            }))
             .on_action(cx.listener(|this, to: &InsertSuggestion, window, cx| {
                 if let Some(pane) = this.panes.get(&to.pane) {
                     pane.view
@@ -5033,8 +5041,27 @@ exec cat
             cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
         }
-        cx.dispatch_action(TogglePalette);
-        cx.simulate_input("# say two");
+        // Stands in for a shell that marks its prompts.
+        let data = r#"exec sh -c "printf '\033]133;A\007rea''dy> '; exec cat""#;
+        let data = format!("{data}\r").into_bytes();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "ready>", cx);
+        let is_open =
+            |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.palette.is_some());
+        let begin = Instant::now();
+        while !workspace.read_with(cx, |this, cx| {
+            this.panes[&pane].view.read(cx).is_at_free_prompt()
+        }) {
+            assert!(begin.elapsed() < PATIENCE, "the prompt is not seen");
+            thread::sleep(Duration::from_millis(10));
+            // Nothing else draws in tests, and the view fetches once per frame.
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_input("#");
+        cx.run_until_parked();
+        assert!(is_open(cx));
+        cx.simulate_input("say two");
         cx.run_until_parked();
         assert!(cx.debug_bounds("suggestion").is_some());
         assert!(cx.debug_bounds("suggest-0").is_none());
@@ -5050,6 +5077,10 @@ exec cat
         assert!(workspace.read_with(cx, |this, _| this.palette.is_none()));
         wait_for_text(&client, pane, "echo t''wo", cx);
         assert!(!screen(&client, pane).contains("\ntwo"));
+        // Only at the start of the line.
+        cx.simulate_input("#");
+        wait_for_text(&client, pane, "echo t''wo#", cx);
+        assert!(!is_open(cx));
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

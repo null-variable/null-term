@@ -92,8 +92,11 @@ fn update(result: Result<Config, String>, cx: &mut App) {
             settings.problem = None;
             let copies = settings.config.copy_on_ctrl_c;
             let confirm = settings.config.confirm_paste;
+            let config = &settings.config;
+            let suggests = config.suggest_on_hash && !config.acp_agents.is_empty();
             terminal_view::set_copy_on_ctrl_c(copies, cx);
             terminal_view::set_confirm_paste(confirm, cx);
+            terminal_view::set_suggest_on_hash(suggests, cx);
             keymap::apply(keys, cx);
             if looks_change {
                 picture::forget(cx);

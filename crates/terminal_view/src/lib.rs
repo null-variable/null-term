@@ -53,6 +53,11 @@ actions!(
 #[action(namespace = terminal, no_json)]
 pub struct SendText(pub String);
 
+/// The user typed `#` at an empty prompt, to ask an agent for commands.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal, no_json)]
+pub struct SuggestCommands;
+
 const LINES_PER_WHEEL_NOTCH: f32 = 3.;
 /// Pause before searching again while the program prints.
 const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
@@ -64,6 +69,8 @@ pub fn init(cx: &mut App) {
     set_appearance(config.dark, cx);
     set_copy_on_ctrl_c(config.copy_on_ctrl_c, cx);
     set_confirm_paste(config.confirm_paste, cx);
+    // Nobody could answer until the settings name an agent.
+    set_suggest_on_hash(false, cx);
 }
 
 struct CopyOnCtrlC(bool);
@@ -73,6 +80,15 @@ impl gpui::Global for CopyOnCtrlC {}
 /// Whether Ctrl+C copies while text is selected. It never does on macOS.
 pub fn set_copy_on_ctrl_c(copies: bool, cx: &mut App) {
     cx.set_global(CopyOnCtrlC(copies));
+}
+
+struct SuggestOnHash(bool);
+
+impl gpui::Global for SuggestOnHash {}
+
+/// Whether `#` at an empty prompt runs `SuggestCommands`.
+pub fn set_suggest_on_hash(suggests: bool, cx: &mut App) {
+    cx.set_global(SuggestOnHash(suggests));
 }
 
 struct Confirm(ConfirmPaste);
@@ -446,6 +462,8 @@ impl TerminalView {
             let to = ScrollTo::Bottom;
             self.send(Request::Scroll { pane, to });
         }
+        // The next frame may take a while to tell.
+        self.grid.modes.free_prompt = false;
         self.send(Request::Input { pane, data });
     }
 
@@ -914,6 +932,11 @@ impl TerminalView {
         self.set_zoom(zoomed - size, cx);
     }
 
+    /// Whether a shell that marks its prompts waits at an empty line, as far as known.
+    pub fn is_at_free_prompt(&self) -> bool {
+        self.grid.modes.free_prompt
+    }
+
     pub fn font_size(&self) -> f32 {
         (self.look.font.size + self.zoom).clamp(*FONT_SIZES.start(), *FONT_SIZES.end())
     }
@@ -1164,6 +1187,14 @@ impl EntityInputHandler for TerminalView {
         // Drawing before the echo arrives would use up this refresh and delay the echo to a later one.
         if self.preedit.take().is_some() {
             cx.notify();
+        }
+        if text == "#"
+            && self.grid.modes.free_prompt
+            && self.peers.is_empty()
+            && cx.global::<SuggestOnHash>().0
+        {
+            window.dispatch_action(Box::new(SuggestCommands), cx);
+            return;
         }
         if !text.is_empty() && self.may_type(window, cx) {
             let data = text.replace('\n', "\r").into_bytes();

@@ -1,5 +1,5 @@
 {
-  "protocol": 44,
+  "protocol": 45,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -3088,6 +3088,10 @@
           },
           "mouse_sgr": {
             "type": "boolean"
+          },
+          "free_prompt": {
+            "description": "Whether a shell that marks its prompts waits at an empty line.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3098,7 +3102,8 @@
           "mouse_click",
           "mouse_drag",
           "mouse_motion",
-          "mouse_sgr"
+          "mouse_sgr",
+          "free_prompt"
         ]
       },
       "ScrollInfo": {

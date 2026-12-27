@@ -273,6 +273,12 @@ impl Palette {
             .children(ask.map(|ask| div().flex().child(ask)))
     }
 
+    /// Has the user go on with what they want from an agent.
+    pub fn begin_wish(&mut self, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_text("# ".into(), cx));
+    }
+
     /// The agent only hears what the user typed once they ask for it.
     fn ask(&mut self, cx: &mut Context<Self>) {
         let text = wish(self.input.read(cx).text()).to_owned();

@@ -310,7 +310,10 @@ impl Terminal {
     }
 
     pub fn modes(&self) -> Modes {
-        modes(*self.term.mode())
+        Modes {
+            free_prompt: self.free_prompt().is_some(),
+            ..modes(*self.term.mode())
+        }
     }
 
     /// Goes up with every change.
@@ -941,7 +944,7 @@ impl Terminal {
             rows: self.size.rows,
             changed,
             cursor: self.cursor(),
-            modes: modes(*self.term.mode()),
+            modes: self.modes(),
             scroll: ScrollInfo {
                 offset: grid.display_offset() as u32,
                 history: self.history() as u32,
@@ -1145,6 +1148,7 @@ fn modes(mode: TermMode) -> Modes {
         mouse_drag: mode.contains(TermMode::MOUSE_DRAG),
         mouse_motion: mode.contains(TermMode::MOUSE_MOTION),
         mouse_sgr: mode.contains(TermMode::SGR_MOUSE),
+        free_prompt: false,
     }
 }
 

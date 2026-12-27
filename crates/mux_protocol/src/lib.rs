@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 44;
-pub const MIN_PROTOCOL: u16 = 44;
+pub const PROTOCOL: u16 = 45;
+pub const MIN_PROTOCOL: u16 = 45;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -1022,6 +1022,8 @@ pub struct Modes {
     pub mouse_drag: bool,
     pub mouse_motion: bool,
     pub mouse_sgr: bool,
+    /// Whether a shell that marks its prompts waits at an empty line.
+    pub free_prompt: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
