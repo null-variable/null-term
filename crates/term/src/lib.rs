@@ -6,6 +6,7 @@ mod osc;
 mod packed;
 mod saved;
 pub mod search;
+mod sixel;
 
 pub use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::{
@@ -491,6 +492,10 @@ impl Terminal {
                 self.draw(&sequence);
                 return None;
             }
+            osc::Mark::Sixel(data) => {
+                self.draw_sixel(&data);
+                return None;
+            }
         }
         self.set_link(link);
         event
@@ -519,6 +524,20 @@ impl Terminal {
         }
         self.has_new_graphics |=
             outcome.clears_screen || outcome.is_changed || outcome.place.is_some();
+    }
+
+    fn draw_sixel(&mut self, data: &[u8]) {
+        if self.sync_deadline().is_some() {
+            self.parser.stop_sync(&mut self.term);
+        }
+        let Some(place) = self.graphics.sixel(data, self.size.cell_px) else {
+            return;
+        };
+        let column = self.term.grid().cursor.point.column;
+        self.place(&place);
+        // Below where it was, unlike with the kitty protocol.
+        self.term.grid_mut().cursor.point.column = column;
+        self.has_new_graphics = true;
     }
 
     /// Puts a picture where the cursor is, and the cursor behind its last line.
@@ -1143,6 +1162,10 @@ impl Terminal {
         events
             .into_iter()
             .filter_map(|event| match event {
+                // The answer of `alacritty_terminal` to what the terminal can do. 4 is sixel.
+                VtEvent::PtyWrite(text) if text == "\x1b[?6c" => {
+                    Some(TermEvent::Reply("\x1b[?62;4c".into()))
+                }
                 VtEvent::PtyWrite(text) => Some(TermEvent::Reply(text)),
                 VtEvent::Title(title) => Some(TermEvent::Title(title)),
                 VtEvent::ResetTitle => Some(TermEvent::Title(String::new())),

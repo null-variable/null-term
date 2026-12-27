@@ -5,6 +5,7 @@
 
 use crate::{
     Command, Terminal, Unmarked, graphics::Graphics, options, osc::Scanner, packed::PackedRow,
+    sixel,
 };
 use alacritty_terminal::{
     Term,
@@ -212,10 +213,11 @@ impl Terminal {
             unmarked: self.unmarked.clone(),
             commands: commands.collect(),
             // The parser ignores what is inside, which can be longer than the tail.
-            unfinished: if self.osc.is_in_apc() {
-                b"\x1b_".to_vec()
-            } else {
-                unfinished(&self.tail).to_vec()
+            unfinished: match self.osc.picture_start() {
+                // Without the final letter, the rest could be taken for one.
+                Some(sixel::START) => b"\x1bPq".to_vec(),
+                Some(start) => start.to_vec(),
+                None => unfinished(&self.tail).to_vec(),
             },
             osc: std::mem::take(&mut self.osc),
             graphics: std::mem::take(&mut self.graphics),
@@ -633,16 +635,40 @@ mod tests {
     #[test]
     fn pictures_are_kept_even_half_sent() {
         let data = "AAAA".repeat(30 * 30);
-        let output = format!("a\x1b_Ga=T,f=24,s=30,v=30,i=1,q=2;{data}\x1b\\b");
-        for cut in [3, 20, 60, output.len() - 2, output.len()] {
-            let mut kept = terminal();
-            kept.advance(&output.as_bytes()[..cut]);
-            let mut restored = Terminal::restore(&kept.save()).unwrap();
-            restored.advance(&output.as_bytes()[cut..]);
-            let row = restored.frame(0).changed.remove(0).1;
-            assert_eq!(row.runs[0].text, "a", "cut at {cut}");
-            assert_eq!(row.images.len(), 1, "cut at {cut}");
-            assert!(restored.image(row.images[0].key).is_some());
+        let kitty = format!("a\x1b_Ga=T,f=24,s=30,v=30,i=1,q=2;{data}\x1b\\b");
+        let sixel = "a\x1bPq#1;2;100;0;0!30~-!30~-!30~\x1b\\b".to_owned();
+        for output in [kitty, sixel] {
+            for cut in [3, 20, output.len() / 2, output.len() - 2, output.len()] {
+                let mut kept = terminal();
+                kept.advance(&output.as_bytes()[..cut]);
+                let mut restored = Terminal::restore(&kept.save()).unwrap();
+                restored.advance(&output.as_bytes()[cut..]);
+                let row = restored.frame(0).changed.remove(0).1;
+                assert_eq!(row.runs[0].text, "a", "cut at {cut}");
+                assert_eq!(row.images.len(), 1, "cut at {cut}");
+                assert!(restored.image(row.images[0].key).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn sixel_pictures_leave_the_cursor_below_their_start() {
+        let mut term = terminal();
+        // 30 x 18 pixels, in cells of 8 x 16.
+        let events = term.advance(b"ab\x1bP0;1q!30~-!30~-!30~\x1b\\\x1b[6n\x1b[c");
+        let replies: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                TermEvent::Reply(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, ["\x1b[2;3R", "\x1b[?62;4c"]);
+        let changed = term.frame(0).changed;
+        for (at, (_, row)) in changed.iter().take(2).enumerate() {
+            let slice = &row.images[0];
+            assert_eq!((slice.col, slice.row), (2, at as u16));
+            assert_eq!((slice.cols, slice.rows), (4, 2));
         }
     }
 

@@ -1,6 +1,6 @@
 //! Picks out the OSC sequences that `alacritty_terminal` ignores, and those with pictures.
 
-use crate::graphics;
+use crate::{graphics, sixel};
 use alacritty_terminal::term::cell::{Cell, Hyperlink};
 use memchr::memchr;
 use percent_encoding::{percent_decode, percent_decode_str};
@@ -30,11 +30,17 @@ enum State {
     Escape,
     Osc,
     Apc,
+    Dcs,
 }
 
 impl Scanner {
-    pub fn is_in_apc(&self) -> bool {
-        matches!(self.state, State::Apc)
+    /// What started the sequence that the output is in, if that can hold a picture.
+    pub fn picture_start(&self) -> Option<&'static [u8]> {
+        match self.state {
+            State::Apc => Some(b"\x1b_"),
+            State::Dcs => Some(sixel::START),
+            _ => None,
+        }
     }
 
     /// Calls `found` with what is inside each sequence that ends in `bytes`, or `RESET`, and the
@@ -57,36 +63,38 @@ impl Scanner {
                     self.state = match bytes[0] {
                         b']' => State::Osc,
                         b'_' => State::Apc,
+                        b'P' => State::Dcs,
                         ESC => State::Escape,
                         _ => State::Ground,
                     };
                     self.text.clear();
-                    if self.is_in_apc() {
-                        self.text.extend_from_slice(b"\x1b_");
+                    if let Some(start) = self.picture_start() {
+                        self.text.extend_from_slice(start);
                     }
                     1
                 }
-                State::Osc | State::Apc => {
-                    let is_apc = self.is_in_apc();
-                    let max = if is_apc {
+                State::Osc | State::Apc | State::Dcs => {
+                    let is_osc = matches!(self.state, State::Osc);
+                    let max = if !is_osc {
                         graphics::MAX_SEQUENCE
                     } else {
                         MAX_LEN
                     };
                     let is_end =
-                        |byte: &u8| matches!(*byte, CAN | SUB | ESC) || *byte == BEL && !is_apc;
+                        |byte: &u8| matches!(*byte, CAN | SUB | ESC) || *byte == BEL && is_osc;
                     let end = bytes.iter().position(is_end);
                     let text = &bytes[..end.unwrap_or(bytes.len())];
                     // One more than allowed marks it as too long.
                     let room = max + 1 - self.text.len();
                     self.text.extend_from_slice(&text[..text.len().min(room)]);
                     let Some(end) = end else { return };
-                    let is_wanted =
-                        !is_apc || bytes[end] == ESC && self.text.starts_with(graphics::START);
+                    let is_picture =
+                        self.text.starts_with(graphics::START) || sixel::data(&self.text).is_some();
+                    let is_wanted = is_osc || bytes[end] == ESC && is_picture;
                     if self.text.len() <= max && is_wanted {
                         found(&self.text, len - bytes.len() + end + 1);
                     }
-                    if is_apc {
+                    if !is_osc {
                         // Pictures take much memory.
                         self.text = Vec::new();
                     }
@@ -119,6 +127,7 @@ pub(crate) enum Mark {
     StatusQuery,
     /// A picture, or something about one.
     Graphics(Vec<u8>),
+    Sixel(Vec<u8>),
 }
 
 pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
@@ -130,6 +139,9 @@ pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
     }
     if let Some(sequence) = osc.strip_prefix(graphics::START) {
         return Some(Mark::Graphics(sequence.to_vec()));
+    }
+    if let Some(data) = sixel::data(osc) {
+        return Some(Mark::Sixel(data.to_vec()));
     }
     if agent::is_query(osc) {
         return Some(Mark::StatusQuery);

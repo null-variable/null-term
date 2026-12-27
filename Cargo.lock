@@ -6619,6 +6619,7 @@ dependencies = [
  "agent",
  "alacritty_terminal",
  "base64 0.22.1",
+ "flate2",
  "gethostname",
  "memchr",
  "mux_protocol",

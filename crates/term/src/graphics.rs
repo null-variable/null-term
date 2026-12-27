@@ -3,6 +3,7 @@
 //! shortcut: only data inside the output, without animations, cut-outs and layers. Programs are
 //! told so and can fall back. Files stay unread, as a remote program could name any.
 
+use crate::sixel;
 use alacritty_terminal::term::cell::Hyperlink;
 use base64::{
     Engine as _,
@@ -220,6 +221,13 @@ impl Graphics {
             outcome.reply = command.reply(&result);
         }
         outcome
+    }
+
+    /// Programs get no answer about these, even if one is broken.
+    pub fn sixel(&mut self, data: &[u8], cell_px: (u16, u16)) -> Option<Place> {
+        let image = sixel::decode(data).filter(|image| image.data.len() <= MAX_BYTES)?;
+        let key = self.add(image);
+        self.place(&Command::default(), key, cell_px).ok()
     }
 
     fn finish(
