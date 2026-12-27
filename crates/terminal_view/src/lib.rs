@@ -9,6 +9,7 @@ mod spoken;
 mod text_area;
 mod text_input;
 mod theme;
+mod undo;
 
 pub use text_area::TextArea;
 pub use text_input::{TextChanged, TextInput};

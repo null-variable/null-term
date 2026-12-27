@@ -1,6 +1,6 @@
 //! A line of text to type into, with input methods.
 
-use crate::{Copy, Paste, grid, theme, utf16_len};
+use crate::{Copy, Paste, grid, theme, undo::History, utf16_len};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -34,6 +34,8 @@ pub struct TextInput {
     anchor: usize,
     /// The mouse button went down here and is still held.
     dragging: bool,
+    /// Empty for a password.
+    history: History,
     /// How much of the start is out of view.
     scroll: Pixels,
     /// The text as last painted and where it starts, until it changes.
@@ -55,6 +57,7 @@ impl TextInput {
             caret: 0,
             anchor: 0,
             dragging: false,
+            history: History::default(),
             scroll: px(0.),
             line: None,
             caret_bounds: None,
@@ -76,6 +79,7 @@ impl TextInput {
         self.caret = text.len();
         self.anchor = self.caret;
         self.text = text;
+        self.history = History::default();
         self.changed(cx);
     }
 
@@ -96,10 +100,27 @@ impl TextInput {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if !self.masked {
+            self.history.record(&self.text, self.caret, &range, text);
+        }
         self.caret = range.start + text.len();
         self.anchor = self.caret;
         if !range.is_empty() || !text.is_empty() {
             self.text.replace_range(range, text);
+            self.changed(cx);
+        }
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let state = if forward {
+            self.history.redo(&self.text, self.caret)
+        } else {
+            self.history.undo(&self.text, self.caret)
+        };
+        if let Some((text, caret)) = state {
+            self.text = text;
+            self.caret = caret;
+            self.anchor = caret;
             self.changed(cx);
         }
     }
@@ -138,7 +159,6 @@ impl TextInput {
         self.text.len() - word.trim_start_matches(char::is_alphanumeric).len()
     }
 
-    // shortcut: there is no undo.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         let by_word = mods.alt || mods.control;
@@ -176,6 +196,8 @@ impl TextInput {
                 }
             }
             "v" if command => self.paste(cx),
+            "z" if command => self.step(mods.shift, cx),
+            "y" if command && !mods.platform => self.step(true, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -515,6 +537,33 @@ mod tests {
         assert_eq!(copied(cx).as_deref(), Some("one two"));
         cx.simulate_keystrokes("end alt-backspace");
         assert_eq!(input.read_with(cx, |input, _| input.text.clone()), "");
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(input.read_with(cx, |input, _| input.text.clone()), "");
+    }
+
+    #[gpui::test]
+    fn changes_are_taken_back_by_word(cx: &mut TestAppContext) {
+        let (input, cx) = open(false, cx);
+        cx.simulate_input("one 두울");
+        for (keys, typed, expected) in [
+            ("secondary-z", "", "one"),
+            ("secondary-z", "", ""),
+            ("secondary-z", "", ""),
+            ("secondary-shift-z", "", "one"),
+            ("secondary-shift-z", "", "one 두울"),
+            ("secondary-z", "!", "one!"),
+            // Typing leaves nothing to bring back.
+            ("secondary-shift-z", "", "one!"),
+            ("secondary-a backspace", "", ""),
+            ("secondary-z", "", "one!"),
+            ("home", "a", "aone!"),
+            ("secondary-z", "b", "bone!"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.simulate_input(typed);
+            let text = input.read_with(cx, |input, _| input.text.clone());
+            assert_eq!(text, expected, "{keys} {typed}");
+        }
     }
 
     #[gpui::test]

@@ -1,6 +1,6 @@
 //! Several lines of text to change, with input methods.
 
-use crate::{Copy, Paste, grid, theme, utf16_len};
+use crate::{Copy, Paste, grid, theme, undo::History, utf16_len};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, EntityInputHandler,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -19,7 +19,6 @@ const CARET_WIDTH: Pixels = px(2.);
 const MAX_LINES: usize = 9;
 
 /// As wide as its parent. Keys that do not edit go on to the parent.
-// shortcut: there is no undo.
 pub struct TextArea {
     focus: FocusHandle,
     /// What screen readers call it.
@@ -31,6 +30,7 @@ pub struct TextArea {
     anchor: usize,
     /// The mouse button went down in the text and is still down.
     dragging: bool,
+    history: History,
     preedit: Option<String>,
     /// As last laid out, with the preedit in it.
     lines: Vec<WrappedLine>,
@@ -51,6 +51,7 @@ impl TextArea {
             caret: 0,
             anchor: 0,
             dragging: false,
+            history: History::default(),
             preedit: None,
             lines: Vec::new(),
             bounds: Bounds::default(),
@@ -66,6 +67,7 @@ impl TextArea {
     /// Shows the start of the text.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.text = text;
+        self.history = History::default();
         self.preedit = None;
         self.move_to(0, false, cx);
     }
@@ -92,9 +94,22 @@ impl TextArea {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.history.record(&self.text, self.caret, &range, text);
         let caret = range.start + text.len();
         self.text.replace_range(range, text);
         self.move_to(caret, false, cx);
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let state = if forward {
+            self.history.redo(&self.text, self.caret)
+        } else {
+            self.history.undo(&self.text, self.caret)
+        };
+        if let Some((text, caret)) = state {
+            self.text = text;
+            self.move_to(caret, false, cx);
+        }
     }
 
     fn previous(&self, by_word: bool) -> usize {
@@ -172,6 +187,8 @@ impl TextArea {
                 }
             }
             "v" if command => self.paste(cx),
+            "z" if command => self.step(mods.shift, cx),
+            "y" if command && !mods.platform => self.step(true, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -581,6 +598,23 @@ mod tests {
         assert_eq!(text(&area, cx), "\nthree");
         cx.simulate_keystrokes("secondary-v secondary-v");
         assert_eq!(text(&area, cx), "one\ntwoone\ntwo\nthree");
+    }
+
+    #[gpui::test]
+    fn changes_are_taken_back(cx: &mut TestAppContext) {
+        let (area, cx) = open("one\ntwo", cx);
+        for (keys, typed, expected) in [
+            ("secondary-z", "", "one\ntwo"),
+            ("secondary-a", "x", "x"),
+            ("enter", "y", "x\ny"),
+            ("secondary-z", "", "x"),
+            ("secondary-z", "", "one\ntwo"),
+            ("secondary-shift-z secondary-shift-z", "", "x\ny"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.simulate_input(typed);
+            assert_eq!(text(&area, cx), expected, "{keys}");
+        }
     }
 
     #[gpui::test]
