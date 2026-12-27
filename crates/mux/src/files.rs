@@ -18,8 +18,10 @@ use transfer::{Control, FtpLogin, Kept, Outcome, Remote};
 
 /// For each connection.
 const PARALLEL: usize = 3;
-/// Keeps a listing well below the size limit of a message.
-const MOST_FILES: usize = 20_000;
+/// Leaves room for the rest of the message.
+const LISTING_BYTES: usize = mux_protocol::MAX_FRAME_BYTES - 64 * 1024;
+/// More than a file takes in a message apart from its name.
+const FILE_BYTES: usize = 40;
 const PROGRESS_PAUSE: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
@@ -145,8 +147,9 @@ impl Mux {
             }
             FilesRequest::List { remote: id, path } => {
                 let listing = remote(id)?.list(&path).await.map_err(failure)?;
-                let more = listing.files.len().saturating_sub(MOST_FILES) as u64;
-                let files = listing.files.into_iter().take(MOST_FILES);
+                let shown = fitting(listing.files.iter().map(|file| file.name.len()));
+                let more = (listing.files.len() - shown) as u64;
+                let files = listing.files.into_iter().take(shown);
                 Ok(Response::Listing(Listing {
                     path: listing.path,
                     files: files
@@ -392,5 +395,51 @@ fn invalid(field: &str, reason: &str) -> MuxError {
     MuxError::InvalidArgument {
         field: field.into(),
         reason: reason.into(),
+    }
+}
+
+/// How many files with names of these lengths fit into one message.
+fn fitting(names: impl Iterator<Item = usize>) -> usize {
+    names
+        .scan(0, |bytes, name| {
+            *bytes += name + FILE_BYTES;
+            Some(*bytes)
+        })
+        .take_while(|bytes| *bytes <= LISTING_BYTES)
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_fits_into_one_message() {
+        let send = |count: usize, name: &str| {
+            let shown = fitting(std::iter::repeat_n(name.len(), count));
+            let file = RemoteFile {
+                name: name.into(),
+                is_dir: false,
+                is_link: true,
+                size: u64::MAX,
+                modified: Some(u32::MAX),
+                mode: Some(u32::MAX),
+            };
+            let listing = Response::Listing(Listing {
+                path: "/".repeat(4096),
+                files: vec![file; shown],
+                more: (count - shown) as u64,
+            });
+            let message = mux_protocol::Envelope::Response {
+                id: u64::MAX,
+                body: Ok(listing),
+            };
+            mux_protocol::write_message(&mut std::io::sink(), &message).unwrap();
+            shown
+        };
+        assert_eq!(send(100_000, &"n".repeat(100)), 100_000);
+        let shown = send(100_000, &"n".repeat(255));
+        assert!((50_000..100_000).contains(&shown), "{shown}");
+        assert!(send(1_000_000, "n") < 1_000_000);
     }
 }

@@ -12,10 +12,10 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
+    AppContext, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
-    px, relative,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -24,6 +24,7 @@ use mux_protocol::{
 };
 use std::{
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -935,78 +936,15 @@ impl RemoteFiles {
         shades: &Shades,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let raised = shades.raised;
-        let row = |index: usize, icon: &'static str, name: String, color| {
-            div()
-                .id(("remote-file", index))
-                .role(Role::Button)
-                .aria_label(name.clone())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .h(px(26.))
-                .px(px(14.))
-                .cursor_pointer()
-                .hover(move |row| row.bg(raised))
-                .child(text(12.5, shades.muted, icon).flex_none().w(px(14.)))
-                .child(text(12.5, color, name).flex_1().min_w_0().truncate())
-        };
-        let mut rows = Vec::new();
-        if let Some(parent) = parent(&listing.path) {
-            let parent = parent.to_owned();
-            rows.push(
-                row(0, "↰", "..".into(), shades.foreground)
-                    .debug_selector(|| "remote-parent".into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(parent.clone(), cx))),
-            );
-        }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_secs();
-        for (index, file) in listing.files.iter().enumerate() {
-            let color = match file {
-                _ if file.is_link => shades.accent,
-                _ if file.name.starts_with('.') => shades.muted,
-                _ => shades.foreground,
-            };
-            let icon = if file.is_dir { "▸" } else { "·" };
-            let size = (!file.is_dir).then(|| size_text(file.size));
-            let age = file
-                .modified
-                .map(|time| age(now.saturating_sub(time.into())));
-            let cell = |width: f32, label: Option<String>| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .w(px(width))
-                    .child(text(11.5, shades.muted, label.unwrap_or_default()))
-            };
-            let (name, right_name) = (file.name.clone(), file.name.clone());
-            let path = join(&listing.path, &name);
-            let (is_dir, selector) = (file.is_dir, format!("remote-{name}"));
-            rows.push(
-                row(index + 1, icon, name.clone(), color)
-                    .debug_selector(move || selector)
-                    .when(self.selected.as_ref() == Some(&name), |row| {
-                        row.bg(raised).aria_selected(true)
-                    })
-                    .child(cell(60., size))
-                    .child(cell(32., age))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_dir {
-                            this.open(path.clone(), cx);
-                        } else {
-                            this.select(name.clone(), cx);
-                        }
-                    }))
-                    // A click opens a directory, so this is how to rename or delete one.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| this.select(right_name.clone(), cx)),
-                    ),
-            );
-        }
+        let shades = *shades;
+        let count = listing.files.len() + usize::from(parent(&listing.path).is_some());
+        // Each directory has its own scroll position, so a new one starts at the top.
+        let id = SharedString::from(format!("remote-rows {}", listing.path));
+        let rows = cx.processor(move |this, range: Range<usize>, _, cx| {
+            range
+                .filter_map(|index| this.row(index, &shades, cx))
+                .collect::<Vec<_>>()
+        });
         let more = (listing.more > 0).then(|| format!("{} more files", listing.more));
         let hint = "Drop files here to upload. Right-click to select a folder.";
         div()
@@ -1016,12 +954,11 @@ impl RemoteFiles {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .drag_over::<ExternalPaths>(move |list, _, _, _| list.bg(raised))
+            .drag_over::<ExternalPaths>(move |list, _, _, _| list.bg(shades.raised))
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
                 this.upload(files.paths(), cx);
             }))
-            .children(rows)
+            .child(uniform_list(id, count, rows).flex_1().min_h_0())
             .children(more.map(|more| text(11.5, shades.muted, more).px(px(14.)).py(px(8.))))
             .child(
                 text(11., shades.dim, hint)
@@ -1029,6 +966,85 @@ impl RemoteFiles {
                     .px(px(14.))
                     .py(px(10.)),
             )
+    }
+
+    /// The parent directory comes first, if there is one.
+    fn row(&self, index: usize, shades: &Shades, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let listing = self.listing.as_ref()?;
+        let raised = shades.raised;
+        let row = |icon: &'static str, name: String, color| {
+            div()
+                .id(("remote-file", index))
+                .role(Role::Button)
+                .aria_label(name.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .h(px(26.))
+                .px(px(14.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(raised))
+                .child(text(12.5, shades.muted, icon).flex_none().w(px(14.)))
+                .child(text(12.5, color, name).flex_1().min_w_0().truncate())
+        };
+        let index = match parent(&listing.path) {
+            Some(parent) if index == 0 => {
+                let parent = parent.to_owned();
+                return Some(
+                    row("↰", "..".into(), shades.foreground)
+                        .debug_selector(|| "remote-parent".into())
+                        .on_click(cx.listener(move |this, _, _, cx| this.open(parent.clone(), cx))),
+                );
+            }
+            Some(_) => index - 1,
+            None => index,
+        };
+        let file = listing.files.get(index)?;
+        let color = match file {
+            _ if file.is_link => shades.accent,
+            _ if file.name.starts_with('.') => shades.muted,
+            _ => shades.foreground,
+        };
+        let icon = if file.is_dir { "▸" } else { "·" };
+        let size = (!file.is_dir).then(|| size_text(file.size));
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.unwrap_or_default().as_secs();
+        let age = file
+            .modified
+            .map(|time| age(now.saturating_sub(time.into())));
+        let cell = |width: f32, label: Option<String>| {
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .w(px(width))
+                .child(text(11.5, shades.muted, label.unwrap_or_default()))
+        };
+        let (name, right_name) = (file.name.clone(), file.name.clone());
+        let path = join(&listing.path, &name);
+        let (is_dir, selector) = (file.is_dir, format!("remote-{name}"));
+        Some(
+            row(icon, name.clone(), color)
+                .debug_selector(move || selector)
+                .when(self.selected.as_ref() == Some(&name), |row| {
+                    row.bg(raised).aria_selected(true)
+                })
+                .child(cell(60., size))
+                .child(cell(32., age))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_dir {
+                        this.open(path.clone(), cx);
+                    } else {
+                        this.select(name.clone(), cx);
+                    }
+                }))
+                // A click opens a directory, so this is how to rename or delete one.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| this.select(right_name.clone(), cx)),
+                ),
+        )
     }
 
     fn transfer(

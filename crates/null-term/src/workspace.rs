@@ -3580,6 +3580,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (remote, local) = (dir.join("remote"), dir.join("local"));
         std::fs::create_dir_all(remote.join("sub")).unwrap();
+        for index in 0..2000 {
+            std::fs::write(remote.join(format!("sub/{index:04}")), "").unwrap();
+        }
         std::fs::create_dir_all(&local).unwrap();
         std::fs::write(remote.join("old.txt"), "old").unwrap();
         std::fs::write(local.join("new.txt"), "first").unwrap();
@@ -3657,6 +3660,21 @@ mod tests {
         wait("remote-old.txt", true, cx);
         click("remote-sub", cx);
         wait("remote-old.txt", false, cx);
+        // Only the rows that can be seen are drawn.
+        wait("remote-0000", true, cx);
+        assert!(cx.debug_bounds("remote-1999").is_none());
+        let scroll = |lines: f32, cx: &mut VisualTestContext| {
+            let position = cx.debug_bounds("remote-files").unwrap().center();
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+                ..Default::default()
+            });
+        };
+        scroll(-100_000., cx);
+        wait("remote-1999", true, cx);
+        assert!(cx.debug_bounds("remote-0000").is_none());
+        scroll(100_000., cx);
         click("remote-parent", cx);
         wait("remote-old.txt", true, cx);
 
