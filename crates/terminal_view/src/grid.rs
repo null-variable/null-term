@@ -370,39 +370,63 @@ impl Grid {
     /// What a click at `(x, y)`, measured in cells from the top left corner, covers.
     pub fn span_at(&self, (x, y): (f32, f32), unit: Unit) -> Span {
         let row = (y.max(0.) as usize).min(self.lines.len().saturating_sub(1));
-        let line = self.top_line() + row as u32;
         let x = x.clamp(0., self.cols as f32);
         let col = (x as u16).min(self.cols.saturating_sub(1));
-        let character = |col| character_at(&self.lines.get(row)?.row, col);
+        let character = |row: usize, col| character_at(&self.lines.get(row)?.row, col);
+        let wraps_at = |row: usize| self.lines.get(row)?.row.wraps_at;
+        // shortcut: a wrapped line counts only as far as it is in view.
         let (first, last) = match unit {
-            Unit::Line => (0, self.cols),
+            Unit::Line => {
+                let (mut first, mut last) = (row, row);
+                while first > 0 && wraps_at(first - 1).is_some() {
+                    first -= 1;
+                }
+                while last + 1 < self.lines.len() && wraps_at(last).is_some() {
+                    last += 1;
+                }
+                ((first, 0), (last, self.cols))
+            }
             Unit::Cell | Unit::Block => {
-                let (start, cols) = character(col).map_or((col, 1), |c| (c.col, c.cols));
+                let (start, cols) = character(row, col).map_or((col, 1), |c| (c.col, c.cols));
                 let past_middle = x - start as f32 >= cols as f32 / 2.;
                 let edge = if past_middle { start + cols } else { start };
-                (edge, edge)
+                ((row, edge), (row, edge))
             }
-            // shortcut: stops at the edge of the screen, even where the terminal wrapped the line.
             Unit::Word => {
-                let word = |col| {
-                    character(col)
+                let word = |(row, col): (usize, u16)| {
+                    character(row, col)
                         .filter(|c| !c.text.starts_with(char::is_whitespace))
                         .filter(|c| !c.text.starts_with(|c| WORD_SEPARATORS.contains(c)))
+                        .map(|c| (row, c))
                 };
-                let (mut first, mut last) =
-                    character(col).map_or((col, col + 1), |c| (c.col, c.col + c.cols));
-                if word(col).is_some() {
-                    while let Some(c) = first.checked_sub(1).and_then(word) {
-                        first = c.col;
+                let before = |(row, col): (usize, u16)| match col.checked_sub(1) {
+                    Some(col) => Some((row, col)),
+                    None => {
+                        let row = row.checked_sub(1)?;
+                        Some((row, wraps_at(row)?.checked_sub(1)?))
                     }
-                    while let Some(c) = word(last) {
-                        last = c.col + c.cols;
+                };
+                let after = |(row, col): (usize, u16)| match wraps_at(row) {
+                    Some(end) if end == col => (row + 1, 0),
+                    _ => (row, col),
+                };
+                let (start, cols) = character(row, col).map_or((col, 1), |c| (c.col, c.cols));
+                let (mut first, mut last) = ((row, start), (row, start + cols));
+                if word(first).is_some() {
+                    while let Some((row, c)) = before(first).and_then(word) {
+                        first = (row, c.col);
+                    }
+                    while let Some((row, c)) = word(after(last)) {
+                        last = (row, c.col + c.cols);
                     }
                 }
                 (first, last)
             }
         };
-        let at = |col| TextPoint { line, col };
+        let at = |(row, col): (usize, u16)| TextPoint {
+            line: self.top_line() + row as u32,
+            col,
+        };
         (at(first), at(last))
     }
 
@@ -1161,6 +1185,43 @@ mod tests {
         assert_eq!(span(2.5, Unit::Word), (2, 3));
         assert_eq!(span(10.5, Unit::Word), (10, 11));
         assert_eq!(span(3., Unit::Line), (0, 12));
+    }
+
+    #[test]
+    fn clicks_follow_lines_that_the_terminal_wrapped() {
+        let wrapped = |text: &str, wraps_at| Row {
+            wraps_at: Some(wraps_at),
+            ..line(text)
+        };
+        let wide = Row {
+            runs: vec![run(0, 4, "한글", RunKind::Wide)],
+            ..Row::default()
+        };
+        let mut grid = Grid::default();
+        grid.apply(screen(
+            5,
+            0,
+            vec![
+                wrapped("see long-nam", 12),
+                // The blank at its end is there because the next character is too wide.
+                wrapped("e-and-more.", 11),
+                wide,
+                // Here the blank is part of the text.
+                wrapped("one two", 12),
+                line("three"),
+            ],
+        ));
+        let span = |x, y, unit| {
+            let (start, end) = grid.span_at((x, y), unit);
+            ((start.line, start.col), (end.line, end.col))
+        };
+        for (x, y) in [(6., 0.5), (3., 1.5), (2.5, 2.5)] {
+            assert_eq!(span(x, y, Unit::Word), ((5, 4), (7, 4)), "{x} {y}");
+            assert_eq!(span(x, y, Unit::Line), ((5, 0), (7, 12)), "{x} {y}");
+        }
+        assert_eq!(span(5., 3.5, Unit::Word), ((8, 4), (8, 7)));
+        assert_eq!(span(1., 4.5, Unit::Word), ((9, 0), (9, 5)));
+        assert_eq!(span(1., 4.5, Unit::Line), ((8, 0), (9, 12)));
     }
 
     #[test]

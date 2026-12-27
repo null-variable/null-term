@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 62;
-pub const MIN_PROTOCOL: u16 = 62;
+pub const PROTOCOL: u16 = 63;
+pub const MIN_PROTOCOL: u16 = 63;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -1000,6 +1000,9 @@ pub struct Row {
     /// Set on the prompts of shell commands that ended.
     pub command: Option<CommandEnd>,
     pub images: Vec<ImageSlice>,
+    /// Set if the terminal wrapped the line here, so that it goes on in the next row. Tells how many
+    /// columns belong to it, as a double-width character that does not fit leaves a blank.
+    pub wraps_at: Option<u16>,
 }
 
 /// The part of a picture that one row shows.

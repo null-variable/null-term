@@ -1126,10 +1126,14 @@ impl Terminal {
             }
         }
         let command = self.command_end(row as i32 - grid.display_offset() as i32);
+        let last = line[..].last().map_or(Flags::empty(), |cell| cell.flags);
+        let blank = u16::from(last.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+        let wraps = last.contains(Flags::WRAPLINE);
         Row {
             runs,
             command,
             images,
+            wraps_at: wraps.then(|| self.size.cols.saturating_sub(blank)),
         }
     }
 
@@ -1436,6 +1440,15 @@ mod tests {
         });
         assert_eq!(term.frame(frame.version).changed.len(), 3);
         assert_eq!(term.size().cols, 2);
+    }
+
+    #[test]
+    fn rows_tell_where_the_terminal_wrapped_them() {
+        let mut term = terminal(4, 4);
+        term.advance("abc한\r\nabcdef".as_bytes());
+        let rows = term.frame(0).changed;
+        let wraps: Vec<_> = rows.iter().map(|(_, row)| row.wraps_at).collect();
+        assert_eq!(wraps, [Some(3), None, Some(4), None]);
     }
 
     #[test]

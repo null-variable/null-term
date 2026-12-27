@@ -1,5 +1,5 @@
 {
-  "protocol": 62,
+  "protocol": 63,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -3263,6 +3263,16 @@
             "items": {
               "$ref": "#/$defs/ImageSlice"
             }
+          },
+          "wraps_at": {
+            "description": "Set if the terminal wrapped the line here, so that it goes on in the next row. Tells how many\ncolumns belong to it, as a double-width character that does not fit leaves a blank.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
           }
         },
         "required": [
