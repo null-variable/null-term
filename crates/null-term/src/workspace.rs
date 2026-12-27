@@ -545,7 +545,9 @@ impl Workspace {
                     self.ask_attention(*pane, cx);
                 }
             }
-            Some(Event::Notify { pane, .. }) => self.ask_attention(*pane, cx),
+            Some(Event::Notify { pane, .. } | Event::Disconnected { pane, .. }) => {
+                self.ask_attention(*pane, cx);
+            }
             Some(Event::PermissionRequested(request)) => {
                 if let Some(pane) = request.pane {
                     self.ask_attention(pane, cx);
@@ -3878,8 +3880,15 @@ mod tests {
                 paths,
             ))],
         });
+        cx.deactivate_window();
         click("files-paste", cx);
         wait("remote-copied.txt", true, cx);
+        let shown = cx.shown_system_notifications().pop().expect("it was told");
+        assert_eq!(
+            (&*shown.title, &*shown.body),
+            ("Files copied", "copied.txt")
+        );
+        cx.update(|window, _| window.activate_window());
         assert!(cx.debug_bounds("files-problem").is_none());
         assert_eq!(std::fs::read(remote.join("copied.txt")).unwrap(), b"copied");
         click("files-folder", cx);
@@ -4878,6 +4887,7 @@ exec cat
             cx.run_until_parked();
         };
 
+        cx.deactivate_window();
         click("forward-1", cx);
         wait_for(&workspace, cx, &[1, 1], (1, 0));
         let pane = workspace.read_with(cx, |this, _| {
@@ -4896,6 +4906,12 @@ exec cat
             thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
         }
+        while cx.shown_system_notifications().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10), "nobody was told");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.shown_system_notifications()[0].body, "nt-ports D 11080");
         click("forward-1", cx);
         wait_for(&workspace, cx, &[1], (0, 0));
 

@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use crate::recording::SavedRecording;
 use crate::{Mux, coding::Coding, recording::Recording};
-use mux_protocol::{GridSize, PaneId, SpawnTarget, TELEPORT_HOST};
+use mux_protocol::{Event, GridSize, PaneId, SpawnTarget, TELEPORT_HOST};
 use pty::{Child, ChildKiller, MasterPty, Pty};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
@@ -796,6 +796,16 @@ fn show_end(mux: &Mux, pane: &Weak<Pane>, parser: &thread::JoinHandle<()>, code:
     };
     mux.update_ssh(&pane, |ssh| ssh.set_args(None));
     mux.pane_changed(&pane, events);
+    if let Some(host) = pane
+        .host
+        .clone()
+        .filter(|_| code == SSH_FAILED && !is_teleport)
+    {
+        mux.broadcast(Event::Disconnected {
+            pane: pane.id,
+            host,
+        });
+    }
     true
 }
 

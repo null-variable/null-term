@@ -1296,6 +1296,13 @@ fn a_failed_connection_stays_until_a_key_or_closing() {
         let pane = connect("echo refused; exit 255");
         wait_for_text(&client, pane, "The connection failed.");
         wait_for_text(&client, pane, "refused");
+        loop {
+            let event = events.recv_timeout(PATIENCE).unwrap();
+            if let Some(Event::Disconnected { pane: id, .. }) = event {
+                assert_eq!(id, pane);
+                break;
+            }
+        }
         client.call(end(pane)).unwrap();
         wait_for_end(pane, 255);
     }

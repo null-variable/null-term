@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 55;
-pub const MIN_PROTOCOL: u16 = 55;
+pub const PROTOCOL: u16 = 56;
+pub const MIN_PROTOCOL: u16 = 56;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -440,6 +440,12 @@ pub enum Event {
         exit_code: Option<i64>,
         duration_ms: u64,
     },
+    /// The `ssh` that a pane was opened for could not connect, or lost its connection. The pane
+    /// stays to show why.
+    Disconnected {
+        pane: PaneId,
+        host: String,
+    },
     Exited {
         pane: PaneId,
         code: u32,
@@ -483,6 +489,7 @@ impl Event {
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
             Self::CommandFinished { .. } => EventKind::CommandFinished,
+            Self::Disconnected { .. } => EventKind::Disconnected,
             Self::Exited { .. } => EventKind::Exited,
             Self::LayoutChanged { .. } => EventKind::LayoutChanged,
             Self::QuickToggled => EventKind::QuickToggled,
@@ -510,6 +517,7 @@ impl Event {
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
             | Self::CommandFinished { pane, .. }
+            | Self::Disconnected { pane, .. }
             | Self::Exited { pane, .. } => Some(*pane),
             Self::PermissionRequested(request) => request.pane,
             Self::PermissionResolved { pane, .. } => *pane,
@@ -538,6 +546,7 @@ pub enum EventKind {
     ClipboardStore,
     Notify,
     CommandFinished,
+    Disconnected,
     Exited,
     LayoutChanged,
     QuickToggled,
@@ -549,7 +558,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -563,6 +572,7 @@ impl EventKind {
         Self::ClipboardStore,
         Self::Notify,
         Self::CommandFinished,
+        Self::Disconnected,
         Self::Exited,
         Self::LayoutChanged,
         Self::QuickToggled,

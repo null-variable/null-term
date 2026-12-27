@@ -34,6 +34,7 @@ use terminal_view::TextInput;
 
 const HOME: &str = ".";
 const FTP_PORT: u16 = 21;
+const EDIT_DIR: &str = "null-term-edit-";
 
 pub struct RemoteFiles {
     client: Arc<Client>,
@@ -1204,11 +1205,17 @@ fn stamp(file: &Path) -> Option<Stamp> {
     Some((data.modified().ok()?, data.len()))
 }
 
+/// Whether it is the copy of a file on a host that is open in an editor.
+pub fn is_edited(local: &Path) -> bool {
+    let dir = local.parent().and_then(Path::file_name);
+    dir.is_some_and(|dir| dir.to_string_lossy().starts_with(EDIT_DIR))
+}
+
 /// Only the user can read what is in it.
 fn private_dir() -> io::Result<PathBuf> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH);
     let time = time.unwrap_or_default().as_nanos();
-    let name = format!("null-term-edit-{}-{time}", std::process::id());
+    let name = format!("{EDIT_DIR}{}-{time}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     #[cfg_attr(not(unix), expect(unused_mut))]
     let mut builder = fs::DirBuilder::new();

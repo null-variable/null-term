@@ -6,13 +6,16 @@ mod reply;
 use crate::{
     permissions,
     quick::{self, Order},
-    settings,
+    remote_files, settings, transfers,
     workspace::Workspace,
 };
 use config::Notifications;
 use gpui::{App, SharedString, SystemNotification, SystemNotificationAction};
 use ipc::Client;
-use mux_protocol::{AgentState, Decision, DecisionSource, Event, PaneId, PermissionRequest};
+use mux_protocol::{
+    AgentState, Decision, DecisionSource, Event, FORWARD_HOST, PaneId, PermissionRequest, Transfer,
+    TransferState,
+};
 use std::sync::Arc;
 
 /// Also what an app bundle and the desktop entry have to use.
@@ -156,6 +159,54 @@ pub fn show(event: &Event, pane_title: &str, cx: &App) {
     }
 }
 
+/// Tells about what belongs to no pane, unless null-term is in front. A newer notification with the
+/// same tag replaces the older one.
+fn show_text(tag: &'static str, title: &str, body: &str, cx: &App) {
+    if cx.active_window().is_some() {
+        return;
+    }
+    cx.show_system_notification(SystemNotification {
+        tag: tag.into(),
+        title: shorten(title).into(),
+        body: shorten(body).into(),
+        actions: Vec::new(),
+    });
+}
+
+/// Call after each change to a transfer.
+pub fn show_transfer(transfer: &Transfer, cx: &App) {
+    if !settings::notifications(cx).transfers {
+        return;
+    }
+    let is_on =
+        |other: &Transfer| matches!(other.state, TransferState::Waiting | TransferState::Running);
+    let is_last = !transfers::all(cx).iter().any(is_on);
+    if let Some((title, body)) = describe_transfer(transfer, is_last) {
+        show_text("transfers", title, &body, cx);
+    }
+}
+
+fn describe_transfer(transfer: &Transfer, is_last: bool) -> Option<(&'static str, String)> {
+    let name = transfer.path.rsplit('/').next().unwrap_or_default();
+    match &transfer.state {
+        // Each save in an editor sends the file, which is nothing new to the user.
+        TransferState::Done if is_last && !remote_files::is_edited(&transfer.local) => {
+            Some(("Files copied", name.into()))
+        }
+        TransferState::Failed { reason } => {
+            Some(("A file could not be copied", format!("{name}: {reason}")))
+        }
+        TransferState::Exists { .. } => Some(("A file is already there", name.into())),
+        _ => None,
+    }
+}
+
+pub fn show_login_ends(cluster: &str, cx: &App) {
+    if settings::notifications(cx).connections {
+        show_text("teleport", "Teleport login ends soon", cluster, cx);
+    }
+}
+
 /// The title and body, if the settings ask for a notification.
 fn describe(event: &Event, pane_title: &str, wanted: &Notifications) -> Option<(String, String)> {
     match event {
@@ -163,6 +214,10 @@ fn describe(event: &Event, pane_title: &str, wanted: &Notifications) -> Option<(
         Event::Notify { title, body, .. } if wanted.programs => {
             let title = if title.is_empty() { pane_title } else { title };
             Some((title.into(), body.clone()))
+        }
+        Event::Disconnected { host, .. } if wanted.connections => {
+            let host = host.strip_prefix(FORWARD_HOST).unwrap_or(host);
+            Some(("SSH connection failed".into(), host.into()))
         }
         Event::AgentChanged {
             agent: Some(agent), ..
@@ -252,6 +307,7 @@ mod tests {
         let none = Notifications {
             agents: false,
             long_commands: false,
+            connections: false,
             ..Notifications::default()
         };
         let text = |event, wanted| describe(&event, "zsh", wanted);
@@ -280,6 +336,14 @@ mod tests {
         assert_eq!(text(notify("Build"), &defaults), None);
         assert_eq!(text(notify("Build"), &all), is("Build", "done"));
         assert_eq!(text(notify(""), &all), is("zsh", "done"));
+        let lost = |host: &str| Event::Disconnected {
+            pane: 1,
+            host: host.into(),
+        };
+        let expected = is("SSH connection failed", "web");
+        assert_eq!(text(lost("web"), &defaults), expected);
+        assert_eq!(text(lost("forward:web"), &defaults), expected);
+        assert_eq!(text(lost("web"), &none), None);
         assert_eq!(text(Event::Bell { pane: 1 }, &defaults), None);
         assert_eq!(text(Event::Bell { pane: 1 }, &all), is("zsh", "Bell"));
     }
@@ -308,6 +372,36 @@ mod tests {
         assert_eq!(decision(Some(ALLOW), true), None);
         assert_eq!(decision(Some(DENY), true), Some(Decision::Deny));
         assert_eq!(decision(None, false), None);
+    }
+
+    #[test]
+    fn copied_files_are_told_about_once() {
+        let text = |state, local: &str, is_last| {
+            let transfer = Transfer {
+                id: 1,
+                remote: 1,
+                direction: mux_protocol::Direction::Upload,
+                local: local.into(),
+                path: "/srv/a.txt".into(),
+                done_bytes: 0,
+                total_bytes: 0,
+                state,
+            };
+            describe_transfer(&transfer, is_last)
+        };
+        let done = || TransferState::Done;
+        let expected = Some(("Files copied", "a.txt".to_owned()));
+        assert_eq!(text(done(), "/tmp/a.txt", true), expected);
+        assert_eq!(text(done(), "/tmp/a.txt", false), None);
+        let edited = "/tmp/null-term-edit-1-2/a.txt";
+        assert_eq!(text(done(), edited, true), None);
+        let failed = TransferState::Failed {
+            reason: "no space".into(),
+        };
+        let expected = Some(("A file could not be copied", "a.txt: no space".to_owned()));
+        assert_eq!(text(failed, edited, false), expected);
+        assert_eq!(text(TransferState::Running, "/tmp/a.txt", true), None);
+        assert_eq!(text(TransferState::Cancelled, "/tmp/a.txt", true), None);
     }
 
     #[test]

@@ -559,6 +559,10 @@ pub struct Notifications {
     /// Shell commands that ran for at least `long_command_seconds`.
     pub long_commands: bool,
     pub long_command_seconds: u32,
+    /// SSH connections that fail, and Teleport logins that end soon.
+    pub connections: bool,
+    /// Files that are copied, or that could not be.
+    pub transfers: bool,
     /// What programs send with OSC 9 or OSC 777.
     pub programs: bool,
     pub bell: bool,
@@ -570,6 +574,8 @@ impl Default for Notifications {
             agents: true,
             long_commands: true,
             long_command_seconds: 10,
+            connections: true,
+            transfers: true,
             programs: false,
             bell: false,
         }

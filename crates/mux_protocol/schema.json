@@ -1,5 +1,5 @@
 {
-  "protocol": 55,
+  "protocol": 56,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1042,6 +1042,7 @@
           "ClipboardStore",
           "Notify",
           "CommandFinished",
+          "Disconnected",
           "Exited",
           "LayoutChanged",
           "QuickToggled",
@@ -4168,6 +4169,33 @@
             },
             "required": [
               "CommandFinished"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The `ssh` that a pane was opened for could not connect, or lost its connection. The pane\nstays to show why.",
+            "type": "object",
+            "properties": {
+              "Disconnected": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "host": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "host"
+                ]
+              }
+            },
+            "required": [
+              "Disconnected"
             ],
             "additionalProperties": false
           },

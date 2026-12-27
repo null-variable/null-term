@@ -1,7 +1,7 @@
 //! Asks `tsh` about the user's Teleport login and the nodes it leads to. Logging in and connecting
 //! happen in panes, where the user sees what `tsh` asks.
 
-use crate::settings;
+use crate::{notifications, settings};
 use anyhow::{Context, Result, bail};
 use config::Host;
 use futures::{StreamExt, channel::mpsc, future::select};
@@ -163,6 +163,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(Refresh(sender));
     cx.spawn(async move |cx| {
         let mut round = 0u32;
+        // The end of the login that the user was told about.
+        let mut told = None;
         loop {
             let (chosen, old) = cx.update(|cx| (settings::teleport(cx).tsh_path, get(cx)));
             let is_due = round.is_multiple_of(NODES_ROUNDS);
@@ -170,6 +172,13 @@ pub fn init(cx: &mut App) {
             let asking = async move { ask(find(chosen), old, is_due) };
             let new = cx.background_executor().spawn(asking).await;
             cx.update(|cx| {
+                if let Some(Status::LoggedIn(login)) = &new.status
+                    && new.ends_soon
+                    && told != login.until
+                {
+                    told = login.until;
+                    notifications::show_login_ends(&login.cluster, cx);
+                }
                 if get(cx) != new {
                     cx.set_global(new);
                 }

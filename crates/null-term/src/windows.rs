@@ -239,7 +239,10 @@ impl Windows {
                 cx.update(|cx| crate::permissions::remove(*id, cx));
             }
             Some(Event::TransferChanged(transfer)) => {
-                cx.update(|cx| crate::transfers::update(transfer.clone(), cx));
+                cx.update(|cx| {
+                    crate::transfers::update(transfer.clone(), cx);
+                    notifications::show_transfer(transfer, cx);
+                });
             }
             Some(Event::ChatChanged { chat, change }) => {
                 cx.update(|cx| crate::chats::update(*chat, change.clone(), cx));

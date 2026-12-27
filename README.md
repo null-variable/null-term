@@ -119,6 +119,10 @@ With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after yo
 
 `remote: <host>` in the command palette, or `null-term remote <host>`, shows sessions that run on an SSH host and go on there when the connection ends. The host needs the same version of null-term. If a Linux host does not have it, the command palette offers to copy a program without windows to `~/.local/share/null-term` there; on others, install it so that `ssh <host> null-term` finds it. Logging in needs a key or a saved password. The nodes of Teleport have such an entry too; `tsh ssh` connects to them then. The file panel and the list of repositories stay empty in these windows.
 
+## Notifications
+
+While another app is in front, the system notifies you about agents that need you, commands that took long, copied files, SSH connections that fail and Teleport logins that end soon. `agents`, `long_commands`, `transfers` and `connections` under `[notifications]` in `config.toml` turn these off; `programs` and `bell` turn on those of programs.
+
 ## Agents
 
 `Agent: New` in the command palette, or the + next to Agents in the sidebar, runs an agent in a new tab. `Agent: Send Selection or Last Command` types the selected text, or else the last command with its output, into an agent in the same window. Known kinds of secrets are masked, and nothing is submitted until you press Enter there.
