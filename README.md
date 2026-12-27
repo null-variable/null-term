@@ -67,6 +67,8 @@ On macOS and Linux, commands of the agent run in new tabs, where you can watch a
 
 `Review` shows what changed in the repository since the last commit. Click a line to comment on it, and send all comments to the agent at once. This needs `git`.
 
+The first of these agents also suggests shell commands. Type `#` and what you want to do in the command palette, such as `# delete logs older than 3 days`, and press Enter. The agent hears your request, the system, the shell, the directory and the last 5 commands, with secrets of known kinds masked. Choosing a suggestion types it at the prompt, and you press Enter to run it. Commands that delete data, change permissions or use the network are marked, as far as the agent and null-term can tell.
+
 `snippet:` in the command palette types one at the prompt, and you press Enter to run it. `{{host}}` becomes the host of the pane, or `localhost`. With broadcast input on, each of its panes gets the command for its own host.
 
 ## Theme editor

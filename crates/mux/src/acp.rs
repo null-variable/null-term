@@ -1,5 +1,6 @@
 //! Conversations with agents over the Agent Client Protocol.
 
+mod suggest;
 mod terminal;
 
 use self::terminal::Terminals;
@@ -284,6 +285,7 @@ impl Mux {
                 state.broadcast(Event::ChatChanged { chat, change });
                 Ok(Response::Ok)
             }
+            AcpRequest::Suggest { .. } => unreachable!("answered in `serve_client`"),
         }
     }
 
@@ -293,20 +295,10 @@ impl Mux {
         cmd: Vec<String>,
         root: PathBuf,
     ) -> Result<Response, MuxError> {
-        if cmd.is_empty() {
-            return Err(invalid("cmd", "is empty"));
-        }
-        #[cfg(unix)]
-        let cmd = {
-            let script = shlex::try_join(cmd.iter().map(String::as_str));
-            let script = script.map_err(|_| invalid("cmd", "contains a zero byte"))?;
-            pty::script_argv(None, &format!("exec {script}"))
-        };
-        let (program, args) = cmd.split_first().expect("checked above");
+        let agent = agent_of(&cmd)?;
         if !root.is_absolute() || !root.is_dir() {
             return Err(invalid("root", "must be the full path of a directory"));
         }
-        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args.to_vec()));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -626,6 +618,21 @@ impl State {
         let open = self.chats.0.get(&id);
         open.ok_or_else(|| invalid("chat", "not found"))
     }
+}
+
+fn agent_of(cmd: &[String]) -> Result<AcpAgent, MuxError> {
+    if cmd.is_empty() {
+        return Err(invalid("cmd", "is empty"));
+    }
+    #[cfg(unix)]
+    let cmd = {
+        let script = shlex::try_join(cmd.iter().map(String::as_str));
+        let script = script.map_err(|_| invalid("cmd", "contains a zero byte"))?;
+        pty::script_argv(None, &format!("exec {script}"))
+    };
+    let (program, args) = cmd.split_first().expect("checked above");
+    let config = AcpAgentConfig::new(program).args(args.to_vec());
+    Ok(AcpAgent::new(config))
 }
 
 fn entry_bytes(entry: &ChatEntry) -> usize {

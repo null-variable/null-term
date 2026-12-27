@@ -2,18 +2,22 @@
 //! themes.
 
 use crate::{
-    chrome::{Shades, badge, button, main_button, not_ready, section, text},
+    chrome::{Shades, badge, button, main_button, section, text},
     keymap, settings,
     teleport::{self, Node},
-    workspace::{Connect, ConnectNode, InsertSnippet, ToggleForward},
+    workspace::{Connect, ConnectNode, InsertSnippet, InsertSuggestion, ToggleForward},
 };
-use config::{Host, HostKind};
+use config::{AcpAgent, Host, HostKind};
+use futures::channel::oneshot;
 use gpui::{
-    Action, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Action, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    relative,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
+    px, relative,
 };
+use ipc::Client;
+use mux_protocol::{AcpRequest, PaneId, Request, Response, Risk, Suggestion};
+use std::sync::Arc;
 use terminal_view::{TextChanged, TextInput};
 
 pub enum PaletteEvent {
@@ -29,6 +33,25 @@ struct Entry {
     action: Option<Box<dyn Action>>,
 }
 
+/// Asks an agent for commands that do what the input says.
+struct Asker {
+    client: Arc<Client>,
+    /// Gets the command that the user chooses.
+    pane: PaneId,
+    agent: AcpAgent,
+    state: Asked,
+}
+
+enum Asked {
+    Nothing,
+    Waiting(#[expect(dead_code, reason = "dropped to ignore the answer")] Task<()>),
+    Found {
+        suggestions: Vec<Suggestion>,
+        selected: usize,
+    },
+    Failed(SharedString),
+}
+
 pub struct Palette {
     /// Above the entries.
     heading: &'static str,
@@ -39,12 +62,15 @@ pub struct Palette {
     /// Index into `found`.
     selected: usize,
     scroll: ScrollHandle,
+    /// `None` if no agent is in the settings, or no pane can take a command.
+    asker: Option<Asker>,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn commands(cx: &mut Context<Self>) -> Self {
+    /// An agent can suggest commands for `pane`.
+    pub fn commands(client: Arc<Client>, pane: Option<PaneId>, cx: &mut Context<Self>) -> Self {
         let mut entries = commands();
         entries.extend(settings::snippets(cx).iter().map(|snippet| Entry {
             title: format!("snippet: {}", snippet.name).into(),
@@ -55,7 +81,16 @@ impl Palette {
         entries.extend(hosts.into_iter().map(connect));
         entries.extend(forwards);
         entries.extend(teleport::get(cx).nodes.into_iter().map(connect_node));
-        Self::new("Run a command", COMMANDS, entries, 0, cx)
+        let agent = settings::acp_agents(cx).first().cloned();
+        let asker = agent.zip(pane).map(|(agent, pane)| Asker {
+            client,
+            pane,
+            agent,
+            state: Asked::Nothing,
+        });
+        let mut palette = Self::new("Run a command", COMMANDS, entries, 0, cx);
+        palette.asker = asker;
+        palette
     }
 
     /// Shows the selected theme until the palette is gone.
@@ -101,6 +136,9 @@ impl Palette {
         let input = cx.new(|cx| TextInput::new(hint, cx));
         cx.subscribe(&input, |this, input, _: &TextChanged, cx| {
             this.found = find(&this.entries, input.read(cx).text());
+            if let Some(asker) = &mut this.asker {
+                asker.state = Asked::Nothing;
+            }
             this.select(0, cx);
         })
         .detach();
@@ -113,6 +151,7 @@ impl Palette {
             entries,
             selected,
             scroll,
+            asker: None,
         }
     }
 
@@ -153,7 +192,175 @@ impl Palette {
         }
     }
 
+    fn suggestion(&self, asker: &Asker, shades: &Shades, cx: &Context<Self>) -> Div {
+        let (rows, note, label) = match &asker.state {
+            Asked::Nothing => (Vec::new(), None, Some("Suggest Commands")),
+            Asked::Waiting(_) => (Vec::new(), Some("Waiting for the agent…".into()), None),
+            Asked::Failed(error) => (Vec::new(), Some(error.clone()), Some("Ask Again")),
+            Asked::Found {
+                suggestions,
+                selected,
+            } => {
+                let rows = suggestions.iter().enumerate().map(|(index, suggestion)| {
+                    let is_selected = index == *selected;
+                    let risk = suggestion.risk.map(risk_label);
+                    div()
+                        .id(("suggest", index))
+                        .debug_selector(move || format!("suggest-{index}"))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(is_selected, |row| row.bg(shades.accent.opacity(0.12)))
+                        .hover(|row| row.text_color(shades.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| this.insert(index, cx)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(8.))
+                                // All of it, as the user has to know what they choose.
+                                .child(div().flex_1().min_w_0().child(suggestion.command.clone()))
+                                .children(risk.map(|risk| badge(risk, shades.red))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(shades.muted)
+                                .child(suggestion.about.clone()),
+                        )
+                });
+                let note = "Enter types it at the prompt, without running it.".into();
+                (rows.collect(), Some(note), Some("Ask Again"))
+            }
+        };
+        let ask = label.map(|label| {
+            let ask = match asker.state {
+                Asked::Nothing => main_button("suggest-ask", label, shades),
+                _ => button("suggest-ask", label, shades),
+            };
+            ask.debug_selector(|| "suggest-ask".into())
+                .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
+        });
+        div()
+            .debug_selector(|| "suggestion".into())
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .mx(px(12.))
+            .mt(px(10.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(shades.border)
+            .bg(shades.background)
+            .child(text(
+                11.5,
+                shades.muted,
+                format!("Suggested commands from {}", asker.agent.name),
+            ))
+            .children(rows)
+            .children(note.map(|note: SharedString| {
+                div()
+                    .text_size(px(11.5))
+                    .text_color(shades.muted)
+                    .child(note)
+            }))
+            .children(ask.map(|ask| div().flex().child(ask)))
+    }
+
+    /// The agent only hears what the user typed once they ask for it.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let text = wish(self.input.read(cx).text()).to_owned();
+        let Some(asker) = self.asker.as_mut().filter(|_| !text.is_empty()) else {
+            return;
+        };
+        let (reply, response) = oneshot::channel();
+        let request = AcpRequest::Suggest {
+            pane: asker.pane,
+            cmd: asker.agent.command.clone(),
+            text,
+        };
+        asker.client.request(Request::Acp(request), move |result| {
+            let _ = reply.send(result.map_err(|error| error.to_string()));
+        });
+        asker.state = Asked::Waiting(cx.spawn(async move |this, cx| {
+            // Without an answer the mux is gone, which the window tells.
+            let Ok(result) = response.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let Some(asker) = &mut this.asker else { return };
+                asker.state = match result {
+                    Ok(Response::Suggestions(suggestions)) if !suggestions.is_empty() => {
+                        Asked::Found {
+                            suggestions,
+                            selected: 0,
+                        }
+                    }
+                    Ok(_) => Asked::Failed("The agent knows no command for that.".into()),
+                    Err(error) => Asked::Failed(error.into()),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Types the command at the prompt. The user looks at it and presses Enter.
+    fn insert(&self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Asker { pane, state, .. }) = &self.asker
+            && let Asked::Found { suggestions, .. } = state
+            && let Some(suggestion) = suggestions.get(index)
+        {
+            let (pane, command) = (*pane, suggestion.command.clone());
+            cx.emit(PaletteEvent::Run(Box::new(InsertSuggestion {
+                pane,
+                command,
+            })));
+        }
+    }
+
+    /// Whether the key was for the suggestions.
+    fn on_suggestion_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let is_wish = self.input.read(cx).text().trim_start().starts_with('#');
+        let Some(asker) = &mut self.asker else {
+            return false;
+        };
+        match (&mut asker.state, key) {
+            (Asked::Found { selected, .. }, "enter") => {
+                let selected = *selected;
+                self.insert(selected, cx);
+            }
+            (
+                Asked::Found {
+                    suggestions,
+                    selected,
+                },
+                "up" | "down",
+            ) => {
+                let step = if key == "up" {
+                    suggestions.len() - 1
+                } else {
+                    1
+                };
+                *selected = (*selected + step) % suggestions.len();
+                cx.notify();
+            }
+            (Asked::Waiting(_), "enter") => {}
+            (_, "enter") if is_wish || self.found.is_empty() => self.ask(cx),
+            _ => return false,
+        }
+        true
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.on_suggestion_key(&event.keystroke.key, cx) {
+            cx.stop_propagation();
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(PaletteEvent::Close),
             "enter" => self.run(self.selected, cx),
@@ -162,6 +369,21 @@ impl Palette {
             _ => return,
         }
         cx.stop_propagation();
+    }
+}
+
+/// What the user wants, without the `#` that only an agent is asked for.
+fn wish(input: &str) -> &str {
+    let input = input.trim();
+    input.strip_prefix('#').unwrap_or(input).trim()
+}
+
+fn risk_label(risk: Risk) -> &'static str {
+    match risk {
+        Risk::Deletes => "Deletes data",
+        Risk::Permissions => "Permissions",
+        Risk::Network => "Network",
+        Risk::Other => "Dangerous",
     }
 }
 
@@ -296,48 +518,9 @@ impl Render for Palette {
                 .text_color(shades.muted)
                 .child("No matches")
         });
-        let query = self.input.read(cx).text().trim().to_owned();
-        let suggestion = (self.heading == COMMANDS && !query.is_empty()).then(|| {
-            let feature = "Suggesting commands";
-            div()
-                .debug_selector(|| "suggestion".into())
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .mx(px(12.))
-                .mt(px(10.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(shades.border)
-                .bg(shades.background)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(text(11.5, shades.muted, "Suggested command from an agent"))
-                        .child(badge("Soon", shades.yellow)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(not_ready(
-                            main_button("suggest-insert", "Insert at Prompt", &shades),
-                            feature,
-                        ))
-                        .child(not_ready(
-                            button("suggest-run", "Run Now", &shades),
-                            feature,
-                        ))
-                        .child(not_ready(
-                            button("suggest-other", "Another Suggestion", &shades),
-                            feature,
-                        )),
-                )
-        });
+        let has_wish = !wish(self.input.read(cx).text()).is_empty();
+        let suggestion = self.asker.as_ref().filter(|_| has_wish);
+        let suggestion = suggestion.map(|asker| self.suggestion(asker, &shades, cx));
         let palette = div()
             .w(px(640.))
             .max_w(relative(0.95))

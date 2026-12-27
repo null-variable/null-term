@@ -1,5 +1,5 @@
 {
-  "protocol": 43,
+  "protocol": 44,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1845,6 +1845,41 @@
               "Close"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "Asks a new agent, which can use nothing here, for shell commands that do what `text` says.\nAnswered with `Response::Suggestions`, and other requests are answered in the meantime.",
+            "type": "object",
+            "properties": {
+              "Suggest": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "description": "The agent hears about its shell, directory and last commands. Secrets are masked.",
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "cmd": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "cmd",
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "Suggest"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -2116,6 +2151,22 @@
             },
             "required": [
               "Pairs"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Best first. Empty if the agent knows none.",
+            "type": "object",
+            "properties": {
+              "Suggestions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Suggestion"
+                }
+              }
+            },
+            "required": [
+              "Suggestions"
             ],
             "additionalProperties": false
           }
@@ -3166,6 +3217,50 @@
         },
         "required": [
           "name"
+        ]
+      },
+      "Suggestion": {
+        "description": "A shell command from an agent. It must never run unseen.",
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "about": {
+            "description": "One line that tells what it does.",
+            "type": "string"
+          },
+          "risk": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Risk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "command",
+          "about"
+        ]
+      },
+      "Risk": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Deletes",
+              "Permissions",
+              "Network"
+            ]
+          },
+          {
+            "description": "Known to be dangerous, whatever the agent tells.",
+            "type": "string",
+            "const": "Other"
+          }
         ]
       },
       "MuxError": {

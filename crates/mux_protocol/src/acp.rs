@@ -1,6 +1,7 @@
 //! Conversations with coding agents that speak the Agent Client Protocol. The mux holds them, and
 //! clients only show them.
 
+use crate::PaneId;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -24,6 +25,34 @@ pub enum AcpRequest {
     Cancel { chat: ChatId },
     /// Ends the agent and forgets the conversation.
     Close { chat: ChatId },
+    /// Asks a new agent, which can use nothing here, for shell commands that do what `text` says.
+    /// Answered with `Response::Suggestions`, and other requests are answered in the meantime.
+    Suggest {
+        /// The agent hears about its shell, directory and last commands. Secrets are masked.
+        pane: PaneId,
+        cmd: Vec<String>,
+        text: String,
+    },
+}
+
+/// A shell command from an agent. It must never run unseen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Suggestion {
+    pub command: String,
+    /// One line that tells what it does.
+    pub about: String,
+    pub risk: Option<Risk>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Risk {
+    Deletes,
+    Permissions,
+    Network,
+    /// Known to be dangerous, whatever the agent tells.
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

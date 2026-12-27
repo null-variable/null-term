@@ -4,7 +4,8 @@
 use ipc::{Client, Listener};
 use mux_protocol::{
     AcpRequest, Chat, ChatChange, ChatEntry, ChatId, ChatState, ClientRole, Decision,
-    DecisionSource, Event, EventKind, PaneFilter, PlanState, Request, Response, Subject, ToolState,
+    DecisionSource, Event, EventKind, GridSize, PaneFilter, PlanState, Request, Response, Risk,
+    SpawnTarget, Subject, ToolState,
 };
 use std::{
     fs, io,
@@ -89,6 +90,13 @@ while True:
             say("killed" if word == "kill" else f"{last}, code {ended['exitCode']}")
         else:
             say("refused")
+    elif word == "Suggest":
+        # Nothing is open to it, not even the files in its directory.
+        assert "error" in ask("fs/read_text_file", path="/etc/hosts")
+        assert "error" in ask("terminal/create", command="true")
+        told = rest[rest.index("Operating system"):]
+        answer = [{"command": "rm -r logs", "about": told, "risk": "deletes"}]
+        say("Sure: " + json.dumps(answer))
     elif word == "wait":
         while receive().get("method") != "session/cancel":
             pass
@@ -341,6 +349,57 @@ fn commands_run_in_panes_once_the_user_allows_them() {
     panel.decide("rm -rf nothing", false, Decision::Deny);
     panel.wait_for(|state| *state == ChatState::Ready);
     assert_eq!(panel.chat.entries.last(), Some(&said("refused")));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn commands_are_suggested_without_running_them() {
+    let (socket, root) = start("suggest");
+    let (client, _events) = attach(&socket);
+    let spawn = Request::SpawnPane {
+        target: SpawnTarget::NewTab { window: None },
+        cmd: Some(vec!["cat".into()]),
+        cwd: Some(root.clone()),
+        cwd_from: None,
+        host: None,
+        env: Vec::new(),
+        size: GridSize {
+            cols: 80,
+            rows: 24,
+            cell_px: (8, 16),
+        },
+    };
+    let Response::Pane(pane) = client.call(spawn).unwrap() else {
+        panic!("no pane");
+    };
+    let suggest = |client: &Client, cmd: &[&str], text: &str| {
+        client.call(Request::Acp(AcpRequest::Suggest {
+            pane,
+            cmd: cmd.iter().map(|arg| arg.to_string()).collect(),
+            text: text.into(),
+        }))
+    };
+    let agent = ["python3", "-c", AGENT];
+    let Response::Suggestions(found) = suggest(&client, &agent, "remove the logs").unwrap() else {
+        panic!("no suggestions");
+    };
+    let [found] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(found.command, "rm -r logs");
+    assert_eq!(found.risk, Some(Risk::Deletes));
+    assert!(
+        found.about.contains("Request: remove the logs"),
+        "{found:?}"
+    );
+    // It is no conversation.
+    assert!(chats(&client).is_empty());
+
+    assert!(suggest(&client, &agent, " ").is_err());
+    assert!(suggest(&client, &[], "x").is_err());
+    assert!(suggest(&client, &["sh", "-c", "exit 3"], "x").is_err());
+    let cli = Client::connect(&socket, ClientRole::Cli, |_| {}).unwrap();
+    assert!(suggest(&cli, &agent, "x").is_err());
     fs::remove_dir_all(root).unwrap();
 }
 

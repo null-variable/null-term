@@ -111,6 +111,14 @@ pub struct Connect(pub Host);
 #[action(namespace = workspace, no_json)]
 pub struct InsertSnippet(pub String);
 
+/// Types a command from an agent into the pane that it was meant for.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct InsertSuggestion {
+    pub pane: PaneId,
+    pub command: String,
+}
+
 /// Opens a tab that forwards the port over the host, or closes the one that does.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -1809,7 +1817,12 @@ impl Workspace {
         if self.palette.is_some() {
             self.close_palette(window, cx);
         } else {
-            self.open_palette(Palette::commands, window, cx);
+            let pane = self.focused_pane().filter(|pane| {
+                let pane = self.panes.get(pane);
+                pane.is_some_and(|pane| !pane.program.is_forward())
+            });
+            let client = self.client.clone();
+            self.open_palette(|cx| Palette::commands(client, pane, cx), window, cx);
         }
     }
 
@@ -2576,6 +2589,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, snippet: &InsertSnippet, window, cx| {
                 this.insert_snippet(&snippet.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, to: &InsertSuggestion, window, cx| {
+                if let Some(pane) = this.panes.get(&to.pane) {
+                    pane.view
+                        .update(cx, |view, cx| view.type_command(&to.command, window, cx));
+                }
             }))
             .on_action(cx.listener(|this, forward: &ToggleForward, window, cx| {
                 this.toggle_forward(forward, window, cx);
@@ -4974,6 +4993,67 @@ exec cat
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn suggested_commands_are_typed_but_not_run(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-suggest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("agent.py");
+        let answer = r#"[{\"command\": \"echo one\", \"about\": \"First\"},
+            {\"command\": \"echo t''wo\", \"about\": \"Second\", \"risk\": \"network\"}]"#;
+        let answer = answer.replace('\n', " ");
+        let agent = ECHO_AGENT.replace("\"You said \" + text", &format!("\"{answer}\""));
+        assert_ne!(agent, ECHO_AGENT);
+        std::fs::write(&script, agent).unwrap();
+        let (client, mux) = start("suggest", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+
+        // Hidden without an agent.
+        cx.dispatch_action(TogglePalette);
+        cx.simulate_input("# say two");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("suggestion").is_none());
+        cx.simulate_keystrokes("escape");
+
+        let config = format!(
+            "[[acp_agents]]\nname = 'Echo'\ncommand = ['python3', '{}']",
+            script.display()
+        );
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let begin = Instant::now();
+        while cx.update(|_, cx| settings::acp_agents(cx).is_empty()) {
+            assert!(begin.elapsed() < PATIENCE, "the settings do not change");
+            thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        cx.dispatch_action(TogglePalette);
+        cx.simulate_input("# say two");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("suggestion").is_some());
+        assert!(cx.debug_bounds("suggest-0").is_none());
+        cx.simulate_keystrokes("enter");
+        let begin = Instant::now();
+        while cx.debug_bounds("suggest-1").is_none() {
+            assert!(begin.elapsed() < PATIENCE, "nothing is suggested");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |this, _| this.palette.is_none()));
+        wait_for_text(&client, pane, "echo t''wo", cx);
+        assert!(!screen(&client, pane).contains("\ntwo"));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Repeats what it is told, and ends when told to quit.

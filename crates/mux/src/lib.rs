@@ -19,10 +19,10 @@ pub use recording::{export_recording, recordings};
 
 use ipc::{Listener, Stream};
 use mux_protocol::{
-    AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize, MIN_PROTOCOL,
-    McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW, RecordingRequest,
-    RecordingSettings, Request, Response, SpawnTarget, SplitTree, Subject, Tab, TabId, WindowId,
-    WindowState, read_message, write_message,
+    AcpRequest, AgentState, AgentStatus, ClientRole, Envelope, Event, EventKind, GridSize,
+    MIN_PROTOCOL, McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PaneInfo, QUICK_WINDOW,
+    RecordingRequest, RecordingSettings, Request, Response, SpawnTarget, SplitTree, Subject, Tab,
+    TabId, WindowId, WindowState, read_message, write_message,
 };
 use pane::Pane;
 use pty::Program;
@@ -521,6 +521,28 @@ impl Mux {
                         let _ = outgoing.send(Envelope::Response { id, body });
                     });
                     continue;
+                }
+                Request::Acp(AcpRequest::Suggest { pane, cmd, text })
+                    if role == ClientRole::Gui =>
+                {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build();
+                    match runtime {
+                        Ok(runtime) => {
+                            let (mux, outgoing) = (self.clone(), outgoing.clone());
+                            let left = left.clone();
+                            // Waits for the agent, and for nobody once the client is gone.
+                            thread::spawn(move || {
+                                let asking = left.run_until_cancelled(mux.suggest(pane, cmd, text));
+                                if let Some(body) = runtime.block_on(asking) {
+                                    let _ = outgoing.send(Envelope::Response { id, body });
+                                }
+                            });
+                            continue;
+                        }
+                        Err(error) => Err(io_error(error)),
+                    }
                 }
                 Request::PairMcp { name, config } => {
                     let runtime = self.state.lock().unwrap().files.runtime();
