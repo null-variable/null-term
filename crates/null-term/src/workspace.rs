@@ -36,7 +36,7 @@ use gpui::{
     Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
     Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, actions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
@@ -2303,9 +2303,11 @@ impl Workspace {
             (on_mac && !is_fullscreen).then(|| window_grip().flex_none().w(px(MAC_BUTTONS_WIDTH)));
         let buttons = (!on_mac && !is_fullscreen).then(|| {
             let accent = colors.accent;
-            let button = |id, label, area| {
+            let button = |id, name: &'static str, label, area| {
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(name)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -2315,9 +2317,14 @@ impl Workspace {
                     .window_control_area(area)
                     .child(label)
             };
-            let minimize = button("minimize", "–", WindowControlArea::Min);
-            let maximize = button("maximize", "□", WindowControlArea::Max);
-            let close = button("close-window", "×", WindowControlArea::Close);
+            let minimize = button("minimize", "Minimize", "–", WindowControlArea::Min);
+            let maximize = button("maximize", "Maximize", "□", WindowControlArea::Max);
+            let close = button(
+                "close-window",
+                "Close Window",
+                "×",
+                WindowControlArea::Close,
+            );
             if cfg!(windows) {
                 return [minimize, maximize, close];
             }
@@ -2469,6 +2476,8 @@ impl Workspace {
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
                 .debug_selector(move || id.into())
                 .cursor_pointer()
                 .hover(move |button| button.text_color(accent))
@@ -2537,6 +2546,8 @@ impl Workspace {
         });
         let badge = div()
             .id("update-badge")
+            .role(Role::Button)
+            .aria_label("Update")
             .debug_selector(|| "update-badge".into())
             .cursor_pointer()
             .px(px(if small { 5. } else { 10. }))
@@ -4252,6 +4263,40 @@ exec cat
             text.contains("single") && !text.contains("refused"),
             "{text:?}"
         );
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn screen_readers_get_the_screen_and_the_names_of_buttons(cx: &mut TestAppContext) {
+        let (client, mux) = start("a11y", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let workspace = window.downcast::<Workspace>().unwrap().root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = b"echo spoken-$((40+2))\n".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "spoken-42", cx);
+
+        cx.simulate_accessibility_activation();
+        let start = Instant::now();
+        loop {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+            let tree = tree.unwrap_or_default();
+            let expected = ["spoken-42", "New Session", "Close Session", "New Host"];
+            if expected.iter().all(|text| tree.contains(text)) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{tree}");
+            thread::sleep(Duration::from_millis(20));
+        }
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

@@ -17,9 +17,9 @@ use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, PromptLevel, Render, ScrollDelta,
-    ScrollEvent, Styled, Subscription, Task, UTF16Selection, WeakEntity, Window, actions, canvas,
-    div, px, rgb,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, PromptLevel, Render, Role,
+    ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task,
+    UTF16Selection, WeakEntity, Window, actions, canvas, div, prelude::FluentBuilder, px, rgb,
 };
 pub use grid::duration;
 use grid::{Cell, Grid};
@@ -1045,7 +1045,9 @@ impl Focusable for TerminalView {
 
 /// Whoever holds the view paints the background, so that a translucent one is painted once.
 impl Render for TerminalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only made while a screen reader listens.
+        let shown = window.is_a11y_active().then(|| self.grid.text());
         let (measured, painted) = (cx.entity(), cx.entity());
         let screen = canvas(
             move |bounds, window, cx| {
@@ -1107,6 +1109,10 @@ impl Render for TerminalView {
             ]
         });
         div()
+            .id("terminal")
+            .role(Role::Terminal)
+            .aria_label("Terminal")
+            .when_some(shown, |screen, text| screen.aria_value(text))
             .size_full()
             .relative()
             .px(px(horizontal))

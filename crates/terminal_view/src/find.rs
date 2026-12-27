@@ -3,8 +3,8 @@
 use crate::{TextChanged, TextInput, theme};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, relative, rgb,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, relative, rgb,
 };
 use mux_protocol::{TextPoint, TextRange};
 
@@ -59,6 +59,7 @@ impl FindBar {
     fn option(
         &self,
         label: &'static str,
+        name: &'static str,
         on: bool,
         toggle: fn(&mut Self),
         cx: &mut Context<Self>,
@@ -67,6 +68,9 @@ impl FindBar {
         let color = rgb(if on { colors.cursor } else { colors.muted });
         div()
             .id(label)
+            .role(Role::CheckBox)
+            .aria_label(name)
+            .aria_toggled(on.into())
             .flex_none()
             .text_color(color)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -117,11 +121,25 @@ impl Render for FindBar {
                     .child(self.input.clone()),
             )
             .child(div().flex_none().child(self.status.clone()))
-            .child(self.option("Aa", self.case, |this| this.case = !this.case, cx))
-            .child(self.option(".*", self.regex, |this| this.regex = !this.regex, cx))
+            .child(self.option(
+                "Aa",
+                "Match Case",
+                self.case,
+                |this| this.case = !this.case,
+                cx,
+            ))
+            .child(self.option(
+                ".*",
+                "Regular Expression",
+                self.regex,
+                |this| this.regex = !this.regex,
+                cx,
+            ))
             .child(
                 div()
                     .id("close-find")
+                    .role(Role::Button)
+                    .aria_label("Close")
                     .flex_none()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Close)))
                     .child("×"),

@@ -15,7 +15,7 @@ use futures::channel::oneshot;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, list, px,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, list, px,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -262,6 +262,8 @@ impl AgentPanel {
                 let id = chat.id;
                 card(shades)
                     .id(("agent-chat", id))
+                    .role(Role::Button)
+                    .aria_label(chat.name.clone())
                     .debug_selector(move || format!("agent-chat-{id}"))
                     .flex_row()
                     .items_center()
@@ -317,6 +319,8 @@ impl AgentPanel {
                 };
                 card(shades)
                     .id(("agent-session", index))
+                    .role(Role::Button)
+                    .aria_label(title.to_owned())
                     .debug_selector(move || format!("agent-session-{index}"))
                     .cursor_pointer()
                     .child(div().min_w_0().truncate().child(title.to_owned()))

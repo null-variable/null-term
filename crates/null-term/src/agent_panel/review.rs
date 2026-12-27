@@ -5,8 +5,8 @@ use crate::chrome::{Shades, button, main_button, panel_header, text};
 use agent::diff::{self, FileDiff, Line, LineKind};
 use gpui::{
     AnyElement, AppContext, Context, Div, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ListAlignment, ListState, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Task, Window, div, list, px,
+    ListAlignment, ListState, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, Task, Window, div, list, px,
 };
 use mux_protocol::{AcpRequest, Chat, ChatState};
 
@@ -424,7 +424,10 @@ impl AgentPanel {
         if !can_comment {
             return row.into_any_element();
         }
-        row.cursor_pointer()
+        row.role(Role::Button)
+            .aria_label(format!("{mark} {}", line.text))
+            .aria_selected(is_selected)
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.select_line(index, window, cx)))
             .into_any_element()
     }

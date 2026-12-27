@@ -10,8 +10,9 @@ use config::{Host, HostKind};
 use futures::channel::oneshot;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    relative,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -609,6 +610,8 @@ impl RemoteFiles {
         let row = |index: usize, icon: &'static str, name: String, color| {
             div()
                 .id(("remote-file", index))
+                .role(Role::Button)
+                .aria_label(name.clone())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -656,7 +659,9 @@ impl RemoteFiles {
             rows.push(
                 row(index + 1, icon, name.clone(), color)
                     .debug_selector(move || selector)
-                    .when(self.selected.as_ref() == Some(&name), |row| row.bg(raised))
+                    .when(self.selected.as_ref() == Some(&name), |row| {
+                        row.bg(raised).aria_selected(true)
+                    })
                     .child(cell(60., size))
                     .child(cell(32., age))
                     .on_click(cx.listener(move |this, _, _, cx| {

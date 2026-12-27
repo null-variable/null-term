@@ -7,7 +7,7 @@ use crate::{
 use config::{Host, HostKind};
 use gpui::{
     AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Stateful,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use terminal_view::TextInput;
@@ -269,6 +269,9 @@ fn forget_password(host: Host, cx: &mut Context<HostForm>) {
 fn check_box(id: &'static str, label: &'static str, on: bool, shades: &Shades) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(on.into())
         .debug_selector(move || id.into())
         .flex()
         .items_center()

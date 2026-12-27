@@ -9,8 +9,9 @@ use config::{Appearance, Changes, Colors, READABLE, Slot, contrast};
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    canvas, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, rgb,
+    Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, canvas, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
+    rgb,
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use terminal_view::{TextChanged, TextInput};
@@ -252,16 +253,20 @@ impl ThemeEditor {
         shades: &Shades,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (id, name) = match slot {
-            Slot::Ansi(index) => (usize::from(index), format!("swatch-{index}")),
+        let (id, label) = match slot {
+            Slot::Ansi(index) => (usize::from(index), format!("Color {index}")),
             _ => {
                 let index = OTHERS.iter().position(|(other, _)| *other == slot);
-                let index = 16 + index.unwrap_or_default();
-                (index, format!("swatch-{index}"))
+                let index = index.unwrap_or_default();
+                (16 + index, OTHERS[index].1.to_owned())
             }
         };
+        let name = format!("swatch-{id}");
         div()
             .id(("swatch", id))
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_selected(slot == self.selected)
             .debug_selector(move || name)
             .w(px(46.))
             .h(px(30.))

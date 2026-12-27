@@ -2,7 +2,7 @@
 
 use config::Colors;
 use gpui::{
-    Action, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Action, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     relative, rgb,
 };
@@ -91,8 +91,11 @@ pub fn button(
     shades: &Shades,
 ) -> Stateful<Div> {
     let accent = shades.accent;
-    text(12., shades.foreground, label)
+    let label = label.into();
+    text(12., shades.foreground, label.clone())
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .flex_none()
         .px(px(12.))
         .py(px(5.))
@@ -199,8 +202,11 @@ pub fn section(title: &str, shades: &Shades) -> Div {
 }
 
 /// A row of the sidebar.
+///
+/// Screen readers say `name`, so it also has to tell what only a color shows.
 pub fn side_item(
     id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
     selected: bool,
     nested: bool,
     shades: &Shades,
@@ -208,6 +214,9 @@ pub fn side_item(
     let raised = shades.raised;
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_selected(selected)
         .relative()
         .flex()
         .flex_none()

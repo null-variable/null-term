@@ -4,8 +4,8 @@ use crate::{Paste, grid, theme, utf16_len};
 use gpui::{
     App, Bounds, ContentMask, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    Point, Render, Styled, TextAlign, UTF16Selection, Window, canvas, div, fill, point, px, rgb,
-    size,
+    Point, Render, Role, StatefulInteractiveElement, Styled, TextAlign, UTF16Selection, Window,
+    canvas, div, fill, point, px, rgb, size,
 };
 use mux_protocol::Style;
 use std::ops::Range;
@@ -164,7 +164,17 @@ impl Render for TextInput {
                 painted.update(cx, |this, cx| this.paint(bounds, window, cx));
             },
         );
+        // A password is never told, only how long it is.
+        let (role, value) = if self.masked {
+            (Role::PasswordInput, "•".repeat(self.text.chars().count()))
+        } else {
+            (Role::TextInput, self.text.clone())
+        };
         div()
+            .id("text-input")
+            .role(role)
+            .aria_value(value)
+            .aria_placeholder(self.placeholder)
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))

@@ -166,6 +166,25 @@ struct LineLayout {
 }
 
 impl Grid {
+    /// What the screen shows, for screen readers.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for line in &self.lines {
+            let start = text.len();
+            let mut col = 0;
+            for run in &line.row.runs {
+                text.extend((col..run.col).map(|_| ' '));
+                text.push_str(&run.text);
+                col = run.col + run.cols;
+            }
+            let used = text[start..].trim_end().len();
+            text.truncate(start + used);
+            text.push('\n');
+        }
+        text.truncate(text.trim_end().len());
+        text
+    }
+
     /// Drops the selection when the text under it changes.
     pub fn apply(&mut self, frame: Frame) {
         let selected: Vec<_> = self.selected().map_or(Vec::new(), |range| {
@@ -920,6 +939,31 @@ mod tests {
         settings.italic_family = Some("I".into());
         settings.bold_italic_family = Some("BI".into());
         assert_eq!(looks(&settings), expected(["Mono", "B", "I", "BI"]));
+    }
+
+    #[test]
+    fn text_keeps_columns_and_drops_blank_ends() {
+        let line = |runs| Line {
+            row: Row {
+                runs,
+                ..Row::default()
+            },
+            layout: None,
+        };
+        let grid = Grid {
+            lines: vec![
+                line(vec![
+                    run(0, 2, "ab", RunKind::Narrow),
+                    run(4, 2, "한", RunKind::Wide),
+                    run(6, 3, "   ", RunKind::Narrow),
+                ]),
+                line(Vec::new()),
+                line(vec![run(1, 1, "c", RunKind::Narrow)]),
+                line(Vec::new()),
+            ],
+            ..Grid::default()
+        };
+        assert_eq!(grid.text(), "ab  한\n\n c");
     }
 
     #[test]

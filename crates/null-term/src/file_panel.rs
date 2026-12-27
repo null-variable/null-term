@@ -5,8 +5,8 @@ use crate::{
     workspace::{Workspace, short_path},
 };
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, px,
+    Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
+    Styled, div, px,
 };
 
 use std::{
@@ -91,6 +91,8 @@ pub fn folder_panel(
     let row = |index: usize, icon, name: String, size: String, color| {
         div()
             .id(("local-file", index))
+            .role(Role::Button)
+            .aria_label(name.clone())
             .flex()
             .flex_none()
             .items_center()

@@ -13,7 +13,8 @@ use crate::{
 use config::HostKind;
 use gpui::{
     Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px,
 };
 use mux_protocol::{AgentState, PaneId};
 use std::path::Path;
@@ -53,6 +54,8 @@ impl Workspace {
             .child(
                 text(14., color, "◨")
                     .id("toggle-panel")
+                    .role(Role::Button)
+                    .aria_label("Right Sidebar")
                     .debug_selector(|| "toggle-panel".into())
                     .px(px(7.))
                     .rounded(px(5.))
@@ -85,6 +88,9 @@ impl Workspace {
             let (accent, muted) = (shades.accent, shades.muted);
             text(12., if is_open { shades.foreground } else { muted }, label)
                 .id(id)
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(is_open)
                 .debug_selector(move || id.into())
                 .flex()
                 .items_center()
@@ -166,6 +172,8 @@ impl Workspace {
             let (accent, all) = (shades.accent, panes.clone());
             let close = text(12.5, shades.muted, "×")
                 .id(("close-tab", tab.id))
+                .role(Role::Button)
+                .aria_label("Close Session")
                 .debug_selector(move || format!("close-tab-{index}"))
                 .flex_none()
                 .hover(move |close| close.text_color(accent))
@@ -174,26 +182,30 @@ impl Workspace {
                     cx.stop_propagation();
                 }));
             items.push(
-                side_item(("tab", tab.id), is_active, false, shades)
-                    .debug_selector(move || format!("tab-{index}"))
-                    .children(line)
-                    .child(dot(state))
-                    .child(
-                        text(12.5, shades.foreground, self.title(tab, cx))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .children(danger.then(|| badge("PROD", shades.red)))
-                    .children(
-                        focused.map(|pane| {
-                            aside(folder(pane), shades.muted).max_w(px(80.)).truncate()
-                        }),
-                    )
-                    .child(close)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate(index, window, cx);
-                    })),
+                side_item(
+                    ("tab", tab.id),
+                    self.title(tab, cx),
+                    is_active,
+                    false,
+                    shades,
+                )
+                .debug_selector(move || format!("tab-{index}"))
+                .children(line)
+                .child(dot(state))
+                .child(
+                    text(12.5, shades.foreground, self.title(tab, cx))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .children(danger.then(|| badge("PROD", shades.red)))
+                .children(
+                    focused.map(|pane| aside(folder(pane), shades.muted).max_w(px(80.)).truncate()),
+                )
+                .child(close)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate(index, window, cx);
+                })),
             );
             if panes.len() < 2 {
                 continue;
@@ -204,7 +216,7 @@ impl Workspace {
                 };
                 let color = self.pane_color(pane, is_active && id == tab.focused, shades, cx);
                 items.push(
-                    side_item(("pane", id), false, true, shades)
+                    side_item(("pane", id), pane_name(pane), false, true, shades)
                         .child(dot(color))
                         .child(
                             text(12.5, shades.foreground, pane_name(pane))
@@ -231,6 +243,8 @@ impl Workspace {
                 let selector = format!("remove-{selector}");
                 text(11., shades.dim, "Remove")
                     .id(("remove-workspace", index))
+                    .role(Role::Button)
+                    .aria_label("Remove Worktree")
                     .debug_selector(move || selector)
                     .flex_none()
                     .hover(move |button| button.text_color(red))
@@ -240,7 +254,7 @@ impl Workspace {
                         this.remove_worktree(root.clone(), window, cx);
                     }))
             });
-            side_item(("workspace", index), is_active, false, shades)
+            side_item(("workspace", index), name.clone(), is_active, false, shades)
                 .debug_selector(move || selector)
                 .child(
                     text(12.5, shades.foreground, name)
@@ -265,6 +279,8 @@ impl Workspace {
         let accent = shades.accent;
         let new_tab = text(14., shades.muted, "+")
             .id("new-tab")
+            .role(Role::Button)
+            .aria_label("New Session")
             .debug_selector(|| "new-tab".into())
             .ml_auto()
             .px(px(4.))
@@ -298,6 +314,8 @@ impl Workspace {
             let edited = host.clone();
             let edit = text(11., shades.dim, "Edit")
                 .id(("edit-host", index))
+                .role(Role::Button)
+                .aria_label("Edit Host")
                 .debug_selector(move || format!("edit-host-{index}"))
                 .flex_none()
                 .hover(move |button| button.text_color(accent))
@@ -306,7 +324,7 @@ impl Workspace {
                     cx.stop_propagation();
                     this.edit_host(Some(edited.clone()), window, cx);
                 }));
-            side_item(("host", index), false, false, shades)
+            side_item(("host", index), host.name.clone(), false, false, shades)
                 .child(dot(color))
                 .child(
                     text(12.5, shades.foreground, host.name.clone())
@@ -321,6 +339,8 @@ impl Workspace {
         });
         let new_host = text(14., shades.muted, "+")
             .id("new-host")
+            .role(Role::Button)
+            .aria_label("New Host")
             .debug_selector(|| "new-host".into())
             .ml_auto()
             .px(px(4.))
@@ -329,6 +349,8 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.edit_host(None, window, cx)));
         let new_worktree = text(14., shades.muted, "+")
             .id("new-worktree")
+            .role(Role::Button)
+            .aria_label("New Worktree")
             .debug_selector(|| "new-worktree".into())
             .ml_auto()
             .px(px(4.))
@@ -337,6 +359,8 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.add_worktree(window, cx)));
         let new_agent = text(14., shades.muted, "+")
             .id("new-agent")
+            .role(Role::Button)
+            .aria_label("New Agent")
             .debug_selector(|| "new-agent".into())
             .ml_auto()
             .px(px(4.))
@@ -362,14 +386,20 @@ impl Workspace {
                     AgentState::Error => ("error", shades.red),
                 };
                 let name = agent.app.clone().unwrap_or_else(|| program.name.clone());
-                let item = side_item(("agent", id), false, false, shades)
-                    .debug_selector(move || format!("agent-{id}"))
-                    .child(dot(color))
-                    .child(text(12.5, shades.foreground, name).min_w_0().truncate())
-                    .child(aside(label, color))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.reveal(id, window, cx);
-                    }));
+                let item = side_item(
+                    ("agent", id),
+                    format!("{name}, {label}"),
+                    false,
+                    false,
+                    shades,
+                )
+                .debug_selector(move || format!("agent-{id}"))
+                .child(dot(color))
+                .child(text(12.5, shades.foreground, name).min_w_0().truncate())
+                .child(aside(label, color))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.reveal(id, window, cx);
+                }));
                 Some(item)
             })
             .collect();
@@ -379,7 +409,7 @@ impl Workspace {
                 .py(px(4.))
         });
         let soon = |id: &'static str, label: &'static str, feature| {
-            let item = side_item(id, false, false, shades)
+            let item = side_item(id, label, false, false, shades)
                 .debug_selector(move || id.into())
                 .child(dot(shades.dim))
                 .child(text(12.5, shades.muted, label))
@@ -458,19 +488,26 @@ impl Workspace {
                 host: host.clone(),
                 forward: forward.clone(),
             };
-            side_item(("forward", index), false, false, shades)
-                .debug_selector(move || format!("forward-{index}"))
-                .child(dot(color))
-                .child(
-                    text(12.5, shades.foreground, forward.clone())
-                        .min_w_0()
-                        .truncate(),
-                )
-                .child(aside(host.name.clone(), shades.muted))
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(toggle.boxed_clone(), cx);
-                })
-                .into_any_element()
+            side_item(
+                ("forward", index),
+                format!("{forward}, {}", host.name),
+                false,
+                false,
+                shades,
+            )
+            .aria_toggled((!panes.is_empty()).into())
+            .debug_selector(move || format!("forward-{index}"))
+            .child(dot(color))
+            .child(
+                text(12.5, shades.foreground, forward.clone())
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(aside(host.name.clone(), shades.muted))
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(toggle.boxed_clone(), cx);
+            })
+            .into_any_element()
         });
         let items: Vec<_> = items.collect();
         if !items.is_empty() {
@@ -503,17 +540,21 @@ impl Workspace {
             (_, Some(teleport::Status::LoggedIn(login))) => {
                 let has_problem = !items.is_empty();
                 if teleport.clusters.len() > 1 {
-                    let item = side_item("teleport-cluster", false, false, shades)
-                        .debug_selector(|| "teleport-cluster".into())
-                        .child(text(12.5, shades.muted, "Cluster"))
-                        .child(
-                            aside(login.cluster.clone(), shades.foreground)
-                                .max_w(px(140.))
-                                .truncate(),
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.choose_cluster(window, cx)),
-                        );
+                    let item = side_item(
+                        "teleport-cluster",
+                        format!("Cluster {}", login.cluster),
+                        false,
+                        false,
+                        shades,
+                    )
+                    .debug_selector(|| "teleport-cluster".into())
+                    .child(text(12.5, shades.muted, "Cluster"))
+                    .child(
+                        aside(login.cluster.clone(), shades.foreground)
+                            .max_w(px(140.))
+                            .truncate(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_cluster(window, cx)));
                     items.push(item.into_any_element());
                 }
                 if !has_problem && teleport.nodes.is_empty() {
@@ -536,7 +577,7 @@ impl Workspace {
                         login: None,
                         stays: false,
                     };
-                    let item = side_item(id.clone(), false, false, shades)
+                    let item = side_item(id.clone(), node.name.clone(), false, false, shades)
                         .debug_selector(move || id.to_string())
                         .child(dot(color))
                         .child(
@@ -551,15 +592,21 @@ impl Workspace {
                     items.push(item.into_any_element());
                 }
                 if more > 0 {
-                    let item = side_item("more-nodes", false, false, shades)
-                        .child(text(
-                            12.,
-                            shades.muted,
-                            format!("{more} more in the palette"),
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(TogglePalette), cx);
-                        });
+                    let item = side_item(
+                        "more-nodes",
+                        format!("{more} more in palette"),
+                        false,
+                        false,
+                        shades,
+                    )
+                    .child(text(
+                        12.,
+                        shades.muted,
+                        format!("{more} more in the palette"),
+                    ))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(TogglePalette), cx);
+                    });
                     items.push(item.into_any_element());
                 }
                 let running = self.teleport_search.as_ref().map(|(lookup, _)| *lookup);
@@ -576,7 +623,7 @@ impl Workspace {
                     } else {
                         label
                     };
-                    let item = side_item(id, false, false, shades)
+                    let item = side_item(id, label, false, false, shades)
                         .debug_selector(move || id.into())
                         .child(text(12., shades.muted, label))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -587,7 +634,7 @@ impl Workspace {
                 return items;
             }
         };
-        let log_in = side_item("teleport-login", false, false, shades)
+        let log_in = side_item("teleport-login", label, false, false, shades)
             .debug_selector(|| "teleport-login".into())
             .child(dot(shades.dim))
             .child(text(12.5, shades.foreground, label))
@@ -635,6 +682,8 @@ impl Workspace {
         let choice = |id: &'static str, label: String, menu| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
                 .debug_selector(move || id.into())
                 .cursor_pointer()
                 .hover(move |item| item.text_color(accent))
@@ -671,6 +720,8 @@ impl Workspace {
         let broadcast = broadcast.map(|_| {
             text(11.5, shades.yellow, format!("Broadcast: {targets}"))
                 .id("status-broadcast")
+                .role(Role::Button)
+                .aria_label("Stop Broadcast")
                 .debug_selector(|| "status-broadcast".into())
                 .cursor_pointer()
                 .on_click(|_, window, cx| {
@@ -682,6 +733,8 @@ impl Workspace {
         let recording = is_recorded.then(|| {
             text(11.5, shades.red, "● Recording")
                 .id("status-recording")
+                .role(Role::Button)
+                .aria_label("Stop Recording")
                 .debug_selector(|| "status-recording".into())
                 .cursor_pointer()
                 .on_click(|_, window, cx| {
@@ -708,6 +761,8 @@ impl Workspace {
         let login = login.map(|login| {
             login
                 .id("teleport-status")
+                .role(Role::Button)
+                .aria_label("Teleport Login")
                 .debug_selector(|| "teleport-status".into())
                 .cursor_pointer()
                 .hover(move |item| item.text_color(accent))
@@ -732,6 +787,8 @@ impl Workspace {
             .children(place.map(|place| {
                 place
                     .id("status-place")
+                    .role(Role::Button)
+                    .aria_label("Show Files")
                     .min_w_0()
                     .truncate()
                     .cursor_pointer()
@@ -758,6 +815,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("status-commands")
+                            .role(Role::Button)
+                            .aria_label("Commands")
                             .cursor_pointer()
                             .hover(move |item| item.text_color(accent))
                             .child(format!("{keys} Commands"))

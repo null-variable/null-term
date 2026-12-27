@@ -151,7 +151,7 @@ fn pages(
     let open = if on_mcp { MCP } else { THEME_EDITOR };
     let pages = PAGES.iter().enumerate().map(|(index, (name, nested))| {
         let is_open = *name == open;
-        let item = side_item(("page", index), is_open, *nested, shades).child(*name);
+        let item = side_item(("page", index), *name, is_open, *nested, shades).child(*name);
         item.when(!is_open, |item| match *name {
             MCP => item
                 .debug_selector(|| "page-mcp".into())
@@ -169,7 +169,7 @@ fn pages(
     let themes = names.iter().cloned().enumerate().map(|(index, name)| {
         let is_current = name == *current;
         let in_use = is_current.then(|| aside("In use", shades.muted));
-        side_item(("theme", index), is_current, false, shades)
+        side_item(("theme", index), name.clone(), is_current, false, shades)
             .child(
                 text(12.5, shades.foreground, name.clone())
                     .min_w_0()

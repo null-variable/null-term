@@ -137,7 +137,7 @@ impl Workspace {
             .into_iter()
             .map(|(label, is_current, choice)| {
                 let selector = format!("choice-{label}");
-                side_item(selector.clone(), is_current, false, shades)
+                side_item(selector.clone(), label.clone(), is_current, false, shades)
                     .debug_selector(move || selector)
                     .child(label)
                     .children(is_current.then(|| aside("✓", shades.accent)))

@@ -11,7 +11,7 @@ use config::{AcpAgent, Host, HostKind};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
     px, relative,
 };
@@ -211,6 +211,8 @@ impl Palette {
                     let risk = suggestion.risk.map(risk_label);
                     div()
                         .id(("suggest", index))
+                        .role(Role::Button)
+                        .aria_label(suggestion.command.clone())
                         .debug_selector(move || format!("suggest-{index}"))
                         .flex()
                         .flex_col()
@@ -502,6 +504,9 @@ impl Render for Palette {
             let line = div().absolute().left_0().top_0().bottom_0().w(px(2.));
             div()
                 .id(("entry", index))
+                .role(Role::ListBoxOption)
+                .aria_label(title.clone())
+                .aria_selected(is_selected)
                 .relative()
                 .flex()
                 .flex_none()
@@ -528,6 +533,8 @@ impl Render for Palette {
         });
         let entries = div()
             .id("entries")
+            .role(Role::ListBox)
+            .aria_label(self.heading)
             .flex()
             .flex_col()
             .max_h(px(320.))
