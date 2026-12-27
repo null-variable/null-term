@@ -1,6 +1,6 @@
 //! Shows the system's notifications and brings their pane to the front when clicked.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod reply;
 
 use crate::{
@@ -29,7 +29,7 @@ const DENY: &str = "deny";
 /// Call before opening windows.
 pub fn init(client: Arc<Client>, cx: &mut App) {
     cx.set_app_identity(APP_ID, "null-term");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let replying = client.clone();
     cx.on_system_notification_response(move |response, cx| {
         if let Some(id) = response.tag.strip_prefix(PERMISSION) {
@@ -51,7 +51,7 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
             Err(_) => cx.activate(true),
         }
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     reply::init(replying, cx);
 }
 
@@ -159,7 +159,7 @@ pub fn show(event: &Event, pane_title: &str, folder: Option<&Path>, cx: &App) {
             }
         };
         let (title, body) = (shorten(&title), shorten(&body));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if reply::is_wanted(event) && reply::show(&tag, &title, &body, cx) {
             return;
         }
