@@ -12,16 +12,17 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    AppContext, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, div,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    PathPromptOptions, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Task, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use ipc::Client;
 use mux_protocol::{
     Direction, FilesRequest, Listing, RemoteFile, RemoteId, Request, Response, Secret, Transfer,
     TransferId, TransferState,
 };
+use percent_encoding::percent_decode_str;
 use std::{
     fs, io,
     ops::Range,
@@ -717,6 +718,18 @@ impl RemoteFiles {
         cx.notify();
     }
 
+    /// Uploads the files that were copied in the file manager.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let files = cx.read_from_clipboard().map(|item| copied_files(&item));
+        let files = files.unwrap_or_default();
+        if files.is_empty() {
+            self.fail("No files were copied");
+            cx.notify();
+            return;
+        }
+        self.upload(&files, cx);
+    }
+
     fn choose_uploads(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -888,6 +901,9 @@ impl RemoteFiles {
             .child(
                 tool("files-upload", "↑ Upload")
                     .on_click(cx.listener(|this, _, _, cx| this.choose_uploads(cx))),
+            )
+            .child(
+                tool("files-paste", "Paste").on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
             )
             .child(
                 tool("files-folder", "+ Folder").on_click(cx.listener(|this, _, window, cx| {
@@ -1402,6 +1418,26 @@ impl Render for RemoteFiles {
     }
 }
 
+/// On Linux copied files arrive as text, with a full path or a `file://` address in each line.
+fn copied_files(item: &ClipboardItem) -> Vec<PathBuf> {
+    let files = item.entries().iter().filter_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
+        _ => None,
+    });
+    let files: Vec<_> = files.flatten().cloned().collect();
+    if !files.is_empty() {
+        return files;
+    }
+    let text = item.text().unwrap_or_default();
+    let path = |line: &str| match line.strip_prefix("file://") {
+        Some(address) => percent_decode_str(address).decode_utf8_lossy().into_owned(),
+        None => line.to_owned(),
+    };
+    let paths: Vec<_> = text.lines().map(|line| PathBuf::from(path(line))).collect();
+    let are_there = paths.iter().all(|path| path.is_absolute() && path.exists());
+    if are_there { paths } else { Vec::new() }
+}
+
 /// Reads permissions like `644` or `0755`.
 fn parse_mode(text: &str) -> Option<u32> {
     let is_mode = matches!(text.len(), 3 | 4) && text.bytes().all(|byte| byte.is_ascii_digit());
@@ -1442,6 +1478,33 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_paths_of_files_can_be_pasted_as_text() {
+        let dir = std::env::temp_dir();
+        let copied = |text: String| copied_files(&ClipboardItem::new_string(text));
+        let here = dir.display();
+        assert_eq!(
+            copied(format!("{here}\n{here}")),
+            [dir.clone(), dir.clone()]
+        );
+        for wrong in [String::new(), "ls".into(), format!("{here}\nls")] {
+            assert!(copied(wrong.clone()).is_empty(), "{wrong}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn addresses_of_files_can_be_pasted() {
+        let file = std::env::temp_dir().join(format!("nt-paste {} 가", std::process::id()));
+        fs::write(&file, "").unwrap();
+        let path = file.to_str().unwrap();
+        let address = path.replace(' ', "%20").replace('가', "%EA%B0%80");
+        let text = format!("file://{address}\r\n{path}\r\n");
+        let found = copied_files(&ClipboardItem::new_string(text));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(found, [file.clone(), file]);
+    }
 
     #[test]
     fn permissions_are_octal() {

@@ -3868,6 +3868,20 @@ mod tests {
         cx.simulate_keystrokes("enter");
         wait("remote-old.txt2", true, cx);
         assert!(remote.join("old.txt2").exists());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("nothing".into()));
+        click("files-paste", cx);
+        wait("files-problem", true, cx);
+        std::fs::write(local.join("copied.txt"), "copied").unwrap();
+        let paths = [local.join("copied.txt")].into_iter().collect();
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                paths,
+            ))],
+        });
+        click("files-paste", cx);
+        wait("remote-copied.txt", true, cx);
+        assert!(cx.debug_bounds("files-problem").is_none());
+        assert_eq!(std::fs::read(remote.join("copied.txt")).unwrap(), b"copied");
         click("files-folder", cx);
         cx.simulate_input("made");
         cx.simulate_keystrokes("enter");

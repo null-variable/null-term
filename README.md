@@ -35,6 +35,10 @@ With `tsh` installed, the sidebar lists the nodes of your Teleport cluster and t
 
 A file with the same name stays until you choose `Overwrite`, `Keep both` or `Skip` in the file panel. `Keep both` copies to a free name like `a (2).txt`. If several files wait for an answer, `Overwrite all` and `Skip all` answer for all of them.
 
+## Pasting files
+
+Copy files in the file manager and choose `Paste` in the file panel to upload them to the folder it shows.
+
 ## Pausing transfers
 
 `Pause` next to a transfer in the file panel keeps what is already copied, and `Resume` goes on from there. If the file has changed in the meantime, or an FTP server does not tell its time and size, the copy starts over. A failed transfer has `Retry`, which also starts over. An update that keeps your sessions has to wait until no transfer is running or paused.
