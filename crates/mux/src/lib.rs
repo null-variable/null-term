@@ -14,6 +14,7 @@ mod pane;
 mod permission;
 mod recording;
 mod send;
+mod sessions;
 
 pub use recording::{export_recording, recordings};
 
@@ -55,6 +56,8 @@ struct Mux {
     scripts: Option<PathBuf>,
     audit: audit::Log,
     pairs: pairs::Pairs,
+    /// Locked before `state`.
+    sessions: Mutex<sessions::Sessions>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -70,6 +73,8 @@ struct State {
     fallback: Option<Vec<String>>,
     clients: HashMap<u64, Client>,
     settings: Settings,
+    /// Whether a client has set them, which is when saved sessions open again.
+    is_configured: bool,
     pending: permission::Pending,
     /// Cancelled once the user takes back what a client of this name was allowed.
     paired: HashMap<String, CancellationToken>,
@@ -90,6 +95,7 @@ struct Settings {
     mcp: McpSettings,
     recording: RecordingSettings,
     keep_alive: bool,
+    restore_scrollback: bool,
 }
 
 impl Default for Settings {
@@ -102,6 +108,7 @@ impl Default for Settings {
             mcp: McpSettings::default(),
             recording: RecordingSettings::default(),
             keep_alive: false,
+            restore_scrollback: true,
         }
     }
 }
@@ -112,8 +119,8 @@ impl State {
         self.next_id
     }
 
-    /// Changes to the layout are announced under the same lock, so clients see them in order.
-    fn add_pane(&mut self, pane: Arc<Pane>, target: SpawnTarget) {
+    /// Leaves the layout to the caller.
+    fn keep_pane(&mut self, pane: Arc<Pane>) {
         let id = pane.id;
         // Under the state lock, so a change of the settings meanwhile is not missed.
         pane.term.lock().set_scrollback(self.settings.scrollback);
@@ -124,6 +131,12 @@ impl State {
             self.broadcast(Event::HostChanged { pane: id, host });
         }
         self.panes.insert(id, pane);
+    }
+
+    /// Changes to the layout are announced under the same lock, so clients see them in order.
+    fn add_pane(&mut self, pane: Arc<Pane>, target: SpawnTarget) {
+        let id = pane.id;
+        self.keep_pane(pane);
         let (placed, window) = match target {
             SpawnTarget::NewTab { window } => (false, window),
             SpawnTarget::Split { pane, dir, ratio } => {
@@ -356,12 +369,15 @@ fn run_mux(
         listener,
         audit: audit::Log::new(socket.with_extension("audit.log")),
         pairs: pairs::Pairs::new(socket.with_extension("pairs.json")),
+        sessions: Mutex::new(sessions::Sessions::new(socket.with_extension("sessions"))),
         socket,
         scripts,
         state: Mutex::new(state),
         changed: Condvar::new(),
     });
     start(&mux);
+    let saving = mux.clone();
+    thread::spawn(move || saving.keep_saving());
     let accepting = mux.clone();
     thread::spawn(move || {
         loop {
@@ -407,6 +423,8 @@ fn run_mux(
     }
     let chats = std::mem::take(&mut state.chats);
     drop(state);
+    // Whoever ends the mux, or closes the last pane, wants the sessions gone.
+    mux.sessions.lock().unwrap().end();
     chats.end();
 }
 
@@ -679,6 +697,7 @@ impl Mux {
                 mcp,
                 recording,
                 keep_alive,
+                restore_scrollback,
             } => {
                 let coding = find_encoding(&encoding)?;
                 if scrollback > MAX_SCROLLBACK {
@@ -687,8 +706,10 @@ impl Mux {
                         reason: format!("at most {MAX_SCROLLBACK} lines"),
                     });
                 }
-                let panes: Vec<_> = {
+                let mut sessions = self.sessions.lock().unwrap();
+                let (panes, restores): (Vec<_>, _) = {
                     let mut state = self.state.lock().unwrap();
+                    let is_first = !std::mem::replace(&mut state.is_configured, true);
                     state.settings = Settings {
                         shell,
                         scrollback,
@@ -697,14 +718,22 @@ impl Mux {
                         mcp,
                         recording,
                         keep_alive,
+                        restore_scrollback,
                     };
                     if !mcp.enabled {
                         state.end_requests(&mcp::disabled(), |request| {
                             !matches!(request.from, Subject::Chat(_))
                         });
                     }
-                    state.panes.values().cloned().collect()
+                    let restores = is_first && state.panes.is_empty();
+                    (state.panes.values().cloned().collect(), restores)
                 };
+                if !keep_alive {
+                    sessions.clear();
+                } else if restores {
+                    self.restore_sessions(&sessions);
+                }
+                drop(sessions);
                 for pane in panes {
                     pane.term.lock().set_scrollback(scrollback);
                     pane.coding.lock().unwrap().set_default(coding);
@@ -888,7 +917,7 @@ impl Mux {
             run,
             cwd,
             host,
-            mut env,
+            env,
             size,
         } = new;
         check_size(size)?;
@@ -901,11 +930,35 @@ impl Mux {
                 check_ratio(ratio)?;
             }
         }
-        let (id, path, integrates) = {
-            let mut state = self.state.lock().unwrap();
-            let settings = &state.settings;
-            let (path, integrates) = (settings.shell.clone(), settings.shell_integration);
-            (state.next_id(), path, integrates)
+        let id = self.state.lock().unwrap().next_id();
+        let (origin, pty) = self.launch(id, run, cwd, host, env, size)?;
+        let token = origin.token.clone();
+        Pane::start(self, origin, pty, size, target);
+        self.end_starting(&token);
+        Ok(id)
+    }
+
+    fn end_starting(&self, token: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.starting.retain(|other| other != token);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Starts the program of a pane. Its token stays in `starting` until the caller has put the
+    /// pane into the state.
+    fn launch(
+        &self,
+        id: PaneId,
+        run: Run,
+        cwd: Option<PathBuf>,
+        host: Option<String>,
+        mut env: Vec<(String, String)>,
+        size: GridSize,
+    ) -> Result<(pane::Origin, pty::Pty), MuxError> {
+        let (path, integrates) = {
+            let settings = &self.state.lock().unwrap().settings;
+            (settings.shell.clone(), settings.shell_integration)
         };
         let token = new_token()?;
         env.push((ipc::PANE_ENV.into(), id.to_string()));
@@ -930,14 +983,13 @@ impl Mux {
             },
         };
         self.state.lock().unwrap().starting.push(token.clone());
-        let started = pty::spawn(program, cwd, &env, size)
-            .map(|pty| Pane::start(self, origin, pty, size, target));
-        let mut state = self.state.lock().unwrap();
-        state.starting.retain(|other| *other != token);
-        drop(state);
-        self.changed.notify_all();
-        started.map_err(io_error)?;
-        Ok(id)
+        match pty::spawn(program, cwd, &env, size) {
+            Ok(pty) => Ok((origin, pty)),
+            Err(error) => {
+                self.end_starting(&token);
+                Err(io_error(error))
+            }
+        }
     }
 
     /// Who an MCP bridge proves to speak for, and what is cancelled when that ends.

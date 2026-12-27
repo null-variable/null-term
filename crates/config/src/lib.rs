@@ -862,11 +862,24 @@ impl Default for Recording {
 }
 
 /// The process that runs the sessions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Mux {
-    /// Whether the sessions go on after the last window closes or the app quits.
+    /// Whether the sessions go on after the last window closes or the app quits. After a restart
+    /// of the computer, the same tabs and splits open with new shells.
     pub keep_alive: bool,
+    /// Whether the panes also show their output again after a restart of the computer. It is
+    /// saved to disk for that while `keep_alive` is on.
+    pub restore_scrollback: bool,
+}
+
+impl Default for Mux {
+    fn default() -> Self {
+        Self {
+            keep_alive: false,
+            restore_scrollback: true,
+        }
+    }
 }
 
 /// The settings, with the appearance outside of panes resolved for both of the system's modes.
@@ -2539,6 +2552,8 @@ mod tests {
         assert_eq!(load(""), Ok(false));
         assert_eq!(load("[mux]\nkeep_alive = true"), Ok(true));
         assert!(load("[mux]\nkeep = true").is_err());
+        let config = load_files("mux", &[(FILE, "[mux]\nrestore_scrollback = false")]);
+        assert!(!config.unwrap().mux.restore_scrollback);
     }
 
     #[test]

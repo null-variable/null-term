@@ -20,7 +20,7 @@ use alacritty_terminal::{
     },
 };
 use memchr::memrchr;
-use mux_protocol::{FrameVersion, GridSize};
+use mux_protocol::{FrameVersion, GridSize, ScrollTo};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -237,7 +237,40 @@ impl Terminal {
     }
 
     pub fn restore(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        let saved: Saved = postcard::from_bytes(bytes)?;
+        Ok(Self::rebuild(postcard::from_bytes(bytes)?))
+    }
+
+    /// Keeps only the output, for a new shell that goes on below it.
+    pub fn reopen(bytes: &[u8]) -> Result<Self, postcard::Error> {
+        let mut saved: Saved = postcard::from_bytes(bytes)?;
+        saved.running = None;
+        saved.unmarked = Unmarked::default();
+        saved.osc = Scanner::default();
+        saved.unfinished.clear();
+        saved.alternate = None;
+        saved.modes = Self::new(saved.size).term.mode().bits();
+        saved.charset = 0;
+        saved.region = (0, saved.size.rows as usize);
+        saved.tabs = (0..saved.size.cols as usize).step_by(8).collect();
+        saved.colors.clear();
+        saved.cursor = None;
+        saved.title = None;
+        saved.titles.clear();
+        saved.primary.cursor.drawing = [false; 4];
+        saved.primary.saved_cursor = SavedCursor::new(&Cursor::default());
+        let mut terminal = Self::rebuild(saved);
+        terminal.scroll(ScrollTo::Bottom);
+        // A scrolling region can have left the cursor above some of the output.
+        let grid = terminal.term.grid();
+        let has_text = |line: &i32| grid[Line(*line)][..].iter().any(|cell| cell.c != ' ');
+        let last = (0..terminal.size.rows as i32).rev().find(has_text);
+        let line = last.unwrap_or(0).max(grid.cursor.point.line.0);
+        terminal.term.goto(line, 0);
+        terminal.advance(b"\x1b[0m\r\n");
+        Ok(terminal)
+    }
+
+    fn rebuild(saved: Saved) -> Self {
         let mut terminal = Self::new(saved.size);
         terminal.scrollback = saved.scrollback;
         terminal.version = saved.version;
@@ -295,7 +328,7 @@ impl Terminal {
         terminal.tail = saved.unfinished;
         terminal.listener.0.lock().unwrap().clear();
         terminal.stamp_all();
-        Ok(terminal)
+        terminal
     }
 
     /// Remembers the output that a sequence may have started in.
@@ -465,7 +498,7 @@ fn is_finished(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::TermEvent;
-    use mux_protocol::{Frame, ScrollTo};
+    use mux_protocol::Frame;
 
     fn terminal() -> Terminal {
         Terminal::new(GridSize {
@@ -562,6 +595,27 @@ mod tests {
         // Clears the scrollback, packed or not.
         restored.advance(b"\x1b[3J");
         assert!(restored.packed.is_empty());
+    }
+
+    #[test]
+    fn a_reopened_terminal_has_the_output_but_no_modes() {
+        let mut kept = terminal();
+        let lines: String = (0..30).map(|i| format!("line {i}\r\n")).collect();
+        kept.advance(lines.as_bytes());
+        kept.advance(b"\x1b]133;A\x07$ \x1b]133;C;cmdline_url=vim\x07\x1b[31m\x1b[2;4r\x1b)0\x0e");
+        kept.advance(b"\x1b[?1002h\x1b[?2004h\x1b[?1049hfull screen\x1b]0;vim");
+        let mut term = Terminal::reopen(&kept.save()).unwrap();
+        assert_eq!(term.modes(), terminal().modes());
+        assert!(term.commands().all(|command| !command.is_running));
+        term.advance(b"q new");
+        let all = term.search_text();
+        let count = |text: &str| {
+            let regex = crate::search::pattern(text, false, true).unwrap();
+            all.find(&regex, None, mux_protocol::SearchDir::Backward)
+                .len()
+        };
+        assert_eq!((count("line 0"), count("line 29")), (1, 1));
+        assert_eq!((count("q new"), count("full")), (1, 0));
     }
 
     #[test]

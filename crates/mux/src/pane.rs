@@ -50,7 +50,7 @@ pub fn end_message(code: u32) -> String {
 }
 
 /// Starts the threads of a pane.
-type Start = Box<dyn FnOnce(&Arc<Mux>)>;
+pub type Start = Box<dyn FnOnce(&Arc<Mux>)>;
 
 /// What a pane is from its start to its end.
 pub struct Origin {
@@ -255,7 +255,7 @@ impl Pane {
     }
 
     /// The pane does nothing until the returned function is called, once the mux state has it.
-    fn new(origin: Origin, term: Terminal, pty: Pty, ended: Option<u32>) -> (Arc<Self>, Start) {
+    pub fn new(origin: Origin, term: Terminal, pty: Pty, ended: Option<u32>) -> (Arc<Self>, Start) {
         let Origin {
             id,
             token,

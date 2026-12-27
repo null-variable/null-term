@@ -442,6 +442,7 @@ fn configure(client: &Client, mcp: McpSettings) {
             mcp,
             recording: Default::default(),
             keep_alive: false,
+            restore_scrollback: true,
         })
         .unwrap();
 }
@@ -693,6 +694,7 @@ fn agents_control_the_panes_they_open() {
                 mcp,
                 recording: Default::default(),
                 keep_alive: false,
+                restore_scrollback: true,
             })
             .unwrap();
     };
@@ -1023,6 +1025,7 @@ fn commands_run_in_a_shell_without_integration() {
             mcp: McpSettings::default(),
             recording: Default::default(),
             keep_alive: false,
+            restore_scrollback: true,
         })
         .unwrap();
     let request = Request::SpawnPane {
@@ -1180,6 +1183,7 @@ fn commands_run_in_a_tab_that_stays() {
             mcp: McpSettings::default(),
             recording: Default::default(),
             keep_alive: false,
+            restore_scrollback: true,
         })
         .unwrap();
     let (own, token) = spawn(&client, &socket, "exec cat");

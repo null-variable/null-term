@@ -168,6 +168,7 @@ fn configure(config: &config::Config) -> Request {
             max_megabytes: config.recording.max_megabytes,
         },
         keep_alive: config.mux.keep_alive,
+        restore_scrollback: config.mux.restore_scrollback,
     }
 }
 

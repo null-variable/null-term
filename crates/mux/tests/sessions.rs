@@ -443,6 +443,7 @@ fn settings_apply_to_open_and_new_panes() {
             mcp: Default::default(),
             recording: Default::default(),
             keep_alive: false,
+            restore_scrollback: true,
         })
     };
     let script = "seq 1 50; printf end; exec cat";
@@ -553,6 +554,7 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
             ..Default::default()
         },
         keep_alive: false,
+        restore_scrollback: true,
     };
     client.call(configure).unwrap();
     let dir = std::env::temp_dir().join(format!("nt-record-agent-{}", std::process::id()));
@@ -803,6 +805,7 @@ fn new_shells_start_where_another_one_is() {
                 mcp: Default::default(),
                 recording: Default::default(),
                 keep_alive: false,
+                restore_scrollback: true,
             };
             client.call(configure).unwrap();
             let shell = shell.to_str().unwrap();
@@ -1274,6 +1277,7 @@ fn kept_sessions_outlive_the_gui_until_the_last_one_ends() {
             mcp: mux_protocol::McpSettings::default(),
             recording: mux_protocol::RecordingSettings::default(),
             keep_alive: true,
+            restore_scrollback: true,
         })
         .unwrap();
     drop((client, events));
@@ -1301,4 +1305,75 @@ fn abandoned_mux_stops_and_only_one_owns_a_socket() {
     assert!(!mux.is_finished());
     drop(client);
     wait_for_end(mux);
+}
+
+#[test]
+fn saved_sessions_open_again_with_new_shells() {
+    let configure = || Request::Configure {
+        shell: Some("/bin/sh".into()),
+        scrollback: 100,
+        shell_integration: false,
+        encoding: "UTF-8".into(),
+        mcp: mux_protocol::McpSettings::default(),
+        recording: mux_protocol::RecordingSettings::default(),
+        keep_alive: true,
+        restore_scrollback: true,
+    };
+    let (socket, mux) = start("save", PATIENCE);
+    let (client, events) = attach(&socket);
+    client.call(configure()).unwrap();
+    let script = "printf '\\033]7;file:///usr\\007before'; exec cat";
+    let first = spawn(&client, &["/bin/sh", "-c", script]);
+    wait_for_text(&client, first, "before");
+    let split = SpawnTarget::Split {
+        pane: first,
+        dir: SplitDir::Down,
+        ratio: 0.3,
+    };
+    client.call(spawn_request(split, &["/bin/cat"])).unwrap();
+    let layout = tabs(&client);
+    drop((client, events));
+
+    let saved = socket.with_extension("sessions");
+    let begin = Instant::now();
+    while !saved.join("layout").exists() {
+        assert!(begin.elapsed() < PATIENCE, "nothing was saved");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // As if the first mux had been cut off here.
+    let name = format!("nt-restore-{}.sessions", std::process::id());
+    let copy = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir(&copy).unwrap();
+    for file in std::fs::read_dir(&saved).unwrap() {
+        let file = file.unwrap();
+        // One that is still being cleaned up may be gone.
+        let _ = std::fs::copy(file.path(), copy.join(file.file_name()));
+    }
+    let (client, _events) = attach(&socket);
+    client.call(Request::Shutdown).unwrap();
+    wait_for_end(mux);
+    assert!(
+        !saved.exists(),
+        "sessions that were ended must not come back"
+    );
+
+    let (socket, mux) = start("restore", PATIENCE);
+    let (client, _events) = attach(&socket);
+    client.call(configure()).unwrap();
+    assert_eq!(tabs(&client), layout);
+    wait_for_text(&client, first, "before");
+    client
+        .call(Request::Input {
+            pane: first,
+            data: b"echo in-$PWD\r".to_vec(),
+        })
+        .unwrap();
+    wait_for_text(&client, first, "in-/usr");
+    // New panes must not get the number of an old one.
+    let next = spawn(&client, &["/bin/cat"]);
+    assert!(tabs(&client).len() == 2 && next > first);
+    client.call(Request::Shutdown).unwrap();
+    wait_for_end(mux);
+    assert!(!copy.exists());
 }

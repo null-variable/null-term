@@ -1,5 +1,5 @@
 {
-  "protocol": 47,
+  "protocol": 48,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -188,6 +188,10 @@
                   "keep_alive": {
                     "description": "Whether open sessions go on without any GUI, until `Shutdown`.",
                     "type": "boolean"
+                  },
+                  "restore_scrollback": {
+                    "description": "Whether what the panes show is saved with them while `keep_alive` is on.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -196,7 +200,8 @@
                   "encoding",
                   "mcp",
                   "recording",
-                  "keep_alive"
+                  "keep_alive",
+                  "restore_scrollback"
                 ]
               }
             },
