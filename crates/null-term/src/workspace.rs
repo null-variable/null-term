@@ -142,6 +142,8 @@ pub struct ToggleForward {
 pub struct ConnectNode {
     pub node: String,
     pub login: Option<String>,
+    /// Shows the sessions that stay on the node instead.
+    pub stays: bool,
 }
 
 /// Opens a tab for a database or a Kubernetes cluster on Teleport.
@@ -1532,6 +1534,7 @@ impl Workspace {
                     let action: Box<dyn Action> = Box::new(ConnectNode {
                         node: to.node.clone(),
                         login: Some(name.clone()),
+                        stays: to.stays,
                     });
                     (format!("{name}@{}", to.node), action)
                 });
@@ -1544,6 +1547,11 @@ impl Workspace {
                 return;
             }
         };
+        let host = teleport::host_name(&login.cluster, name, &to.node);
+        if to.stays {
+            self.open_remote(&host, window, cx);
+            return;
+        }
         let program = program.to_string_lossy();
         let request = Request::SpawnPane {
             target: SpawnTarget::NewTab {
@@ -1557,7 +1565,7 @@ impl Workspace {
             )),
             cwd: None,
             cwd_from: None,
-            host: Some(teleport::host_name(&login.cluster, name, &to.node)),
+            host: Some(host),
             env: Vec::new(),
             size: INITIAL_SIZE,
         };
@@ -1586,6 +1594,7 @@ impl Workspace {
                         let action: Box<dyn Action> = Box::new(ConnectNode {
                             node: node.name,
                             login: None,
+                            stays: false,
                         });
                         (title, action)
                     });

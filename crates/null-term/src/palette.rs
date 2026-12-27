@@ -83,7 +83,9 @@ impl Palette {
         entries.extend(hosts.into_iter().map(connect));
         entries.extend(forwards);
         entries.extend(remotes);
-        entries.extend(teleport::get(cx).nodes.into_iter().map(connect_node));
+        let nodes = teleport::get(cx).nodes;
+        entries.extend(nodes.iter().map(|node| connect_node(node, false)));
+        entries.extend(nodes.iter().map(|node| connect_node(node, true)));
         let agent = settings::acp_agents(cx).first().cloned();
         let asker = agent.zip(pane).map(|(agent, pane)| Asker {
             client,
@@ -439,17 +441,22 @@ fn toggle_forwards(host: &Host) -> Vec<Entry> {
     entries.collect()
 }
 
-/// Like `connect`, with the labels.
-fn connect_node(node: Node) -> Entry {
-    let mut title = format!("tsh: {}", node.name);
+/// Like `connect`, with the labels, or like `open_remote` if it `stays`.
+fn connect_node(node: &Node, stays: bool) -> Entry {
+    let mut title = if stays {
+        format!("remote: {} (sessions that stay on the node)", node.name)
+    } else {
+        format!("tsh: {}", node.name)
+    };
     if !node.labels.is_empty() {
         title += &format!(" ({})", node.labels.join(", "));
     }
     Entry {
         title: title.into(),
         action: Some(Box::new(ConnectNode {
-            node: node.name,
+            node: node.name.clone(),
             login: None,
+            stays,
         })),
     }
 }

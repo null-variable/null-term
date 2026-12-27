@@ -1,8 +1,10 @@
-//! Shows the sessions of the mux on a host. `ssh` runs `null-term mux --stdio` there to reach it.
+//! Shows the sessions of the mux on a host. `ssh` or `tsh ssh` runs `null-term mux --stdio` there to
+//! reach it.
 
 use crate::{
     gui::{connect_or_start_mux, subscribe},
     password,
+    teleport::{self, Status},
     windows::Events,
 };
 use anyhow::{Context, Error, Result, bail};
@@ -42,30 +44,43 @@ pub fn open(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Connects to the mux of the host with this name. `ssh` tells on stderr what went wrong.
+/// Connects to the mux of the host with this name, which for a Teleport node is what
+/// `teleport::host_name` returns. `ssh` tells on stderr what went wrong.
 pub fn connect(name: &str) -> Result<(Client, Events)> {
     let dir = config::dir().context("found no directory for the settings")?;
     let config = config::load(&dir).map_err(Error::msg)?;
-    let mut hosts = config::all_hosts(&config.hosts).into_iter();
-    let host = hosts
-        .find(|host| host.name == name && host.kind == config::HostKind::Ssh)
-        .with_context(|| format!("there is no SSH host \"{name}\""))?;
-    let argv = host.mux_argv();
+    let (argv, env) = if let Some((cluster, login, node)) = teleport::split_host_name(name) {
+        let program = teleport::find(config.teleport.tsh_path).context("tsh is not installed")?;
+        // `tsh` would ask for the login where nobody sees it.
+        if !matches!(teleport::status(&program)?, Status::LoggedIn(_)) {
+            bail!("the Teleport login has ended");
+        }
+        let program = program.to_string_lossy();
+        (teleport::mux_argv(&program, cluster, login, node), None)
+    } else {
+        let mut hosts = config::all_hosts(&config.hosts).into_iter();
+        let host = hosts
+            .find(|host| host.name == name && host.kind == config::HostKind::Ssh)
+            .with_context(|| format!("there is no SSH host \"{name}\""))?;
+        let has_password = host.uses_saved_password();
+        let env = has_password.then(|| password::environment(&host));
+        (host.mux_argv(), env.transpose()?)
+    };
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
+        .envs(env.into_iter().flatten())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    if host.uses_saved_password() {
-        command.envs(password::environment(&host)?);
-    }
     #[cfg(windows)]
     {
         // Without it, a console window flashes up.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     }
-    let mut ssh = command.spawn().context("could not run ssh")?;
+    let mut ssh = command
+        .spawn()
+        .with_context(|| format!("could not run {}", argv[0]))?;
     let output = ssh.stdout.take().context("ssh has no output")?;
     let input = ssh.stdin.take().context("ssh has no input")?;
     // Ends once the connection does.

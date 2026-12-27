@@ -538,9 +538,31 @@ pub fn connect_argv(program: &str, cluster: &str, login: &str, node: &str) -> Ve
     ]
 }
 
+/// The program that leads to the mux on the node, with its arguments.
+pub fn mux_argv(program: &str, cluster: &str, login: &str, node: &str) -> Vec<String> {
+    let mut argv = connect_argv(program, cluster, login, node);
+    // It would read the reason for a request from what is meant for the mux.
+    argv.insert(2, "--disable-access-request".into());
+    argv.push("null-term mux --stdio".into());
+    argv
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mux_on_a_teleport_node_is_reached_without_questions() {
+        let expected = [
+            "/bin/tsh",
+            "ssh",
+            "--disable-access-request",
+            "--cluster=main",
+            "me@web-1",
+            "null-term mux --stdio",
+        ];
+        assert_eq!(mux_argv("/bin/tsh", "main", "me", "web-1"), expected);
+    }
 
     #[test]
     fn databases_and_kubernetes_clusters_are_read() {

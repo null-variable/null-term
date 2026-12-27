@@ -534,6 +534,7 @@ impl Workspace {
                     let connect = ConnectNode {
                         node: node.name.clone(),
                         login: None,
+                        stays: false,
                     };
                     let item = side_item(id.clone(), false, false, shades)
                         .debug_selector(move || id.to_string())
