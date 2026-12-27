@@ -5402,7 +5402,8 @@ exec cat
         assert!(cx.debug_bounds("agent-start-0").is_none());
 
         assert!(cx.debug_bounds("not-ready").is_none());
-        click("ftp", cx);
+        cx.dispatch_action(NotReady("Something".into()));
+        cx.run_until_parked();
         assert!(cx.debug_bounds("not-ready").is_some());
         cx.executor().advance_clock(TOAST_TIME);
         cx.run_until_parked();

@@ -5,7 +5,7 @@ use super::{
     ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
-    chrome::{Shades, aside, badge, button, dot, not_ready, section, side_item, text},
+    chrome::{Shades, aside, badge, button, dot, section, side_item, text},
     file_panel::folder_panel,
     palette::shortcut,
     settings, teleport,
@@ -408,14 +408,6 @@ impl Workspace {
                 .px(px(16.))
                 .py(px(4.))
         });
-        let soon = |id: &'static str, label: &'static str, feature| {
-            let item = side_item(id, label, false, false, shades)
-                .debug_selector(move || id.into())
-                .child(dot(shades.dim))
-                .child(text(12.5, shades.muted, label))
-                .child(badge("Soon", shades.yellow).ml_auto());
-            not_ready(item, feature)
-        };
         div()
             .id("sidebar")
             .debug_selector(|| "sidebar".into())
@@ -461,8 +453,6 @@ impl Workspace {
             .children(no_agents)
             .child(section("Teleport", shades))
             .children(self.teleport_items(shades, cx))
-            .child(section("FTP", shades))
-            .child(soon("ftp", "FTP servers", "FTP"))
             .child(section("Port Forward", shades))
             .children(self.forward_items(shades))
     }

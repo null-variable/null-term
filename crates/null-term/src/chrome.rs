@@ -119,13 +119,6 @@ pub fn main_button(
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-/// Has a click tell that `feature` is not there yet.
-pub fn not_ready(part: Stateful<Div>, feature: &'static str) -> Stateful<Div> {
-    part.on_click(move |_, window, cx| {
-        window.dispatch_action(Box::new(NotReady(feature.into())), cx);
-    })
-}
-
 pub fn card(shades: &Shades) -> Div {
     div()
         .flex()
