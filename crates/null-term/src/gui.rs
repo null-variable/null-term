@@ -37,7 +37,8 @@ impl Global for EndingSessions {}
 const MUX_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
-    let (client, events) = connect_or_start_mux(&ipc::socket_path()?)?;
+    let socket = ipc::socket_path()?;
+    let (client, events) = connect_or_start_mux(|| connect(&socket))?;
     // The first shell needs the settings before the app runs. With a mistake in them, the mux keeps
     // what it has.
     if let Some(Ok(config)) = config::dir().map(|dir| config::load(&dir)) {
@@ -206,15 +207,16 @@ fn get_state(client: &Client) -> Result<State> {
     }
 }
 
-fn connect_or_start_mux(socket: &Path) -> Result<(Client, Events)> {
-    match connect(socket) {
+/// Starts a mux if `connect` finds none.
+pub fn connect_or_start_mux<T>(connect: impl Fn() -> io::Result<T>) -> Result<T> {
+    match connect() {
         Err(error) if is_absent(&error) => {}
         result => return result.context("could not connect to the mux"),
     }
     let mut mux = start_mux().context("could not start the mux")?;
     let start = Instant::now();
     loop {
-        match connect(socket) {
+        match connect() {
             Err(error) if is_absent(&error) => {
                 if let Some(status) = mux.try_wait()?
                     && !status.success()

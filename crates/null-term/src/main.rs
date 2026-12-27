@@ -17,6 +17,7 @@ mod permissions;
 mod picture;
 mod play;
 mod quick;
+mod remote;
 mod remote_files;
 mod settings;
 mod settings_screen;
@@ -50,6 +51,8 @@ fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => gui::run(),
         ["mux"] => run_mux(),
+        // Runs on a host, started by `ssh`.
+        ["mux", "--stdio"] => remote::relay(),
         // A mux of another version runs these to have this one go on with its sessions.
         #[cfg(unix)]
         ["mux", "--can-resume"] => mux::handoff::can_resume(std::io::stdin()),

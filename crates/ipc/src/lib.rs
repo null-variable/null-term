@@ -93,7 +93,7 @@ impl Listener {
     }
 }
 
-fn connect(path: &Path) -> io::Result<Stream> {
+pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(name(path)?)
 }
 

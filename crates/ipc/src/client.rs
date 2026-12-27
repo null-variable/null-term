@@ -4,7 +4,7 @@ use mux_protocol::{
 };
 use std::{
     collections::HashMap,
-    io::{self, BufReader},
+    io::{self, BufReader, Read, Write},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -84,6 +84,26 @@ fn events_for(
         .collect()
 }
 
+/// Reads and writes the same stream from two threads.
+#[derive(Clone)]
+struct Shared(Arc<crate::Stream>);
+
+impl Read for Shared {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buffer)
+    }
+}
+
+impl Write for Shared {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 pub struct Client {
     pending: Arc<Mutex<Pending>>,
 }
@@ -95,10 +115,19 @@ impl Client {
     pub fn connect(
         path: &Path,
         role: ClientRole,
+        on_event: impl FnMut(Option<Event>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let stream = Shared(Arc::new(crate::connect(path)?));
+        Self::over(stream.clone(), stream, role, on_event)
+    }
+
+    /// Works like `connect`, with a mux that something else leads to, such as `ssh`.
+    pub fn over(
+        reader: impl Read + Send + 'static,
+        mut writer: impl Write + Send + 'static,
+        role: ClientRole,
         mut on_event: impl FnMut(Option<Event>) + Send + 'static,
     ) -> io::Result<Self> {
-        let stream = Arc::new(crate::connect(path)?);
-        let writer = stream.clone();
         let (outgoing, messages) = mpsc::channel::<Envelope>();
         let pending = Arc::new(Mutex::new(Pending {
             next_id: 0,
@@ -107,14 +136,14 @@ impl Client {
         }));
         thread::spawn(move || {
             for message in messages {
-                if write_message(&mut &*writer, &message).is_err() {
+                if write_message(&mut writer, &message).is_err() {
                     break;
                 }
             }
         });
         let incoming = pending.clone();
         thread::spawn(move || {
-            let mut reader = BufReader::new(&*stream);
+            let mut reader = BufReader::new(reader);
             let mut last_seq = 0;
             let mut resync: Option<Resync> = None;
             while let Ok(message) = read_message(&mut reader) {
