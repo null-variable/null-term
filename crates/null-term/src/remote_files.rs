@@ -2,9 +2,10 @@
 
 use crate::{
     chrome::{Shades, button, main_button, panel_header, right_panel, text},
-    file_panel::{WIDTH, size_text},
+    file_panel::{Folder, WIDTH, read_folder, size_text},
     password, settings,
     transfers::{self, Transfers},
+    workspace::short_path,
 };
 use config::{Host, HostKind};
 use futures::{
@@ -60,8 +61,10 @@ pub struct RemoteFiles {
     deleting: bool,
     naming: Option<Naming>,
     asking: Option<Asking>,
-    /// Uploads that change what the listing shows once they are over.
-    uploads: Vec<TransferId>,
+    /// Files of this computer next to those of the host, if the user wants them there.
+    local: Option<Local>,
+    /// Transfers that change what the lists show once they are over.
+    copies: Vec<TransferId>,
     edits: Vec<Edit>,
     /// What the user allowed a program on the host to copy, until there is a connection.
     asked: Option<(Direction, String)>,
@@ -86,6 +89,31 @@ struct Edit {
 }
 
 type Stamp = (SystemTime, u64);
+
+struct Local {
+    /// The directory asked for last.
+    path: PathBuf,
+    /// What is shown, until that one is read.
+    folder: Option<Folder>,
+    _reading: Task<()>,
+}
+
+/// A file of the host on its way to the local list, with its full path.
+struct DraggedFile(String);
+
+/// The name next to the mouse.
+struct DragLabel(SharedString);
+
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shades = &Shades::new(&terminal_view::appearance(cx).colors);
+        text(12.5, shades.foreground, self.0.clone())
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(shades.raised)
+    }
+}
 
 enum Link {
     None,
@@ -127,7 +155,7 @@ impl RemoteFiles {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_global::<Transfers>(|this, cx| {
-            this.check_uploads(cx);
+            this.check_copies(cx);
             this.check_edits(cx);
             cx.notify();
         })
@@ -156,7 +184,8 @@ impl RemoteFiles {
             deleting: false,
             naming: None,
             asking: None,
-            uploads: Vec::new(),
+            local: None,
+            copies: Vec::new(),
             edits: Vec::new(),
             asked: None,
             problem: None,
@@ -478,11 +507,11 @@ impl RemoteFiles {
                         edit.busy = true;
                         edit.transfer = Some((id, false));
                     }
-                    if direction == Direction::Upload {
-                        this.uploads.push(id);
+                    if direction == Direction::Upload || this.local.is_some() {
+                        this.copies.push(id);
                     }
                     // It may be over already.
-                    this.check_uploads(cx);
+                    this.check_copies(cx);
                     this.check_edits(cx);
                 }
                 Ok(_) => {}
@@ -744,10 +773,10 @@ impl RemoteFiles {
         cx.notify();
     }
 
-    fn check_uploads(&mut self, cx: &mut Context<Self>) {
+    fn check_copies(&mut self, cx: &mut Context<Self>) {
         let all = transfers::all(cx);
         let mut is_new = false;
-        self.uploads.retain(|id| {
+        self.copies.retain(|id| {
             let transfer = all.iter().find(|transfer| transfer.id == *id);
             is_new |= transfer.is_some_and(|transfer| transfer.state == TransferState::Done);
             // The answer with the id can arrive before the first event about the transfer.
@@ -755,7 +784,58 @@ impl RemoteFiles {
         });
         if is_new {
             self.refresh(cx);
+            if let Some(local) = &self.local {
+                self.browse_local(local.path.clone(), cx);
+            }
         }
+    }
+
+    fn toggle_local(&mut self, cx: &mut Context<Self>) {
+        if self.local.take().is_none() {
+            self.browse_local(downloads(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a directory of this computer next to the one of the host.
+    pub fn browse_local(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let wanted = path.clone();
+        let reading = cx
+            .background_executor()
+            .spawn(async move { read_folder(&wanted) });
+        let reading = cx.spawn(async move |this, cx| {
+            let folder = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(local) = &mut this.local else { return };
+                if folder.is_some() {
+                    local.folder = folder;
+                } else {
+                    if let Some(shown) = &local.folder {
+                        local.path = shown.path.clone();
+                    }
+                    this.fail("Could not read the folder on this computer");
+                }
+                cx.notify();
+            });
+        });
+        self.local = Some(Local {
+            path,
+            folder: self.local.take().and_then(|local| local.folder),
+            _reading: reading,
+        });
+    }
+
+    /// Downloads into the directory that the local list shows.
+    fn drop_here(&mut self, path: &str, cx: &mut Context<Self>) {
+        let folder = self.local.as_ref().and_then(|local| local.folder.as_ref());
+        let (Link::Ready(remote), Some(folder)) = (&self.link, folder) else {
+            return;
+        };
+        let (remote, dir) = (*remote, folder.path.clone());
+        self.problem = None;
+        let to = dir.join(local_name(path.rsplit('/').next().unwrap_or(path)));
+        self.copy(remote, Direction::Download, to, path.into(), false, cx);
+        cx.notify();
     }
 
     fn upload(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
@@ -834,10 +914,7 @@ impl RemoteFiles {
         let Link::Ready(remote) = self.link else {
             return;
         };
-        let home = std::env::home_dir().unwrap_or_default();
-        let downloads = home.join("Downloads");
-        let dir = if downloads.is_dir() { downloads } else { home };
-        let chosen = cx.prompt_for_new_path(&dir, path.rsplit('/').next());
+        let chosen = cx.prompt_for_new_path(&downloads(), path.rsplit('/').next());
         cx.spawn(async move |this, cx| {
             let Ok(chosen) = chosen.await else { return };
             let _ = this.update(cx, |this, cx| match chosen {
@@ -1010,6 +1087,11 @@ impl RemoteFiles {
         };
         let selected = self.selected();
         let is_file = selected.as_ref().is_some_and(|(file, _)| !file.is_dir);
+        let local = if self.local.is_some() {
+            "Hide Local"
+        } else {
+            "Show Local"
+        };
         let delete = if self.deleting {
             "Really Delete?"
         } else {
@@ -1041,6 +1123,10 @@ impl RemoteFiles {
                     this.problem = None;
                     this.refresh(cx);
                 })),
+            )
+            .child(
+                tool("files-local", local)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_local(cx))),
             )
             .when(is_file, |tools| {
                 tools
@@ -1110,6 +1196,125 @@ impl RemoteFiles {
             )
     }
 
+    /// The files of this computer, which can be dragged to those of the host and the other way.
+    fn local_view(
+        &self,
+        local: &Local,
+        shades: &Shades,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let shades = *shades;
+        let folder = local.folder.as_ref();
+        let has_parent = folder.is_some_and(|folder| folder.path.parent().is_some());
+        let count = folder.map_or(0, |folder| folder.files.len() + usize::from(has_parent));
+        let place = short_path(folder.map_or(&local.path, |folder| &folder.path));
+        // Each directory has its own scroll position, so a new one starts at the top.
+        let id = SharedString::from(format!("local-rows {place}"));
+        let rows = cx.processor(move |this, range: Range<usize>, _, cx| {
+            range
+                .filter_map(|index| this.local_row(index, &shades, cx))
+                .collect::<Vec<_>>()
+        });
+        let more = folder.filter(|folder| folder.more > 0);
+        let more = more.map(|folder| format!("{} more files", folder.more));
+        let hint = "Drag files between the two lists to copy them.";
+        right_panel(WIDTH, &shades)
+            .child(panel_header(&shades).child("This Computer"))
+            .child(
+                text(11.5, shades.muted, place)
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .truncate(),
+            )
+            .child(
+                div()
+                    .id("local-list")
+                    .debug_selector(|| "local-list".into())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .drag_over::<DraggedFile>(move |list, _, _, _| list.bg(shades.raised))
+                    .on_drop(cx.listener(|this, file: &DraggedFile, _, cx| {
+                        this.drop_here(&file.0, cx);
+                    }))
+                    .child(uniform_list(id, count, rows).flex_1().min_h_0())
+                    .children(
+                        more.map(|more| text(11.5, shades.muted, more).px(px(14.)).py(px(8.))),
+                    )
+                    .child(
+                        text(11., shades.dim, hint)
+                            .whitespace_normal()
+                            .px(px(14.))
+                            .py(px(10.)),
+                    ),
+            )
+    }
+
+    /// The parent directory comes first, if there is one. A click on a file shows it in the file
+    /// manager.
+    fn local_row(
+        &self,
+        index: usize,
+        shades: &Shades,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let folder = self.local.as_ref()?.folder.as_ref()?;
+        let parent = folder.path.parent();
+        let (icon, name, path, size) = match (index, parent) {
+            (0, Some(parent)) => ("↰", "..".to_owned(), parent.to_owned(), None),
+            _ => {
+                let file = folder.files.get(index - usize::from(parent.is_some()))?;
+                let icon = if file.size.is_some() { "·" } else { "▸" };
+                (icon, file.name.clone(), file.path.clone(), file.size)
+            }
+        };
+        let is_file = size.is_some();
+        let color = if is_file && name.starts_with('.') {
+            shades.muted
+        } else {
+            shades.foreground
+        };
+        let raised = shades.raised;
+        let (selector, label) = (format!("local-{name}"), SharedString::from(name.clone()));
+        let dragged = ExternalPaths([path.clone()].into_iter().collect());
+        let size = size.map(size_text).unwrap_or_default();
+        Some(
+            div()
+                .id(("local-file", index))
+                .debug_selector(move || selector)
+                .role(Role::Button)
+                .aria_label(name.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .h(px(26.))
+                .px(px(14.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(raised))
+                .child(text(12.5, shades.muted, icon).flex_none().w(px(14.)))
+                .child(text(12.5, color, name).flex_1().min_w_0().truncate())
+                .child(text(11.5, shades.muted, size).flex_none())
+                .when(is_file, |row| {
+                    // The same as files from the file manager.
+                    row.on_drag(dragged, move |_, _, _, cx| {
+                        let label = label.clone();
+                        cx.new(|_| DragLabel(label))
+                    })
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_file {
+                        cx.reveal_path(&path);
+                    } else {
+                        this.problem = None;
+                        this.browse_local(path.clone(), cx);
+                    }
+                })),
+        )
+    }
+
     /// The parent directory comes first, if there is one.
     fn row(&self, index: usize, shades: &Shades, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let listing = self.listing.as_ref()?;
@@ -1174,6 +1379,13 @@ impl RemoteFiles {
                 })
                 .child(cell(60., size))
                 .child(cell(32., age))
+                .when(!is_dir && self.local.is_some(), |row| {
+                    let label = SharedString::from(name.clone());
+                    row.on_drag(DraggedFile(path.clone()), move |_, _, _, cx| {
+                        let label = label.clone();
+                        cx.new(|_| DragLabel(label))
+                    })
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_dir {
                         this.open(path.clone(), cx);
@@ -1353,7 +1565,11 @@ fn private_dir() -> io::Result<PathBuf> {
 /// The host must not choose a place outside of the directory.
 fn local_name(name: &str) -> String {
     let is_special = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
-    name.replace(is_special, "_")
+    let name = name.replace(is_special, "_");
+    match &*name {
+        "" | "." | ".." => "_".into(),
+        _ => name,
+    }
 }
 
 /// The system would run some files of the host instead of showing them.
@@ -1522,7 +1738,10 @@ impl Render for RemoteFiles {
                 .children(for_all)
                 .children(rows)
         });
-        right_panel(WIDTH, shades)
+        let local = self.local.as_ref().filter(|_| has_list);
+        let local = local.map(|local| self.local_view(local, shades, cx));
+        let lists = if local.is_some() { 2. } else { 1. };
+        let remote = right_panel(WIDTH, shades)
             .debug_selector(|| "file-panel".into())
             .child(
                 panel_header(shades).child(protocol).child(
@@ -1549,8 +1768,22 @@ impl Render for RemoteFiles {
             .children(naming)
             .children(listing)
             .when(!has_list, |panel| panel.child(div().flex_1()))
-            .children(transfers)
+            .children(transfers);
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w(px(WIDTH * lists))
+            .children(local)
+            .child(remote)
     }
+}
+
+/// Where downloads go unless the user says otherwise.
+fn downloads() -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_default();
+    let downloads = home.join("Downloads");
+    if downloads.is_dir() { downloads } else { home }
 }
 
 /// On Linux copied files arrive as text, with a full path or a `file://` address in each line.
@@ -1618,6 +1851,15 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_stay_in_their_folder() {
+        assert_eq!(local_name("a b.txt"), "a b.txt");
+        assert_eq!(local_name(r"..\a"), ".._a");
+        for bad in ["..", ".", ""] {
+            assert_eq!(local_name(bad), "_", "{bad}");
+        }
+    }
 
     #[test]
     fn only_paths_of_files_can_be_pasted_as_text() {

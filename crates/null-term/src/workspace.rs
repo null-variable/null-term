@@ -4017,6 +4017,37 @@ mod tests {
         wait("remote-old.txt2", false, cx);
         assert!(!remote.join("old.txt2").exists());
 
+        // Both lists next to each other, with files dragged between them.
+        workspace.update(cx, |this, cx| {
+            let files = this.remote_files.get("nt-files").unwrap().clone();
+            files.update(cx, |files, cx| files.browse_local(local.clone(), cx));
+        });
+        let drag = |from: &'static str, to: &'static str, cx: &mut VisualTestContext| {
+            wait(from, true, cx);
+            wait(to, true, cx);
+            let from = cx.debug_bounds(from).unwrap().center();
+            let to = cx.debug_bounds(to).unwrap().center();
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            for at in [from + point(px(10.), px(0.)), to] {
+                cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            }
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        drag("local-saved.txt", "remote-files", cx);
+        wait("remote-saved.txt", true, cx);
+        assert_eq!(std::fs::read(remote.join("saved.txt")).unwrap(), b"old");
+        std::fs::write(remote.join("fetched.txt"), "fetched").unwrap();
+        click("files-refresh", cx);
+        drag("remote-fetched.txt", "local-list", cx);
+        wait("local-fetched.txt", true, cx);
+        assert_eq!(
+            std::fs::read(local.join("fetched.txt")).unwrap(),
+            b"fetched"
+        );
+        click("files-local", cx);
+        wait("local-list", false, cx);
+
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

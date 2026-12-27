@@ -20,19 +20,19 @@ const MOST_FILES: usize = 500;
 /// What a directory of this computer has in it.
 #[derive(Debug, PartialEq)]
 pub struct Folder {
-    path: PathBuf,
+    pub path: PathBuf,
     /// Directories first.
-    files: Vec<LocalFile>,
+    pub files: Vec<LocalFile>,
     /// How many files are left out.
-    more: usize,
+    pub more: usize,
 }
 
 #[derive(Debug, PartialEq)]
-struct LocalFile {
-    name: String,
-    path: PathBuf,
+pub struct LocalFile {
+    pub name: String,
+    pub path: PathBuf,
     /// `None` for a directory.
-    size: Option<u64>,
+    pub size: Option<u64>,
 }
 
 /// Reads the disk, so not for the main thread.
