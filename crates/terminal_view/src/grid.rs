@@ -888,7 +888,7 @@ fn features(settings: &config::Font) -> FontFeatures {
     FontFeatures(Arc::new(rest.chain(asked).collect()))
 }
 
-fn terminal_font(style: &Style, settings: &config::Font) -> Font {
+pub fn terminal_font(style: &Style, settings: &config::Font) -> Font {
     let family = match (style.bold, style.italic) {
         (false, false) => None,
         (true, false) => settings.bold_family.as_ref(),

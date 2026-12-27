@@ -23,7 +23,7 @@ use mux_protocol::{
     Request, Response, ToolState, ToolUse,
 };
 use std::{path::PathBuf, sync::Arc};
-use terminal_view::TextInput;
+use terminal_view::{TextArea, TextInput};
 
 const WIDTH: f32 = 460.;
 /// How many files of a tool use are listed.
@@ -49,8 +49,10 @@ pub struct AgentPanel {
     /// The conversation that `list` is about.
     listed: Option<ChatId>,
     input: Entity<TextInput>,
-    /// Text from a terminal that goes along with the next message of a conversation.
-    attached: Option<(ChatId, String)>,
+    /// The conversation whose next message `attachment` goes along with.
+    attached: Option<ChatId>,
+    /// Text from a terminal, which the user can change.
+    attachment: Entity<TextArea>,
     /// Covers the conversation.
     review: Option<Review>,
     /// For the selected line of the review.
@@ -77,6 +79,7 @@ impl AgentPanel {
             listed: None,
             input: cx.new(|cx| TextInput::new("Message the agent…", cx)),
             attached: None,
+            attachment: cx.new(|cx| TextArea::new("Goes along with your message", cx)),
             review: None,
             comment: cx.new(|cx| TextInput::new("What should change here?", cx)),
             starting: false,
@@ -96,6 +99,7 @@ impl AgentPanel {
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
         let mut inputs = [&self.input, &self.comment].into_iter();
         inputs.any(|input| input.focus_handle(cx).is_focused(window))
+            || self.attachment.focus_handle(cx).is_focused(window)
     }
 
     /// Shows the text to the user, who adds a question and sends it.
@@ -107,7 +111,9 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.show(Some(chat), cx);
-        self.attached = Some((chat, text));
+        self.attached = Some(chat);
+        self.attachment
+            .update(cx, |area, cx| area.set_text(text, cx));
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
@@ -227,12 +233,12 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.chat(cx) else { return };
         let (chat, is_ready) = (chat.id, chat.state == ChatState::Ready);
         let text = self.input.read(cx).text().to_owned();
-        let attached = self.attached.as_ref().filter(|(to, _)| *to == chat);
-        let attached = attached.map(|(_, text)| text.clone());
+        let attached =
+            (self.attached == Some(chat)).then(|| self.attachment.read(cx).text().to_owned());
         let parts = [Some(text.as_str()), attached.as_deref()];
         let parts = parts
             .into_iter()
@@ -243,7 +249,7 @@ impl AgentPanel {
             return;
         }
         if attached.is_some() {
-            self.attached = None;
+            self.detach(window, cx);
         }
         self.input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -252,8 +258,13 @@ impl AgentPanel {
             text: message,
         };
         self.request(prompt, cx, move |this, result, cx| {
-            if result.is_err() && this.attached.is_none() {
-                this.attached = attached.map(|text| (chat, text));
+            if let Some(text) = attached
+                && result.is_err()
+                && this.attached.is_none()
+            {
+                this.attached = Some(chat);
+                this.attachment
+                    .update(cx, |area, cx| area.set_text(text, cx));
             }
             // The user gets the text back, unless there is a new one.
             if result.is_err() && this.input.read(cx).text().is_empty() {
@@ -263,11 +274,18 @@ impl AgentPanel {
         });
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The keyboard must not stay with a field that is gone.
+    fn detach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.attached = None;
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "enter" if self.review.is_some() => self.save_comment(cx),
             "escape" if self.review.is_some() => self.cancel_comment(cx),
-            "enter" => self.send(cx),
+            "enter" => self.send(window, cx),
             "escape" => cx.emit(LeavePanel),
             _ => return,
         }
@@ -391,8 +409,7 @@ impl AgentPanel {
                 .into_any_element()
         });
         let plan = (!chat.plan.is_empty()).then(|| show_plan(&chat.plan, shades));
-        let attached = self.attached.as_ref().filter(|(to, _)| *to == id);
-        let attached = attached.map(|(_, text)| {
+        let attached = (self.attached == Some(id)).then(|| {
             card(shades)
                 .id("agent-attached")
                 .debug_selector(|| "agent-attached".into())
@@ -406,19 +423,21 @@ impl AgentPanel {
                             small(button("agent-detach", "Remove", shades))
                                 .debug_selector(|| "agent-detach".into())
                                 .ml_auto()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.attached = None;
-                                    cx.notify();
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.detach(window, cx);
                                 })),
                         ),
                 )
                 .child(
                     div()
-                        .id("agent-attached-text")
-                        .max_h(px(160.))
-                        .overflow_y_scroll()
-                        .text_size(px(11.5))
-                        .child(text.clone()),
+                        .debug_selector(|| "agent-attached-text".into())
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(shades.border)
+                        .bg(shades.background)
+                        .child(self.attachment.clone()),
                 )
         });
         let bottom = match &chat.state {
@@ -439,7 +458,7 @@ impl AgentPanel {
                 let send = (*state == ChatState::Ready).then(|| {
                     main_button("agent-send", "Send ⏎", shades)
                         .debug_selector(|| "agent-send".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 });
                 let starting = (*state == ChatState::Starting)
                     .then(|| text(12., shades.muted, "Starting…").flex_none());

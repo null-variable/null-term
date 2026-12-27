@@ -6,9 +6,11 @@ mod images;
 mod input;
 mod selection;
 mod spoken;
+mod text_area;
 mod text_input;
 mod theme;
 
+pub use text_area::TextArea;
 pub use text_input::{TextChanged, TextInput};
 pub use theme::{appearance, set_appearance};
 

@@ -6457,6 +6457,17 @@ for line in sys.stdin:
         cx.simulate_keystrokes("enter");
         wait("agent-attached", true, cx);
         assert!(is_typing(cx));
+        // The user can change it first. Enter starts a line there.
+        click("agent-attached-text", cx);
+        assert!(is_typing(cx));
+        for _ in 0..20 {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("한국x");
+        cx.simulate_keystrokes("backspace left enter up home");
+        cx.simulate_input(">");
+        click("agent-input", cx);
         cx.simulate_input("why");
         cx.simulate_keystrokes("enter");
         wait("agent-attached", false, cx);
@@ -6466,7 +6477,7 @@ for line in sys.stdin:
             let chat = cx.update(|_, cx| crate::chats::all(cx)[0].clone());
             let is_sent = chat.entries.iter().any(|entry| {
                 matches!(entry, ChatEntry::User(text) if text.starts_with("why\n\n")
-                    && text.contains("$ make") && text.ends_with("(exit code 2)"))
+                    && text.contains("$ make") && text.ends_with("(exit code 2)\n>한\n국"))
             });
             if is_sent && chat.state == ChatState::Ready {
                 break;
