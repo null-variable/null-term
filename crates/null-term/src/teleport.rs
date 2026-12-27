@@ -56,6 +56,31 @@ pub struct Node {
     pub port: Option<NonZeroU16>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ServiceKind {
+    Database,
+    /// A port on this computer that leads to the database.
+    DatabasePort,
+    Kubernetes,
+}
+
+/// Something other than a node that `tsh` leads to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    pub kind: ServiceKind,
+    pub name: String,
+}
+
+impl Service {
+    pub fn title(&self) -> String {
+        match self.kind {
+            ServiceKind::Database => format!("Database: {}", self.name),
+            ServiceKind::DatabasePort => format!("Database: {} on a local port", self.name),
+            ServiceKind::Kubernetes => format!("Kubernetes: {}", self.name),
+        }
+    }
+}
+
 impl Login {
     /// The names to choose from. Before a request, there may be none, and `tsh` takes the name on
     /// this computer then.
@@ -259,6 +284,29 @@ pub fn requestable(program: &PathBuf, known: &[Node]) -> Result<Vec<Node>> {
     parse_requestable(&output, known)
 }
 
+/// The databases and Kubernetes clusters. Call only while logged in, like `nodes`.
+pub fn services(program: &PathBuf) -> Result<Vec<Service>> {
+    let list = |kind: &str| {
+        let (output, problem) = run(program, &[kind, "ls", "--format=json"])?;
+        if output.trim().is_empty() {
+            bail!("tsh {kind} ls: {}", problem.trim());
+        }
+        parse_services(&output, kind)
+    };
+    match (list("db"), list("kube")) {
+        (Ok(mut databases), Ok(clusters)) => {
+            databases.extend(clusters);
+            Ok(databases)
+        }
+        // A cluster may offer only one of them.
+        (Ok(found), Err(error)) | (Err(error), Ok(found)) if !found.is_empty() => {
+            eprintln!("could not list everything on Teleport: {error:#}");
+            Ok(found)
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
 /// Call only while logged in, like `nodes`.
 fn clusters(program: &PathBuf) -> Result<Vec<String>> {
     let (output, problem) = run(program, &["clusters", "--format=json"])?;
@@ -371,6 +419,35 @@ fn parse_nodes(json: &str) -> Result<Vec<Node>> {
     Ok(found)
 }
 
+/// `kind` is the command of `tsh` that printed it.
+fn parse_services(json: &str, kind: &str) -> Result<Vec<Service>> {
+    let unknown = || format!("tsh {kind} ls printed something unknown");
+    // Go writes a list without anything as `null`.
+    let list: Option<Vec<Value>> = serde_json::from_str(json).with_context(unknown)?;
+    let (key, kinds) = if kind == "db" {
+        let kinds = &[ServiceKind::Database, ServiceKind::DatabasePort][..];
+        ("/metadata/name", kinds)
+    } else {
+        ("/kube_cluster_name", &[ServiceKind::Kubernetes][..])
+    };
+    let mut names = Vec::new();
+    for service in list.unwrap_or_default() {
+        let name = service.pointer(key).and_then(Value::as_str);
+        let name = name.with_context(unknown)?;
+        if is_word(name) {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    let services = names.into_iter().flat_map(|name| {
+        kinds.iter().map(move |kind| Service {
+            kind: *kind,
+            name: name.clone(),
+        })
+    });
+    Ok(services.collect())
+}
+
 /// Leaves out those in `known`, as `tsh` lists the nodes that need no request too.
 fn parse_requestable(json: &str, known: &[Node]) -> Result<Vec<Node>> {
     const UNKNOWN: &str = "tsh request search printed something unknown";
@@ -413,6 +490,45 @@ pub fn login_input(program: &str, proxy: Option<&str>, cluster: Option<&str>) ->
     format!("{call}{} login --proxy={end}", quote(program))
 }
 
+/// What to type into a shell. The user completes it, as only they know the name to log in to the
+/// database with.
+pub fn database_input(program: &str, cluster: &str, name: &str, on_port: bool) -> String {
+    // Only fails for zeros, which none has.
+    let quote = |text| shlex::try_quote(text).unwrap_or_default().into_owned();
+    // PowerShell takes a quoted path for text otherwise.
+    let call = if cfg!(windows) { "& " } else { "" };
+    let command = if on_port {
+        "proxy db --tunnel"
+    } else {
+        "db connect"
+    };
+    let (program, cluster, name) = (quote(program), quote(cluster), quote(name));
+    format!("{call}{program} {command} --cluster={cluster} {name} --db-user=")
+}
+
+/// Runs a shell in which `kubectl` reaches the cluster. `tsh kube login` would change the settings
+/// of `kubectl` everywhere.
+pub fn kubernetes_argv(program: &str, cluster: &str, name: &str) -> Vec<String> {
+    let mut argv = vec![
+        program.to_owned(),
+        "proxy".into(),
+        "kube".into(),
+        format!("--cluster={cluster}"),
+        "--exec".into(),
+    ];
+    if cfg!(windows) {
+        // `tsh` would look for `bash`.
+        argv.push("--exec-cmd=powershell.exe".into());
+    }
+    argv.push(name.to_owned());
+    argv
+}
+
+/// The host name of a pane for the Kubernetes cluster. It is not one of a node.
+pub fn kubernetes_host_name(cluster: &str, name: &str) -> String {
+    format!("{TELEPORT_HOST}{cluster}/{name}")
+}
+
 pub fn connect_argv(program: &str, cluster: &str, login: &str, node: &str) -> Vec<String> {
     vec![
         program.to_owned(),
@@ -425,6 +541,52 @@ pub fn connect_argv(program: &str, cluster: &str, login: &str, node: &str) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_and_kubernetes_clusters_are_read() {
+        let service = |kind, name: &str| Service {
+            kind,
+            name: name.into(),
+        };
+        let json = r#"[{"metadata": {"name": "orders"}}, {"metadata": {"name": "-x"}},
+            {"metadata": {"name": "bills"}}]"#;
+        let expected = [
+            service(ServiceKind::Database, "bills"),
+            service(ServiceKind::DatabasePort, "bills"),
+            service(ServiceKind::Database, "orders"),
+            service(ServiceKind::DatabasePort, "orders"),
+        ];
+        assert_eq!(parse_services(json, "db").unwrap(), expected);
+        let json = r#"[{"kube_cluster_name": "prod", "labels": null}]"#;
+        let expected = [service(ServiceKind::Kubernetes, "prod")];
+        assert_eq!(parse_services(json, "kube").unwrap(), expected);
+        assert_eq!(parse_services("null", "kube").unwrap(), []);
+        assert!(parse_services(json, "db").is_err());
+        assert!(parse_services("ERROR", "db").is_err());
+        assert_eq!(split_host_name(&kubernetes_host_name("main", "prod")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_kind_of_service_is_enough() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = env::temp_dir().join(format!("nt-tsh-services-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("tsh");
+        let list = |script: &str| {
+            fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+            services(&program)
+        };
+        let kube = r#"[ $1 = kube ] && echo '[{"kube_cluster_name": "prod"}]' && exit"#;
+        let found = list(&format!("{kube}\necho denied >&2; exit 1")).unwrap();
+        assert_eq!(found.len(), 1);
+        let error = list("[ $1 = kube ] && echo '[]' && exit\necho denied >&2; exit 1");
+        assert_eq!(error.unwrap_err().to_string(), "tsh db ls: denied");
+        assert_eq!(list("echo '[]'").unwrap(), []);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     const STATUS: &str = r#"{
         "active": {

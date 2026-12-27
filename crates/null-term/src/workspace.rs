@@ -23,7 +23,7 @@ use crate::{
     settings_screen::settings_screen,
     shells::{self, Shell},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
-    teleport::{self, Teleport},
+    teleport::{self, ServiceKind, Teleport},
     theme_editor::ThemeEditor,
     transfers::Transfers,
     update::{self, Status, Update},
@@ -142,6 +142,19 @@ pub struct ToggleForward {
 pub struct ConnectNode {
     pub node: String,
     pub login: Option<String>,
+}
+
+/// Opens a tab for a database or a Kubernetes cluster on Teleport.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+struct OpenService(teleport::Service);
+
+/// What to look for on Teleport.
+#[derive(Clone, Copy, PartialEq)]
+enum Lookup {
+    /// The nodes that the user can ask for access to.
+    Access,
+    Services,
 }
 
 /// Changes to another cluster of the Teleport login.
@@ -273,8 +286,7 @@ pub struct Workspace {
     /// The directory that the user went to in the File Panel, and the one of the pane at the time.
     browsed: Option<(PathBuf, PathBuf)>,
     _folder_search: Task<()>,
-    /// Looks for the Teleport nodes that the user can ask for access to.
-    access_search: Option<Task<()>>,
+    teleport_search: Option<(Lookup, Task<()>)>,
     /// The File Panels for hosts, by their names.
     remote_files: HashMap<String, Entity<RemoteFiles>>,
     /// The FTP server in the File Panel, until the user goes to another pane than this one.
@@ -435,7 +447,7 @@ impl Workspace {
             folder: None,
             browsed: None,
             _folder_search: Task::ready(()),
-            access_search: None,
+            teleport_search: None,
             remote_files: HashMap::new(),
             ftp: None,
             not_ready: None,
@@ -1552,61 +1564,118 @@ impl Workspace {
         self.spawn(request, None, window, cx);
     }
 
-    /// Lets the user choose a node to ask for access to. `tsh ssh` does the rest in the pane: it
-    /// asks for the reason, waits for the approval and connects.
-    fn request_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets the user choose from what `tsh` finds. For access to a node, `tsh ssh` does the rest in
+    /// the pane: it asks for the reason, waits for the approval and connects.
+    fn look_up(&mut self, lookup: Lookup, window: &mut Window, cx: &mut Context<Self>) {
         let teleport = teleport::get(cx);
         let Some(program) = teleport.program else {
             return;
         };
-        if self.access_search.is_some() {
+        if self.teleport_search.is_some() {
             return;
         }
-        let search = async move { teleport::requestable(&program, &teleport.nodes) };
+        let search = async move {
+            Ok::<_, anyhow::Error>(match lookup {
+                Lookup::Access => {
+                    let nodes = teleport::requestable(&program, &teleport.nodes)?;
+                    let choices = nodes.into_iter().map(|node| {
+                        let mut title = node.name.clone();
+                        if !node.labels.is_empty() {
+                            title += &format!(" ({})", node.labels.join(", "));
+                        }
+                        let action: Box<dyn Action> = Box::new(ConnectNode {
+                            node: node.name,
+                            login: None,
+                        });
+                        (title, action)
+                    });
+                    choices.collect::<Vec<_>>()
+                }
+                Lookup::Services => {
+                    let services = teleport::services(&program)?.into_iter();
+                    let choices = services.map(|service| {
+                        let title = service.title();
+                        (title, Box::new(OpenService(service)) as Box<dyn Action>)
+                    });
+                    choices.collect()
+                }
+            })
+        };
+        let (prompt, none, failed) = match lookup {
+            Lookup::Access => (
+                "Request access to a node",
+                "There are no other nodes to request",
+                "Could not look for nodes to request",
+            ),
+            Lookup::Services => (
+                "Open a database or a Kubernetes cluster",
+                "There are no databases or Kubernetes clusters",
+                "Could not look for databases and Kubernetes clusters",
+            ),
+        };
         let search = cx.background_executor().spawn(search);
-        self.access_search = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let result = search.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.access_search = None;
+                this.teleport_search = None;
                 cx.notify();
                 let (title, detail) = match result {
-                    Ok(nodes) if !nodes.is_empty() => {
-                        // The user went on to something else.
-                        if this.is_covered() {
-                            return;
+                    Ok(choices) if !choices.is_empty() => {
+                        // Otherwise, the user went on to something else.
+                        if !this.is_covered() {
+                            this.open_palette(
+                                |cx| Palette::choose(prompt, "Teleport", choices, cx),
+                                window,
+                                cx,
+                            );
                         }
-                        let choices = nodes.into_iter().map(|node| {
-                            let mut title = node.name.clone();
-                            if !node.labels.is_empty() {
-                                title += &format!(" ({})", node.labels.join(", "));
-                            }
-                            let action: Box<dyn Action> = Box::new(ConnectNode {
-                                node: node.name,
-                                login: None,
-                            });
-                            (title, action)
-                        });
-                        let choices = choices.collect();
-                        this.open_palette(
-                            |cx| {
-                                Palette::choose("Request access to a node", "Teleport", choices, cx)
-                            },
-                            window,
-                            cx,
-                        );
                         return;
                     }
-                    Ok(_) => ("There are no other nodes to request", None),
-                    Err(error) => (
-                        "Could not look for nodes to request",
-                        Some(format!("{error:#}")),
-                    ),
+                    Ok(_) => (none, None),
+                    Err(error) => (failed, Some(format!("{error:#}"))),
                 };
                 // There is nothing to decide, so nobody waits for the answer.
                 drop(window.prompt(PromptLevel::Info, title, detail.as_deref(), &["OK"], cx));
             });
-        }));
+        });
+        self.teleport_search = Some((lookup, task));
         cx.notify();
+    }
+
+    fn open_service(
+        &mut self,
+        service: &teleport::Service,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let teleport = teleport::get(cx);
+        let (Some(program), Some(teleport::Status::LoggedIn(login))) =
+            (teleport.program, teleport.status)
+        else {
+            return;
+        };
+        let program = program.to_string_lossy();
+        let (cluster, name) = (&login.cluster, &service.name);
+        let target = SpawnTarget::NewTab {
+            window: Some(self.id),
+        };
+        if service.kind != ServiceKind::Kubernetes {
+            let on_port = service.kind == ServiceKind::DatabasePort;
+            let input = teleport::database_input(&program, cluster, name, on_port);
+            self.spawn(spawn_shell(target, None), Some(input), window, cx);
+            return;
+        }
+        let request = Request::SpawnPane {
+            target,
+            cmd: Some(teleport::kubernetes_argv(&program, cluster, name)),
+            cwd: None,
+            cwd_from: None,
+            // The shell in it hides `tsh`, and agents always have to ask there.
+            host: Some(teleport::kubernetes_host_name(cluster, name)),
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        self.spawn(request, None, window, cx);
     }
 
     fn choose_cluster(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2718,6 +2787,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, node: &ConnectNode, window, cx| {
                 this.connect_node(node, window, cx);
+            }))
+            .on_action(cx.listener(|this, service: &OpenService, window, cx| {
+                this.open_service(&service.0, window, cx);
             }))
             .on_action(cx.listener(|this, cluster: &SwitchCluster, window, cx| {
                 this.log_in_to_teleport(Some(&cluster.0), window, cx);
@@ -3901,6 +3973,10 @@ if [ "$1" = request ]; then
     echo '[{"Hostname": "web-1", "Labels": ""}, {"Hostname": "web-9", "Labels": "env=dev"}]'
     exit
 fi
+case "$1 $2" in
+"db ls") echo '[{"metadata": {"name": "orders"}}]'; exit ;;
+"kube ls") echo '[{"kube_cluster_name": "prod"}]'; exit ;;
+esac
 echo "$@"
 exec cat
 "#;
@@ -4035,6 +4111,34 @@ exec cat
         cx.simulate_keystrokes("enter");
         let asked = find(cx, &|id, _| !old.contains(&id));
         wait_for_text(&client, asked, "ssh --cluster=main me@web-9", cx);
+
+        let open = |query: &str, cx: &mut VisualTestContext| {
+            let old: Vec<_> =
+                workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
+            let bounds = cx.debug_bounds("teleport-services").expect("no services");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_input(query);
+            cx.simulate_keystrokes("enter");
+            find(cx, &|id, _| !old.contains(&id))
+        };
+        let database = open("orders", cx);
+        let expected = "db connect --cluster=main orders --db-user=";
+        wait_for_text(&client, database, expected, cx);
+        let port = open("orders port", cx);
+        wait_for_text(&client, port, "proxy db --tunnel --cluster=main orders", cx);
+        let kubernetes = open("kubernetes", cx);
+        wait_for_text(
+            &client,
+            kubernetes,
+            "proxy kube --cluster=main --exec prod",
+            cx,
+        );
+        // It counts as another machine, although a shell runs in it.
+        workspace.read_with(cx, |this, _| {
+            let program = &this.panes[&kubernetes].program;
+            assert_eq!(program.teleport_host(), Some("tsh:main/prod"));
+        });
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

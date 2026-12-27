@@ -1,7 +1,7 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
 use super::{
-    Connect, ConnectNode, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast,
+    Connect, ConnectNode, Lookup, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast,
     ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
@@ -561,16 +561,28 @@ impl Workspace {
                         });
                     items.push(item.into_any_element());
                 }
-                let label = if self.access_search.is_some() {
-                    "Looking for nodes…"
-                } else {
-                    "Request access…"
-                };
-                let request = side_item("teleport-request", false, false, shades)
-                    .debug_selector(|| "teleport-request".into())
-                    .child(text(12., shades.muted, label))
-                    .on_click(cx.listener(|this, _, window, cx| this.request_access(window, cx)));
-                items.push(request.into_any_element());
+                let running = self.teleport_search.as_ref().map(|(lookup, _)| *lookup);
+                for (id, lookup, label) in [
+                    (
+                        "teleport-services",
+                        Lookup::Services,
+                        "Databases and Kubernetes…",
+                    ),
+                    ("teleport-request", Lookup::Access, "Request access…"),
+                ] {
+                    let label = if running == Some(lookup) {
+                        "Looking…"
+                    } else {
+                        label
+                    };
+                    let item = side_item(id, false, false, shades)
+                        .debug_selector(move || id.into())
+                        .child(text(12., shades.muted, label))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.look_up(lookup, window, cx);
+                        }));
+                    items.push(item.into_any_element());
+                }
                 return items;
             }
         };
