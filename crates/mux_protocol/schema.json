@@ -1,5 +1,5 @@
 {
-  "protocol": 57,
+  "protocol": 58,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1041,6 +1041,7 @@
           "Bell",
           "ClipboardStore",
           "Notify",
+          "CopyAsked",
           "CommandFinished",
           "Disconnected",
           "Exited",
@@ -4170,6 +4171,38 @@
             },
             "required": [
               "Notify"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A program on a host asks to copy a file. Nothing may happen before the user agrees, as any\noutput can ask this.",
+            "type": "object",
+            "properties": {
+              "CopyAsked": {
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "direction": {
+                    "$ref": "#/$defs/Direction"
+                  },
+                  "path": {
+                    "description": "On the host: the file to download, or the directory for uploads.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pane",
+                  "direction",
+                  "path"
+                ]
+              }
+            },
+            "required": [
+              "CopyAsked"
             ],
             "additionalProperties": false
           },

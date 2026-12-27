@@ -4,9 +4,11 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use ipc::Listener;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
+    io::{self, BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -194,6 +196,45 @@ pub fn call_tool(tool: Option<&str>, arguments: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Asks the null-term that shows this terminal to download a file of this host.
+pub fn get(file: &str) -> Result<()> {
+    let path = Path::new(file).canonicalize();
+    let path = path.with_context(|| format!("could not find {file}"))?;
+    ensure!(path.is_file(), "{file} is not a file");
+    ask_to_copy("Get", &path)
+}
+
+/// The same for uploads into a folder of this host. The user picks the files there.
+pub fn put(folder: &str) -> Result<()> {
+    let path = Path::new(folder).canonicalize();
+    let path = path.with_context(|| format!("could not find {folder}"))?;
+    ensure!(path.is_dir(), "{folder} is not a folder");
+    ask_to_copy("Put", &path)
+}
+
+fn ask_to_copy(kind: &str, path: &Path) -> Result<()> {
+    ensure!(cfg!(unix), "this works only on hosts with Linux or macOS");
+    let mut stdout = io::stdout();
+    ensure!(stdout.is_terminal(), "the output has to be a terminal");
+    let request = copy_request(kind, path)?;
+    // Nothing answers, as other terminals ignore this.
+    writeln!(
+        stdout,
+        "{request}Asked null-term, which copies once you allow it there."
+    )?;
+    Ok(())
+}
+
+fn copy_request(kind: &str, path: &Path) -> Result<String> {
+    let path = path.to_str().context("the path is not valid text")?;
+    ensure!(
+        !path.contains(char::is_control),
+        "the path has control characters"
+    );
+    let path = utf8_percent_encode(path, NON_ALPHANUMERIC);
+    Ok(format!("\x1b]1337;NullTerm{kind}={path}\x07"))
+}
+
 /// Answers the first request with why there is no server, for the agent to show.
 fn refuse(reason: &str) -> Result<()> {
     let mut line = String::new();
@@ -217,6 +258,13 @@ fn refusal(request: &str, reason: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_cannot_end_the_sequence() {
+        let request = copy_request("Get", Path::new("/a b;c")).unwrap();
+        assert_eq!(request, "\x1b]1337;NullTermGet=%2Fa%20b%3Bc\x07");
+        assert!(copy_request("Get", Path::new("/a\x07b")).is_err());
+    }
 
     #[test]
     fn only_requests_are_refused() {

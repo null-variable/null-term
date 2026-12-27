@@ -63,6 +63,8 @@ pub struct RemoteFiles {
     /// Uploads that change what the listing shows once they are over.
     uploads: Vec<TransferId>,
     edits: Vec<Edit>,
+    /// What the user allowed a program on the host to copy, until there is a connection.
+    asked: Option<(Direction, String)>,
     problem: Option<SharedString>,
 }
 
@@ -156,6 +158,7 @@ impl RemoteFiles {
             asking: None,
             uploads: Vec::new(),
             edits: Vec::new(),
+            asked: None,
             problem: None,
         }
     }
@@ -204,6 +207,24 @@ impl RemoteFiles {
     pub fn follow(&mut self, cx: &mut Context<Self>) {
         if !self.tried && !self.host.danger {
             self.connect(cx);
+        }
+    }
+
+    /// Copies what a program on the host asked for, once the user agreed. They choose the place or
+    /// the files here.
+    pub fn copy_asked(&mut self, direction: Direction, path: String, cx: &mut Context<Self>) {
+        if self.is_connected() {
+            self.problem = None;
+            match direction {
+                Direction::Download => self.download_from(path, cx),
+                Direction::Upload => self.choose_uploads(Some(path), cx),
+            }
+            return;
+        }
+        self.connect(cx);
+        // Otherwise it failed already.
+        if matches!(self.link, Link::Connecting) {
+            self.asked = Some((direction, path));
         }
     }
 
@@ -338,6 +359,9 @@ impl RemoteFiles {
             Ok(Response::Remote(remote)) => {
                 this.link = Link::Ready(remote);
                 this.only_copies = only_copies;
+                if let Some((direction, path)) = this.asked.take() {
+                    this.copy_asked(direction, path, cx);
+                }
                 if only_copies {
                     this.listing = None;
                     return;
@@ -351,6 +375,7 @@ impl RemoteFiles {
                 Some(scp) => this.connect_with(scp, None, cx),
                 None => {
                     this.link = Link::None;
+                    this.asked = None;
                     this.fail(problem);
                 }
             },
@@ -1548,12 +1573,12 @@ fn copied_files(item: &ClipboardItem) -> Vec<PathBuf> {
     if are_there { paths } else { Vec::new() }
 }
 
-/// Reads permissions like `644` or `0755`.
 /// Whether `ssh` failed because the host does not offer SFTP, or has no program for it.
 fn lacks_sftp(problem: &str) -> bool {
     problem.contains("subsystem request failed") || problem.contains("sftp-server")
 }
 
+/// Reads permissions like `644` or `0755`.
 fn parse_mode(text: &str) -> Option<u32> {
     let is_mode = matches!(text.len(), 3 | 4) && text.bytes().all(|byte| byte.is_ascii_digit());
     u32::from_str_radix(text, 8).ok().filter(|_| is_mode)

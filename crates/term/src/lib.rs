@@ -24,8 +24,8 @@ use alacritty_terminal::{
     },
 };
 use mux_protocol::{
-    Color, CommandEnd, Cursor, CursorShape, Frame, FrameVersion, GridSize, Image, Modes, Row, Run,
-    RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
+    Color, CommandEnd, Cursor, CursorShape, Direction, Frame, FrameVersion, GridSize, Image, Modes,
+    Row, Run, RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange,
 };
 use packed::PackedRow;
 use search::SearchText;
@@ -70,6 +70,8 @@ pub enum TermEvent {
     },
     /// A program tells what it is doing.
     Status(agent::Report),
+    /// A program asks to copy a file from or to its host. See `osc::copy`.
+    CopyAsked(Direction, String),
 }
 
 #[derive(Clone, Default)]
@@ -336,10 +338,12 @@ impl Terminal {
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
         self.last_output = Instant::now();
         let (mut cwd, mut marks, mut notifications) = (None, Vec::new(), Vec::new());
+        let mut copy = None;
         self.osc.scan(bytes, |osc, end| {
             cwd = osc::cwd(osc).or(cwd.take());
             marks.extend(osc::mark(osc).map(|mark| (mark, end)));
             notifications.extend(osc::notification(osc));
+            copy = osc::copy(osc).or(copy.take());
         });
         let (mut start, mut marked) = (0, Vec::new());
         let line_break = self.entered_after.as_ref();
@@ -377,6 +381,7 @@ impl Terminal {
         events.extend(cwd.map(TermEvent::Cwd));
         let notify = |(title, body)| TermEvent::Notify { title, body };
         events.extend(notifications.into_iter().map(notify));
+        events.extend(copy.map(|(direction, path)| TermEvent::CopyAsked(direction, path)));
         events.extend(marked);
         events.extend(entered);
         events

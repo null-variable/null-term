@@ -3,6 +3,7 @@
 use crate::{graphics, sixel};
 use alacritty_terminal::term::cell::{Cell, Hyperlink};
 use memchr::memchr;
+use mux_protocol::Direction;
 use percent_encoding::{percent_decode, percent_decode_str};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -177,6 +178,21 @@ pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
     }
 }
 
+/// A program on a host asks to copy a file, with a full path there: the file to get, or the folder
+/// for what the user picks. Only asks, as any output can hold this.
+pub(crate) fn copy(osc: &[u8]) -> Option<(Direction, String)> {
+    let request = std::str::from_utf8(osc.strip_prefix(b"1337;NullTerm")?).ok()?;
+    let (kind, path) = request.split_once('=')?;
+    let direction = match kind {
+        "Get" => Direction::Download,
+        "Put" => Direction::Upload,
+        _ => return None,
+    };
+    let path = percent_decode_str(path).decode_utf8().ok()?;
+    let is_plain = path.starts_with('/') && !path.contains(char::is_control);
+    is_plain.then(|| (direction, path.into_owned()))
+}
+
 const PROMPT_URI: &str = "null-term:prompt";
 
 /// Marks the cells of a prompt and the command typed there. As a link, it stays with them wherever
@@ -247,6 +263,19 @@ mod tests {
             }
             assert_eq!(found, ["7;one", "0;t", "133;A", "7;two"], "{size}");
         }
+    }
+
+    #[test]
+    fn copies_need_a_full_path() {
+        let get = |path: &str| copy(format!("1337;NullTermGet={path}").as_bytes());
+        let is = |path: &str| Some((Direction::Download, path.to_owned()));
+        assert_eq!(get("/a%20b%3Bc"), is("/a b;c"));
+        for bad in ["", "a", "../a", "/a%0Ab", "/a%1B", "/%FF"] {
+            assert_eq!(get(bad), None, "{bad}");
+        }
+        let put = copy(b"1337;NullTermPut=/srv");
+        assert_eq!(put, Some((Direction::Upload, "/srv".into())));
+        assert_eq!(copy(b"1337;NullTermRun=/srv"), None);
     }
 
     #[test]

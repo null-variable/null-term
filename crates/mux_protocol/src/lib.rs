@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 57;
-pub const MIN_PROTOCOL: u16 = 57;
+pub const PROTOCOL: u16 = 58;
+pub const MIN_PROTOCOL: u16 = 58;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -438,6 +438,14 @@ pub enum Event {
         title: String,
         body: String,
     },
+    /// A program on a host asks to copy a file. Nothing may happen before the user agrees, as any
+    /// output can ask this.
+    CopyAsked {
+        pane: PaneId,
+        direction: Direction,
+        /// On the host: the file to download, or the directory for uploads.
+        path: String,
+    },
     /// A shell command ended.
     CommandFinished {
         pane: PaneId,
@@ -494,6 +502,7 @@ impl Event {
             Self::Bell { .. } => EventKind::Bell,
             Self::ClipboardStore { .. } => EventKind::ClipboardStore,
             Self::Notify { .. } => EventKind::Notify,
+            Self::CopyAsked { .. } => EventKind::CopyAsked,
             Self::CommandFinished { .. } => EventKind::CommandFinished,
             Self::Disconnected { .. } => EventKind::Disconnected,
             Self::Exited { .. } => EventKind::Exited,
@@ -522,6 +531,7 @@ impl Event {
             | Self::Bell { pane }
             | Self::ClipboardStore { pane, .. }
             | Self::Notify { pane, .. }
+            | Self::CopyAsked { pane, .. }
             | Self::CommandFinished { pane, .. }
             | Self::Disconnected { pane, .. }
             | Self::Exited { pane, .. } => Some(*pane),
@@ -551,6 +561,7 @@ pub enum EventKind {
     Bell,
     ClipboardStore,
     Notify,
+    CopyAsked,
     CommandFinished,
     Disconnected,
     Exited,
@@ -564,7 +575,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::PaneDirty,
         Self::TitleChanged,
         Self::ProcessChanged,
@@ -577,6 +588,7 @@ impl EventKind {
         Self::Bell,
         Self::ClipboardStore,
         Self::Notify,
+        Self::CopyAsked,
         Self::CommandFinished,
         Self::Disconnected,
         Self::Exited,

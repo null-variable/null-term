@@ -20,6 +20,9 @@ fn main() -> Result<()> {
             headless::relay_mcp(std::env::var(ipc::TOKEN_ENV).context("not in a null-term pane"))
         }
         ["cli"] => headless::call_tool(None, None),
+        ["cli", "get", file] => headless::get(file),
+        ["cli", "put"] => headless::put("."),
+        ["cli", "put", folder] => headless::put(folder),
         ["cli", tool] => headless::call_tool(Some(tool), None),
         ["cli", tool, arguments] => headless::call_tool(Some(tool), Some(arguments)),
         ["--self-check"] => {
@@ -27,7 +30,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "this null-term shows no windows; usage: null-term [mux | mux --stdio | mcp | cli [<tool> [<arguments>]]]"
+            "this null-term shows no windows; usage: null-term [mux | mux --stdio | mcp | cli [<tool> [<arguments>]] | cli get <file> | cli put [<folder>]]"
         ),
     }
 }

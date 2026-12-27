@@ -2913,6 +2913,7 @@ dependencies = [
  "ipc",
  "mux",
  "mux_protocol",
+ "percent-encoding",
  "pty",
  "rustix",
  "serde_json",

@@ -1188,6 +1188,14 @@ impl Mux {
                 TermEvent::ClipboardStore(text) => {
                     self.broadcast(Event::ClipboardStore { pane: id, text });
                 }
+                TermEvent::CopyAsked(direction, path) => {
+                    let pane = id;
+                    self.broadcast(Event::CopyAsked {
+                        pane,
+                        direction,
+                        path,
+                    });
+                }
                 TermEvent::Notify { title, body } => {
                     let pane = id;
                     self.broadcast(Event::Notify { pane, title, body });

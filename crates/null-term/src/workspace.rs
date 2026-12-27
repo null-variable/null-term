@@ -8,7 +8,7 @@ pub use bars::short_path;
 
 use crate::{
     agent_panel::{AgentPanel, LeavePanel, ResumeInTerminal},
-    chrome::{NotReady, Shades, button, main_button, text},
+    chrome::{NotReady, Shades, button, card, main_button, text},
     file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
     mcp, notifications,
@@ -42,9 +42,9 @@ use gpui::{
 };
 use ipc::Client;
 use mux_protocol::{
-    AgentState, Event, FORWARD_HOST, GridSize, MuxError, PairedClient, PaneId, QUICK_WINDOW,
-    RecordingRequest, Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId, WindowMode,
-    WindowState,
+    AgentState, Direction, Event, FORWARD_HOST, GridSize, MuxError, PairedClient, PaneId,
+    QUICK_WINDOW, RecordingRequest, Request, Response, SpawnTarget, SplitDir, Tab, TabId, WindowId,
+    WindowMode, WindowState,
 };
 use std::{
     collections::HashMap,
@@ -337,6 +337,8 @@ struct PaneView {
     program: Program,
     /// Asked for attention in a hidden tab, which shows a mark until it is opened.
     attention: bool,
+    /// What a program on the host wants to copy, until the user answers.
+    copy_asked: Option<(Direction, String)>,
     /// The exit code and the milliseconds of the last command, if the shell tells.
     last_command: Option<(Option<i64>, u64)>,
     _focus: Subscription,
@@ -513,6 +515,8 @@ impl Workspace {
             Some(Event::SshChanged { pane, ssh }) => {
                 if let Some(pane) = self.panes.get_mut(pane) {
                     pane.program.ssh = ssh.clone();
+                    // It was about another host.
+                    pane.copy_asked = None;
                     self.find_folder(cx);
                     cx.notify();
                 }
@@ -543,6 +547,19 @@ impl Workspace {
                 if self.panes.contains_key(pane) {
                     window.play_system_bell();
                     self.ask_attention(*pane, cx);
+                }
+            }
+            Some(Event::CopyAsked {
+                pane: id,
+                direction,
+                path,
+            }) => {
+                // Files of this computer need no copying.
+                let pane = self.panes.get_mut(id);
+                if let Some(pane) = pane.filter(|pane| pane.program.is_on_host()) {
+                    pane.copy_asked = Some((*direction, path.clone()));
+                    self.ask_attention(*id, cx);
+                    cx.notify();
                 }
             }
             Some(Event::Notify { pane, .. } | Event::Disconnected { pane, .. }) => {
@@ -702,6 +719,7 @@ impl Workspace {
             view,
             program,
             attention: false,
+            copy_asked: None,
             last_command: None,
             _focus: focus,
         };
@@ -1140,6 +1158,71 @@ impl Workspace {
             self.browsed = Some((to, from));
             self.find_folder(cx);
         }
+    }
+
+    fn answer_copy(
+        &mut self,
+        pane: PaneId,
+        is_allowed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.panes.get_mut(&pane);
+        let Some((direction, path)) = asked.and_then(|pane| pane.copy_asked.take()) else {
+            return;
+        };
+        cx.notify();
+        if !is_allowed {
+            return;
+        }
+        self.tabs.focus(pane);
+        self.show_active(window, cx);
+        self.show_panel(Some(Panel::Files), cx);
+        let host = self.remote_host(cx);
+        let files = host.and_then(|host| self.remote_files.get(&host.name).cloned());
+        if let Some(files) = files {
+            files.update(cx, |files, cx| files.copy_asked(direction, path, cx));
+        }
+    }
+
+    /// Only the mouse answers, so that nobody allows something by typing on.
+    fn copy_card(
+        &self,
+        id: PaneId,
+        shades: &Shades,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (direction, path) = self.panes.get(&id)?.copy_asked.as_ref()?;
+        let (about, allow) = match direction {
+            Direction::Download => (
+                "A program on the host wants to send you this file.",
+                "Save As…",
+            ),
+            Direction::Upload => (
+                "A program on the host asks for files of yours, for this folder there.",
+                "Choose Files…",
+            ),
+        };
+        let allow = main_button("copy-allow", allow, shades)
+            .debug_selector(|| "copy-allow".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.answer_copy(id, true, window, cx);
+            }));
+        let deny = button("copy-deny", "Deny", shades)
+            .debug_selector(|| "copy-deny".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.answer_copy(id, false, window, cx);
+            }));
+        let card = card(shades)
+            .w_full()
+            .max_w(px(460.))
+            .occlude()
+            .gap(px(8.))
+            .child(text(12., shades.muted, about))
+            .child(text(12., shades.foreground, path.clone()).whitespace_normal())
+            .child(div().flex().gap(px(8.)).child(allow).child(deny));
+        let place = div().absolute().left_0().right_0().bottom_0().p(px(12.));
+        Some(place.flex().justify_center().child(card))
     }
 
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
@@ -2727,6 +2810,7 @@ impl Render for Workspace {
                             .border_color(shades.yellow),
                     )
                 })
+                .children(self.copy_card(id, &Shades::new(&look.colors), cx))
                 .children(permissions::request_card(
                     Some(id),
                     &self.client,
@@ -4018,6 +4102,30 @@ mod tests {
         cx.simulate_new_path_selection(|_| Some(saved.clone()));
         until("the file did not arrive", cx, &|_| {
             std::fs::read(&saved).unwrap_or_default() == b"sent"
+        });
+
+        // Programs on the host ask for the same, which waits for the user.
+        let ask = |kind: &str, path: &Path| {
+            let data = format!("\x1b]1337;NullTerm{kind}={}\x07\n", path.display());
+            let data = data.into_bytes();
+            client.call(Request::Input { pane, data }).unwrap();
+        };
+        ask("Get", &remote.join("sent"));
+        click("copy-deny", cx);
+        assert!(cx.debug_bounds("copy-allow").is_none());
+        assert!(!cx.did_prompt_for_new_path());
+        ask("Get", &remote.join("sent"));
+        click("copy-allow", cx);
+        let asked = local.join("asked");
+        cx.simulate_new_path_selection(|_| Some(asked.clone()));
+        until("the file asked for did not arrive", cx, &|_| {
+            std::fs::read(&asked).unwrap_or_default() == b"sent"
+        });
+        ask("Put", &remote);
+        click("copy-allow", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![asked.clone()]));
+        until("the file asked for did not reach the host", cx, &|_| {
+            std::fs::read(remote.join("asked")).unwrap_or_default() == b"sent"
         });
 
         client.call(Request::Shutdown).unwrap();

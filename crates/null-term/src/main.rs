@@ -80,6 +80,9 @@ fn main() -> Result<()> {
         ["mcp", "unpair", name] => mcp::unpair(name),
         ["mcp", "install", agent] => mcp::install(agent),
         ["cli"] => headless::call_tool(None, None),
+        ["cli", "get", file] => headless::get(file),
+        ["cli", "put"] => headless::put("."),
+        ["cli", "put", folder] => headless::put(folder),
         ["cli", tool] => headless::call_tool(Some(tool), None),
         ["cli", tool, arguments] => headless::call_tool(Some(tool), Some(arguments)),
         ["theme", "import", file] => import_theme(Path::new(file)),
@@ -89,7 +92,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: null-term [remote <host> | mux | play <file> | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | cli [<tool> [<arguments>]] | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
+            "usage: null-term [remote <host> | mux | play <file> | mcp | mcp install <claude | codex | cursor> | mcp clients | mcp unpair <name> | cli [<tool> [<arguments>]] | cli get <file> | cli put [<folder>] | quick toggle | theme import <file> | theme export <name> <format> | config schema]"
         ),
     }
 }

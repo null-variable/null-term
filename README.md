@@ -135,6 +135,8 @@ When an agent asks for permission while another app is in front, the system noti
 
 `null-term cli` lists the tools that agents have, with their arguments. In a pane, `null-term cli <tool> '<arguments as JSON>'` calls one and prints the answer as JSON, such as `null-term cli list_panes` or `null-term cli set_status '{"state":"waiting_input"}'`. The same rules apply as for agents, so a call may wait for you to allow it.
 
+On a Linux or macOS host with null-term installed, `null-term cli get <file>` in an SSH pane sends you a file, and `null-term cli put [<folder>]` asks for files of yours. null-term on your computer asks you first, then copies through the connection of the file panel. This does not work inside `tmux`, which keeps the request to itself.
+
 ## Accessibility
 
 null-term gives screen readers, such as VoiceOver, the text on the screen of each pane, and the names of buttons, sidebar rows and command palette entries. New output in the focused pane is announced by itself, except in programs that use the whole screen, such as `vim`.

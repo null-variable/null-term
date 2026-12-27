@@ -70,6 +70,11 @@ impl Program {
         host.is_some_and(|host| host.starts_with(FORWARD_HOST))
     }
 
+    /// Whether it was opened for a host, or `ssh` has its terminal.
+    pub fn is_on_host(&self) -> bool {
+        self.host.is_some() || !self.ssh.is_empty()
+    }
+
     /// The host name of a pane that was opened for a Teleport node.
     pub fn teleport_host(&self) -> Option<&str> {
         let host = self.host.as_deref();
