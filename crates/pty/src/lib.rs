@@ -42,13 +42,22 @@ pub enum Program<'a> {
     },
 }
 
+/// What Windows runs unless the user chose a shell. `path` is the value of `PATH`.
+#[cfg(any(windows, test))]
+fn default_shell(path: &std::ffi::OsStr) -> &'static str {
+    let is_there = |name: &&str| std::env::split_paths(path).any(|dir| dir.join(name).exists());
+    let shells = ["pwsh.exe", "powershell.exe"];
+    shells.into_iter().find(is_there).unwrap_or("cmd.exe")
+}
+
 /// Runs as a login shell, as apps started from the desktop lack much of the user's `PATH`.
 pub fn script_argv(path: Option<String>, script: &str) -> Vec<String> {
     #[cfg(unix)]
     let path = path.unwrap_or_else(|| CommandBuilder::new_default_prog().get_shell());
     // cmd.exe has its own rules for quotes, so it would not get every command unchanged.
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     let path = path
+        .or_else(|| Some(default_shell(&std::env::var_os("PATH")?).into()))
         .filter(|path| integration::shell_name(path) != "cmd")
         .unwrap_or_else(|| "powershell.exe".into());
     let args: &[&str] = match &*integration::shell_name(&path) {
@@ -90,7 +99,10 @@ pub fn spawn(
             scripts = dir;
             // Elsewhere, the default program follows it by itself.
             let chosen = env.iter().find(|(key, _)| cfg!(windows) && key == "SHELL");
-            match chosen.map(|(_, path)| path.clone()).or(path) {
+            let path = chosen.map(|(_, path)| path.clone()).or(path);
+            #[cfg(windows)]
+            let path = path.or_else(|| Some(default_shell(&std::env::var_os("PATH")?).into()));
+            match path {
                 Some(path) if cfg!(windows) => CommandBuilder::new(path),
                 path => {
                     let mut command = CommandBuilder::new_default_prog();
@@ -129,7 +141,6 @@ pub fn spawn(
     if let Some(dir) = scripts {
         #[cfg(unix)]
         let shell = Some(command.get_shell());
-        // Without a configured shell this is cmd.exe, which has no script.
         #[cfg(not(unix))]
         let shell = command
             .get_argv()
@@ -330,6 +341,24 @@ fn pty_size(size: GridSize) -> PtySize {
         cols: size.cols,
         pixel_width: size.cols.saturating_mul(size.cell_px.0),
         pixel_height: size.rows.saturating_mul(size.cell_px.1),
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn windows_prefers_the_newest_powershell() {
+        let dir = std::env::temp_dir().join(format!("nt-default-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(default_shell(dir.as_os_str()), "cmd.exe");
+        for name in ["powershell.exe", "pwsh.exe"] {
+            std::fs::write(dir.join(name), "").unwrap();
+            assert_eq!(default_shell(dir.as_os_str()), name);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

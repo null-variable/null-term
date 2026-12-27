@@ -121,7 +121,7 @@ The quick terminal is a window at an edge of the screen that Option+Space (Alt+S
 
 With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after you quit or close the last window, and are there again at the next start. Until then, an icon in the menu bar or tray opens null-term again or ends the sessions. `App: Quit and End All Sessions` in the command palette ends them too. After a restart of the computer, the same tabs and splits open with new shells in the same directories, below the output from before. Programs and remote sessions are not started again. The output is saved to disk for this, readable only by you; `restore_scrollback = false` leaves it out.
 
-`Tab: New with Another Shell` in the command palette lists the shells of the computer. On Windows, these include the Linux distributions of WSL.
+`Tab: New with Another Shell` in the command palette lists the shells of the computer. On Windows, these include the Linux distributions of WSL. New tabs there run PowerShell 7 if it is installed, or else Windows PowerShell, unless `shell` under `[terminal]` in `config.toml` names another program.
 
 `remote: <host>` in the command palette, or `null-term remote <host>`, shows sessions that run on an SSH host and go on there when the connection ends. The host needs the same version of null-term. If a Linux host does not have it, the command palette offers to copy a program without windows to `~/.local/share/null-term` there; on others, install it so that `ssh <host> null-term` finds it. Logging in needs a key or a saved password. The nodes of Teleport have such an entry too; `tsh ssh` connects to them then. The file panel and the list of repositories stay empty in these windows.
 
