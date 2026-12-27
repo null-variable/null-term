@@ -569,6 +569,45 @@ pub struct Notifications {
     /// When nothing is shown at all, like `22:00-08:00`, in the time zone of the system.
     #[schemars(with = "Option<String>")]
     pub quiet_hours: Option<QuietHours>,
+    /// Other choices for the panes in some folders. Later ones win.
+    pub workspaces: Vec<WorkspaceNotifications>,
+}
+
+/// What is left out stays as it is for all folders.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceNotifications {
+    /// A full path, or one that starts with `~/`, where `*` stands for any part of a name. Matches
+    /// in that directory and everywhere below it.
+    #[schemars(with = "String")]
+    path: Directories,
+    agents: Option<bool>,
+    long_commands: Option<bool>,
+    connections: Option<bool>,
+    programs: Option<bool>,
+    bell: Option<bool>,
+}
+
+impl Notifications {
+    /// The choices for a pane in this folder.
+    pub fn in_folder(mut self, folder: Option<&Path>) -> Self {
+        let Some(folder) = folder else { return self };
+        for workspace in std::mem::take(&mut self.workspaces) {
+            if !workspace.path.contain(folder) {
+                continue;
+            }
+            for (choice, value) in [
+                (&mut self.agents, workspace.agents),
+                (&mut self.long_commands, workspace.long_commands),
+                (&mut self.connections, workspace.connections),
+                (&mut self.programs, workspace.programs),
+                (&mut self.bell, workspace.bell),
+            ] {
+                *choice = value.unwrap_or(*choice);
+            }
+        }
+        self
+    }
 }
 
 /// A part of every day, in minutes since midnight. May go past midnight.
@@ -626,6 +665,7 @@ impl Default for Notifications {
             programs: false,
             bell: false,
             quiet_hours: None,
+            workspaces: Vec::new(),
         }
     }
 }
@@ -2712,6 +2752,42 @@ mod tests {
             "08:00-08:00",
         ] {
             assert!(load(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn notifications_can_differ_by_folder() {
+        let text = r#"
+            [notifications]
+            bell = true
+            [[notifications.workspaces]]
+            path = "~/work/*"
+            agents = false
+            bell = false
+            [[notifications.workspaces]]
+            path = "~/work/loud"
+            agents = true
+        "#;
+        let set = load_files("folders", &[(FILE, text)])
+            .unwrap()
+            .notifications;
+        let home = env::home_dir().unwrap();
+        let chosen = |folder: Option<&str>| {
+            let folder = folder.map(|folder| home.join(folder));
+            let chosen = set.clone().in_folder(folder.as_deref());
+            (chosen.agents, chosen.bell, chosen.long_commands)
+        };
+        assert_eq!(chosen(None), (true, true, true));
+        assert_eq!(chosen(Some("other")), (true, true, true));
+        assert_eq!(chosen(Some("work/quiet/src")), (false, false, true));
+        assert_eq!(chosen(Some("work/loud")), (true, false, true));
+        for wrong in [
+            "path = \"work\"",
+            "bell = true",
+            "path = \"~/a\"\ntransfers = true",
+        ] {
+            let text = format!("[[notifications.workspaces]]\n{wrong}");
+            assert!(load_files("folders", &[(FILE, &text)]).is_err(), "{wrong}");
         }
     }
 

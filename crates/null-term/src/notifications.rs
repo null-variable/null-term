@@ -16,7 +16,7 @@ use mux_protocol::{
     AgentState, Decision, DecisionSource, Event, FORWARD_HOST, PaneId, PermissionRequest, Transfer,
     TransferState,
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 /// Also what an app bundle and the desktop entry have to use.
 pub const APP_ID: &str = "com.null-variable.null-term";
@@ -141,12 +141,13 @@ fn is_quiet(cx: &App) -> bool {
 }
 
 /// Tells the user about an event, unless null-term is in front. A newer notification of the same
-/// pane replaces the older one.
-pub fn show(event: &Event, pane_title: &str, cx: &App) {
+/// pane replaces the older one. `folder` is that of the pane.
+pub fn show(event: &Event, pane_title: &str, folder: Option<&Path>, cx: &App) {
     if cx.active_window().is_some() || is_quiet(cx) {
         return;
     }
-    let text = describe(event, pane_title, &settings::notifications(cx));
+    let wanted = settings::notifications(cx).in_folder(folder);
+    let text = describe(event, pane_title, &wanted);
     if let Some((title, body)) = text {
         let (tag, actions) = match event {
             Event::PermissionRequested(request) => {

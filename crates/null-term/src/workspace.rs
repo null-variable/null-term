@@ -617,7 +617,8 @@ impl Workspace {
             && let Some(pane) = event.pane().and_then(|pane| self.panes.get(&pane))
         {
             let title = Some(pane.program.title.as_str()).filter(|title| !title.is_empty());
-            notifications::show(event, title.unwrap_or(DEFAULT_TITLE), cx);
+            let folder = pane.program.cwd.as_deref();
+            notifications::show(event, title.unwrap_or(DEFAULT_TITLE), folder, cx);
         }
     }
 

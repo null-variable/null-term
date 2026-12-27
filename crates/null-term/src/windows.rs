@@ -244,7 +244,7 @@ impl Windows {
                     crate::permissions::add(request.clone(), cx);
                     // The windows tell about those for their panes.
                     if let (Some(event), None) = (&event, request.pane) {
-                        notifications::show(event, DEFAULT_TITLE, cx);
+                        notifications::show(event, DEFAULT_TITLE, None, cx);
                     }
                 });
             }
@@ -307,7 +307,8 @@ impl Windows {
             if let Event::ClipboardStore { text, .. } = event {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }
-            notifications::show(event, title.unwrap_or(DEFAULT_TITLE), cx);
+            let folder = program.and_then(|program| program.cwd.as_deref());
+            notifications::show(event, title.unwrap_or(DEFAULT_TITLE), folder, cx);
         });
     }
 

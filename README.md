@@ -127,7 +127,7 @@ With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after yo
 
 ## Notifications
 
-While another app is in front, the system notifies you about agents that need you, commands that took long, copied files, SSH connections that fail and Teleport logins that end soon. The icon in the Dock or taskbar shows how many agents wait for you; on Linux this needs a dock that supports it, like those of Ubuntu and KDE. `agents`, `long_commands`, `transfers` and `connections` under `[notifications]` in `config.toml` turn these off; `programs` and `bell` turn on those of programs. With `quiet_hours = "22:00-08:00"` there are none at that time, also not about agents that ask for permission.
+While another app is in front, the system notifies you about agents that need you, commands that took long, copied files, SSH connections that fail and Teleport logins that end soon. The icon in the Dock or taskbar shows how many agents wait for you; on Linux this needs a dock that supports it, like those of Ubuntu and KDE. `agents`, `long_commands`, `transfers` and `connections` under `[notifications]` in `config.toml` turn these off; `programs` and `bell` turn on those of programs. With `quiet_hours = "22:00-08:00"` there are none at that time, also not about agents that ask for permission. A `[[notifications.workspaces]]` with a `path` such as `"~/work/*"` changes `agents`, `long_commands`, `connections`, `programs` or `bell` for the panes in those folders.
 
 ## Agents
 
