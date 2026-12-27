@@ -4672,7 +4672,11 @@ exec cat
                 if is_so(&tree) {
                     break;
                 }
-                assert!(start.elapsed() < Duration::from_secs(20), "{tree}");
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{tree}\nThe mux has:\n{}",
+                    screen(&client, pane)
+                );
                 thread::sleep(Duration::from_millis(20));
             }
         };
