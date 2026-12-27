@@ -946,9 +946,9 @@ impl Mux {
             }
         }
         let id = self.state.lock().unwrap().next_id();
-        let (origin, pty) = self.launch(id, run, cwd, host, env, size)?;
+        let (origin, pty) = self.launch(id, run, cwd.clone(), host, env, size)?;
         let token = origin.token.clone();
-        Pane::start(self, origin, pty, size, target);
+        Pane::start(self, origin, pty, size, target, cwd.as_deref());
         self.end_starting(&token);
         Ok(id)
     }
@@ -1174,6 +1174,10 @@ impl Mux {
                 TermEvent::Cwd(cwd) => {
                     let old = pane.cwd.lock().unwrap().replace(cwd.clone());
                     if old.as_ref() != Some(&cwd) {
+                        // Not within the folder, where the user may have stopped it.
+                        self.record_unasked(pane, |settings| {
+                            recording::enters(settings, old.as_deref(), &cwd)
+                        });
                         self.broadcast(Event::CwdChanged { pane: id, cwd });
                     }
                 }

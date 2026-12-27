@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 58;
-pub const MIN_PROTOCOL: u16 = 58;
+pub const PROTOCOL: u16 = 59;
+pub const MIN_PROTOCOL: u16 = 59;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -677,6 +677,8 @@ pub struct RecordingSettings {
     pub agents: bool,
     /// The names of the hosts whose panes are recorded from the start.
     pub hosts: Vec<String>,
+    /// Patterns of full paths. A recording starts once a pane enters one, or a folder below it.
+    pub folders: Vec<String>,
     pub keep_days: u32,
     /// For all recordings together. A single one ends when it gets this large.
     pub max_megabytes: u32,
@@ -687,6 +689,7 @@ impl Default for RecordingSettings {
         Self {
             agents: false,
             hosts: Vec::new(),
+            folders: Vec::new(),
             keep_days: 30,
             max_megabytes: 1024,
         }

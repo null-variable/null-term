@@ -561,8 +561,10 @@ fn recordings_keep_what_a_pane_shows_but_no_passwords() {
 }
 
 #[test]
-fn chosen_hosts_and_agents_are_recorded_unasked() {
+fn chosen_hosts_agents_and_folders_are_recorded_unasked() {
     let (socket, _mux) = start("record-unasked", Duration::from_secs(60));
+    let dir = std::env::temp_dir().join(format!("nt-record-agent-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("work-a/src")).unwrap();
     let (client, _events) = attach(&socket);
     let configure = Request::Configure {
         shell: None,
@@ -573,6 +575,7 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
         recording: mux_protocol::RecordingSettings {
             agents: true,
             hosts: vec!["web".into()],
+            folders: vec![dir.join("work-*").to_str().unwrap().into()],
             ..Default::default()
         },
         keep_alive: false,
@@ -580,8 +583,6 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
         parallel_transfers: 3,
     };
     client.call(configure).unwrap();
-    let dir = std::env::temp_dir().join(format!("nt-record-agent-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     // Stands in for the agent: only the name of the program counts.
     let agent = dir.join("claude");
     let _ = std::fs::remove_file(&agent);
@@ -605,6 +606,25 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
         spawn_on(None, "/bin/sh"),
     ];
     let of_agent = spawn_on(None, agent.to_str().unwrap());
+    let spawn_in = |folder: Option<PathBuf>, script: &str| {
+        let target = SpawnTarget::NewTab { window: None };
+        let mut request = spawn_request(target, &["/bin/sh", "-c", script]);
+        if let Request::SpawnPane { cwd, .. } = &mut request {
+            *cwd = folder;
+        }
+        let Response::Pane(pane) = client.call(request).unwrap() else {
+            panic!("expected a pane");
+        };
+        wait_for_text(&client, pane, "first");
+        pane
+    };
+    let in_folder = spawn_in(Some(dir.join("work-a/src")), "echo first; read x");
+    let tell = |folder: &str| format!("printf '\\033]7;file://{}/{folder}\\007'", dir.display());
+    let (there, below) = (tell("work-a"), tell("work-a/src"));
+    let moved = spawn_in(
+        None,
+        &format!("{there}; echo first; read x; {below}; echo second; read x"),
+    );
 
     let file_of = |id| {
         let Response::State { panes, .. } = client.call(Request::GetState).unwrap() else {
@@ -614,7 +634,7 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
         pane.expect("the pane is open").recording
     };
     let begin = std::time::Instant::now();
-    for pane in [on_host, of_agent] {
+    for pane in [on_host, of_agent, in_folder, moved] {
         // The output comes from the start, or from the screen if it was there before.
         let is_recorded = || {
             let file = file_of(pane)?;
@@ -629,6 +649,12 @@ fn chosen_hosts_and_agents_are_recorded_unasked() {
     for pane in others {
         assert_eq!(file_of(pane), None);
     }
+    let stop = Request::Recording(RecordingRequest::Stop { pane: moved });
+    client.call(stop).unwrap();
+    let data = b"\r".to_vec();
+    client.call(Request::Input { pane: moved, data }).unwrap();
+    wait_for_text(&client, moved, "second");
+    assert_eq!(file_of(moved), None);
     let file = file_of(on_host).unwrap();
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();

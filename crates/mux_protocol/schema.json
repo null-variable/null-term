@@ -1,5 +1,5 @@
 {
-  "protocol": 58,
+  "protocol": 59,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1100,6 +1100,13 @@
               "type": "string"
             }
           },
+          "folders": {
+            "description": "Patterns of full paths. A recording starts once a pane enters one, or a folder below it.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "keep_days": {
             "type": "integer",
             "format": "uint32",
@@ -1115,6 +1122,7 @@
         "required": [
           "agents",
           "hosts",
+          "folders",
           "keep_days",
           "max_megabytes"
         ]

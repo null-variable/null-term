@@ -936,6 +936,10 @@ const RECORDING_MEGABYTES: RangeInclusive<u32> = 1..=1024 * 1024;
 pub struct Recording {
     /// Whether a recording starts once a coding agent runs in a pane.
     pub agents: bool,
+    /// Folders where a recording starts once a pane enters them, as full paths or ones that start
+    /// with `~/`. `*` stands for any part of a name. Everywhere below them counts too.
+    #[schemars(with = "Vec<String>")]
+    workspaces: Vec<Directories>,
     /// Days until a recording is removed.
     #[schemars(range(min = *RECORDING_DAYS.start(), max = *RECORDING_DAYS.end()))]
     pub keep_days: u32,
@@ -945,10 +949,18 @@ pub struct Recording {
     pub max_megabytes: u32,
 }
 
+impl Recording {
+    /// Patterns of full paths.
+    pub fn workspaces(&self) -> impl Iterator<Item = &str> {
+        self.workspaces.iter().map(|folders| folders.0.as_str())
+    }
+}
+
 impl Default for Recording {
     fn default() -> Self {
         Self {
             agents: false,
+            workspaces: Vec::new(),
             keep_days: 30,
             max_megabytes: 1024,
         }
@@ -2657,6 +2669,7 @@ mod tests {
         let set = load(set).unwrap();
         let expected = Recording {
             agents: true,
+            workspaces: Vec::new(),
             keep_days: 1,
             max_megabytes: 5,
         };
@@ -2664,7 +2677,16 @@ mod tests {
         assert!(set.hosts[0].record);
         let text = with_host("", &set.hosts[0], None).unwrap();
         assert_eq!(resolve(&text, Path::new("")).unwrap().hosts, set.hosts);
-        for wrong in ["keep_days = 0", "max_megabytes = 0", "agent = true"] {
+        let work = load("[recording]\nworkspaces = [\"~/work/*\"]").unwrap();
+        let home = glob::Pattern::escape(env::home_dir().unwrap().to_str().unwrap());
+        let folders: Vec<_> = work.recording.workspaces().collect();
+        assert_eq!(folders, [format!("{home}/work/*")]);
+        for wrong in [
+            "keep_days = 0",
+            "max_megabytes = 0",
+            "agent = true",
+            "workspaces = [\"work\"]",
+        ] {
             assert!(load(&format!("[recording]\n{wrong}")).is_err(), "{wrong}");
         }
     }

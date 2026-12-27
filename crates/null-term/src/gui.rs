@@ -178,6 +178,11 @@ fn configure(config: &config::Config, is_remote: bool) -> Request {
                 .filter(|host| host.record)
                 .map(|host| host.name.clone())
                 .collect(),
+            // Paths of this computer.
+            folders: (config.recording.workspaces())
+                .filter(|_| !is_remote)
+                .map(Into::into)
+                .collect(),
             keep_days: config.recording.keep_days,
             max_megabytes: config.recording.max_megabytes,
         },

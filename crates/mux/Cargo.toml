@@ -12,6 +12,7 @@ agent-client-protocol.workspace = true
 anyhow.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true
+glob.workspace = true
 ipc.workspace = true
 jiff.workspace = true
 mux_protocol.workspace = true

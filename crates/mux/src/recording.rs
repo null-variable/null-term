@@ -27,6 +27,22 @@ pub fn recordings(socket: &Path) -> io::Result<Vec<(Timestamp, PathBuf)>> {
     Ok(files.map(|(time, _, path)| (time, path)).collect())
 }
 
+/// Whether a pane that goes from one folder to another enters one that is recorded.
+pub fn enters(settings: &RecordingSettings, from: Option<&Path>, to: &Path) -> bool {
+    let options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
+    let contains = |pattern: &glob::Pattern, folder: &Path| {
+        let mut all = folder.ancestors();
+        all.any(|folder| pattern.matches_path_with(folder, options))
+    };
+    let patterns = settings.folders.iter();
+    patterns
+        .filter_map(|pattern| glob::Pattern::new(pattern).ok())
+        .any(|pattern| contains(&pattern, to) && !from.is_some_and(|from| contains(&pattern, from)))
+}
+
 impl Mux {
     /// Runs `change` with the recording of a pane, if there is one, and ends that if it fails. What
     /// changes the terminal has to happen in here, for the recording to have it exactly once.

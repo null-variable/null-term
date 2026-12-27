@@ -8,7 +8,7 @@ use std::os::fd::OwnedFd;
 use std::{
     fmt::Display,
     io::{ErrorKind, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -243,13 +243,22 @@ impl SavedPane {
 }
 
 impl Pane {
-    pub fn start(mux: &Arc<Mux>, origin: Origin, pty: Pty, size: GridSize, target: SpawnTarget) {
+    pub fn start(
+        mux: &Arc<Mux>,
+        origin: Origin,
+        pty: Pty,
+        size: GridSize,
+        target: SpawnTarget,
+        cwd: Option<&Path>,
+    ) {
         let (pane, run) = Self::new(origin, Terminal::new(size), pty, None);
         mux.state.lock().unwrap().add_pane(pane.clone(), target);
-        if let Some(host) = &pane.host {
-            // Before any output, so that nothing is missing.
-            mux.record_unasked(&pane, |settings| settings.hosts.contains(host));
-        }
+        // Before any output, so that nothing is missing.
+        mux.record_unasked(&pane, |settings| {
+            let host = pane.host.as_ref();
+            host.is_some_and(|host| settings.hosts.contains(host))
+                || cwd.is_some_and(|cwd| crate::recording::enters(settings, None, cwd))
+        });
         drop(pane);
         run(mux);
     }
