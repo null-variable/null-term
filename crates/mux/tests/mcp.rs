@@ -883,6 +883,51 @@ fn agents_follow_what_happens_in_panes() {
 }
 
 #[test]
+fn an_agent_waits_for_the_first_of_several() {
+    let (socket, client, events) = start("several");
+    let (_, token) = spawn(&client, &socket, "exec cat");
+    let (first, first_token) = spawn(&client, &socket, "exec cat");
+    let (second, second_token) = spawn(&client, &socket, "exec cat");
+    let mut parent = Agent::connect(&socket, &token);
+    let mut children = [first_token, second_token].map(|token| Agent::connect(&socket, &token));
+    for child in &mut children {
+        child
+            .call("set_status", json!({ "state": "running" }))
+            .unwrap();
+    }
+
+    let both = json!([first, second]);
+    for wrong in [
+        json!({ "panes": [] }),
+        json!({ "panes": [first, 999] }),
+        json!({ "panes": both, "pane": first }),
+        json!({ "panes": both, "output": "a" }),
+        json!({ "panes": both, "command_after": 0 }),
+    ] {
+        assert!(parent.call("wait_for", wrong.clone()).is_err(), "{wrong}");
+    }
+
+    let done = json!({ "panes": both, "agent_states": ["done"], "timeout_ms": 200 });
+    let result = parent.call("wait_for", done).unwrap();
+    assert_eq!(result, json!({ "panes": both, "reason": "timeout" }));
+
+    let done = json!({ "panes": both, "agent_states": ["done"] });
+    parent.start("wait_for", done);
+    children[1]
+        .call("set_status", json!({ "state": "done" }))
+        .unwrap();
+    let result = parent.result().unwrap();
+    assert_eq!(
+        result,
+        json!({ "pane": second, "reason": "agent_state", "state": "done" })
+    );
+
+    // Only states were told, so there was nothing to ask the user.
+    assert!(waiting(&client).is_empty());
+    drop(events);
+}
+
+#[test]
 fn commands_run_in_an_open_shell() {
     let (socket, client, events) = start("open");
     let shell = r#"code=0; while :; do printf '\033]133;D;%s\007\033]133;A\007$ ' $code; \

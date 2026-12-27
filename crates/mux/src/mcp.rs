@@ -689,12 +689,21 @@ fn tools() -> Vec<Tool> {
              started. \"reason\" tells why the call returned: \"output\", \"command\", \
              \"agent_state\", \"process_exit\", \"needs_input\" when only the user can go on by \
              typing a password, or \"timeout\". The user may have to allow watching the output \
-             of other panes, which can take minutes.",
+             of other panes, which can take minutes. To collect the work of several agents, give \
+             their \"panes\": the call returns for the first one, so call again with the rest.",
             json!({
                 "pane": {
                     "type": "integer",
                     "minimum": 1,
                     "description": "Your own pane by default.",
+                },
+                "panes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": watch::MAX_LISTED,
+                    "items": { "type": "integer", "minimum": 1 },
+                    "description": "Waits for any of these instead of \"pane\". Only with \
+                                    \"agent_states\" or to wait for the end of commands.",
                 },
                 "output": {
                     "type": "string",

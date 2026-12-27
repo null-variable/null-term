@@ -14,7 +14,7 @@ use std::time::Duration;
 use term::ShellCommand;
 use tokio::time::{Instant, sleep};
 
-const MAX_LISTED: usize = 50;
+pub const MAX_LISTED: usize = 50;
 const MAX_PATTERN_CHARS: usize = 1000;
 const CHECK: Duration = Duration::from_millis(100);
 pub const STATES: [&str; 6] = [
@@ -37,6 +37,7 @@ pub struct GetCommandBlocks {
 #[serde(deny_unknown_fields)]
 pub struct WaitFor {
     pane: Option<PaneId>,
+    panes: Option<Vec<PaneId>>,
     output: Option<String>,
     command_after: Option<u64>,
     agent_states: Option<Vec<String>>,
@@ -90,7 +91,6 @@ impl Server {
     }
 
     pub async fn wait_for(&self, arguments: WaitFor) -> Result<Value, MuxError> {
-        let id = self.target(arguments.pane)?;
         let limit = arguments.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         if !(1..=MAX_TIMEOUT_MS).contains(&limit) {
             let reason = format!("must be from 1 to {MAX_TIMEOUT_MS}");
@@ -101,36 +101,62 @@ impl Server {
             arguments.command_after,
             arguments.agent_states,
         )?;
-        self.mux.pane(id)?;
-        // Many patterns together tell what the pane shows, so this is the same as reading it.
-        if let Condition::Output(pattern) = &condition
-            && Some(id) != self.own()
-        {
-            let detail = format!("Watch the output for:\n{pattern}");
-            self.permit("read_pane", id, detail, false).await?;
-        } else {
-            self.record_unasked("wait_for", id);
+        let ids = match (arguments.pane, arguments.panes) {
+            (pane, None) => vec![self.target(pane)?],
+            (Some(_), Some(_)) => {
+                return Err(invalid("panes", "cannot be given together with \"pane\""));
+            }
+            (None, Some(panes)) => {
+                if !(1..=MAX_LISTED).contains(&panes.len()) {
+                    let reason = format!("must have from 1 to {MAX_LISTED} panes");
+                    return Err(invalid("panes", reason));
+                }
+                // Command numbers differ between panes, and the user allows output for each pane.
+                if !matches!(condition, Condition::AgentStates(_) | Condition::Exit) {
+                    let reason = "cannot be used with \"output\" or \"command_after\"";
+                    return Err(invalid("panes", reason));
+                }
+                panes
+            }
+        };
+        for &id in &ids {
+            self.mux.pane(id)?;
+        }
+        for &id in &ids {
+            // Many patterns together tell what the pane shows, so this is the same as reading it.
+            if let Condition::Output(pattern) = &condition
+                && Some(id) != self.own()
+            {
+                let detail = format!("Watch the output for:\n{pattern}");
+                self.permit("read_pane", id, detail, false).await?;
+            } else {
+                self.record_unasked("wait_for", id);
+            }
         }
 
         let deadline = Instant::now() + Duration::from_millis(limit);
         let mut seen = None;
         loop {
-            // Not held while sleeping, so that this ends when the user closes the pane.
-            let pane = self.mux.pane(id)?;
-            if let Some(mut result) = check(&pane, &condition, &mut seen) {
-                result["pane"] = id.into();
-                // The user allows reading the commands of other panes in "get_command_blocks".
-                if Some(id) != self.own()
-                    && let Some(result) = result.as_object_mut()
-                {
-                    result.remove("text");
+            for &id in &ids {
+                // Not held while sleeping, so that this ends when the user closes the pane.
+                let pane = self.mux.pane(id)?;
+                if let Some(mut result) = check(&pane, &condition, &mut seen) {
+                    result["pane"] = id.into();
+                    // The user allows reading the commands of other panes in "get_command_blocks".
+                    if Some(id) != self.own()
+                        && let Some(result) = result.as_object_mut()
+                    {
+                        result.remove("text");
+                    }
+                    return Ok(result);
                 }
-                return Ok(result);
             }
-            drop(pane);
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Ok(json!({ "pane": id, "reason": "timeout" }));
+                return Ok(match ids[..] {
+                    [id] => json!({ "pane": id, "reason": "timeout" }),
+                    _ => json!({ "panes": ids, "reason": "timeout" }),
+                });
             }
             sleep(left.min(CHECK)).await;
         }
