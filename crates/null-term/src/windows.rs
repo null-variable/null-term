@@ -1,6 +1,7 @@
 //! Keeps one GUI window open for each of the mux's windows.
 
 use crate::{
+    badge::{self, Badge},
     gui::Restarting,
     notifications,
     quick::{self, Order, Quick},
@@ -92,6 +93,9 @@ struct Windows {
     quick_tabs: Vec<Tab>,
     /// Whether the quick terminal shows as soon as its first tab arrives.
     opening_quick: bool,
+    badge: Badge,
+    /// The number on the icon, and the windows that have it.
+    badged: (usize, Vec<WindowId>),
 }
 
 enum Message {
@@ -146,6 +150,8 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         saved,
         quick_tabs: Vec::new(),
         opening_quick: false,
+        badge: Badge::new(cx),
+        badged: Default::default(),
     };
     cx.spawn(async move |cx| {
         windows.arrange(tabs, cx).await;
@@ -154,12 +160,14 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
             return;
         }
         cx.update(|cx| cx.activate(true));
+        windows.show_badge(cx);
         // Events wait while a window opens, so a new window misses none.
         while let Some(message) = messages.next().await {
             match message {
                 Message::Event(event) => windows.handle_event(event, cx).await,
                 Message::Order(order) => windows.handle_order(order, cx).await,
             }
+            windows.show_badge(cx);
         }
     })
     .detach();
@@ -256,6 +264,9 @@ impl Windows {
                 cx.update(crate::permissions::clear);
                 cx.update(crate::transfers::clear);
                 cx.update(crate::chats::clear);
+                for program in self.programs.values_mut() {
+                    program.agent = None;
+                }
                 self.set_quick_tabs(Vec::new(), cx);
                 if self.open.is_empty() {
                     cx.update(|cx| cx.quit());
@@ -271,6 +282,15 @@ impl Windows {
             let _ = handle.update(cx, |workspace, window, cx| {
                 workspace.handle_event(&event, window, cx);
             });
+        }
+    }
+
+    fn show_badge(&mut self, cx: &mut AsyncApp) {
+        let count = cx.update(|cx| badge::waiting(&self.programs, crate::permissions::askers(cx)));
+        let badged = (count, self.open.iter().map(|(id, _)| *id).collect());
+        if self.badged != badged {
+            self.badge.show(count, &self.open, cx);
+            self.badged = badged;
         }
     }
 

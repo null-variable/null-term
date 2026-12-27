@@ -80,6 +80,11 @@ pub fn answer(client: &Client, id: u64, decision: Decision, source: DecisionSour
     });
 }
 
+/// Who waits for an answer. May have the same one more than once.
+pub fn askers(cx: &App) -> impl Iterator<Item = &mux_protocol::Subject> {
+    waiting(cx).iter().map(|(request, _)| &request.from)
+}
+
 pub fn count(cx: &App) -> usize {
     waiting(cx).len()
 }
