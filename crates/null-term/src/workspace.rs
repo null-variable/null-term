@@ -3433,11 +3433,10 @@ mod tests {
             let Ok(Response::Frame(frame)) = client.call(request) else {
                 panic!("the pane is gone");
             };
-            let shown = frame.changed.iter().any(|(_, row)| {
-                let row: String = row.runs.iter().map(|run| run.text.as_str()).collect();
-                row.contains(text)
-            });
-            if shown {
+            // In one piece, as a long line goes on in the next row.
+            let runs = frame.changed.iter().flat_map(|(_, row)| &row.runs);
+            let shown: String = runs.map(|run| run.text.as_str()).collect();
+            if shown.contains(text) {
                 return frame.scroll.offset;
             }
             assert!(
