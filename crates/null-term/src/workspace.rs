@@ -52,7 +52,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use terminal_view::{SuggestCommands, TerminalView};
+use terminal_view::{SuggestCommands, TerminalView, TextChanged, TextInput};
 
 actions!(
     workspace,
@@ -279,6 +279,8 @@ pub struct Workspace {
     settings: Option<OpenSettingsScreen>,
     /// For the sidebar, read again when the settings change.
     hosts: Vec<Host>,
+    /// Leaves only the hosts and Teleport nodes in the sidebar that match.
+    host_search: Entity<TextInput>,
     /// Of the repository that the focused pane is in.
     branch: Option<String>,
     /// For the sidebar.
@@ -422,6 +424,9 @@ impl Workspace {
             },
         )
         .detach();
+        let host_search = cx.new(|cx| TextInput::new("Search hosts", cx));
+        cx.subscribe(&host_search, |_, _, _: &TextChanged, cx| cx.notify())
+            .detach();
         let mut this = Self {
             client,
             id,
@@ -446,6 +451,7 @@ impl Workspace {
             agent_panel,
             settings: None,
             hosts: settings::hosts(cx),
+            host_search,
             branch: None,
             repos: Vec::new(),
             folder: None,
@@ -5294,6 +5300,64 @@ exec cat
         assert_eq!(cx.shown_system_notifications()[0].body, "nt-ports D 11080");
         click("forward-1", cx);
         wait_for(&workspace, cx, &[1], (0, 0));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_sidebar_finds_hosts_by_name_and_tag(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-host-search-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = "[[hosts]]\nname = 'nt-web'\ntags = ['prod', 'eu']\n\
+                        [[hosts]]\nname = 'nt-db'\ntags = ['dev']";
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let (client, mux) = start("host-search", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let login = teleport::Login {
+            proxy: "tp.example.com:443".into(),
+            cluster: "main".into(),
+            logins: vec!["me".into()],
+            until: None,
+        };
+        let node = |name: &str, label: &str| teleport::Node {
+            name: name.into(),
+            labels: vec![label.into()],
+            port: None,
+        };
+        let teleport = Teleport {
+            program: Some("tsh".into()),
+            status: Some(teleport::Status::LoggedIn(login)),
+            nodes: vec![node("t-1", "env=prod"), node("t-2", "env=dev")],
+            ..Teleport::default()
+        };
+        cx.update(|_, cx| cx.set_global(teleport));
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ["saved-nt-web", "saved-nt-db", "node-t-1", "node-t-2"]
+                .map(|name| cx.debug_bounds(name).is_some())
+        };
+        assert_eq!(shown(cx), [true; 4]);
+
+        let bounds = cx.debug_bounds("host-search").expect("no search");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.simulate_input("PROD");
+        assert_eq!(shown(cx), [true, false, true, false]);
+        cx.simulate_input(" eu web");
+        assert_eq!(shown(cx), [true, false, false, false]);
+        cx.simulate_input("x");
+        assert_eq!(shown(cx), [false; 4]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(cx), [true; 4]);
+        // The keyboard is back in the terminal.
+        cx.simulate_input("prod");
+        assert_eq!(shown(cx), [true; 4]);
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

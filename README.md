@@ -7,7 +7,7 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 - **Fast and light**: renders straight to the GPU, no WebView or Electron.
 - **Agent workspace**: runs CLI agents (Claude Code, Codex, Gemini, …) in panes, tracks their state, and notifies you when they need you.
 - **Built-in MCP server**: lets agents read panes and run commands under your permission policy.
-- **Remote and files**: SSH and Teleport hosts, SFTP and FTP/FTPS file panel in one app, with your own files next to it if you like, with `scp` for single files on hosts without SFTP. From the next start, the SSH and FTP hosts used last come first in the sidebar; in the command palette they do at once.
+- **Remote and files**: SSH and Teleport hosts, SFTP and FTP/FTPS file panel in one app, with your own files next to it if you like, with `scp` for single files on hosts without SFTP. From the next start, the SSH and FTP hosts used last come first in the sidebar; in the command palette they do at once. The search above them finds hosts by name and tag, and Teleport nodes by name and label.
 - **Customizable**: themes, fonts, cursor, backgrounds, and per-host appearance rules.
 
 > Status: early development. No release yet.

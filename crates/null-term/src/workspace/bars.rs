@@ -7,14 +7,14 @@ use super::{
 use crate::{
     chrome::{Shades, aside, badge, button, dot, section, side_item, text},
     file_panel::folder_panel,
-    palette::shortcut,
+    palette::{matches, shortcut},
     settings, teleport,
 };
 use config::HostKind;
 use gpui::{
-    Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
-    px,
+    Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use mux_protocol::{AgentState, PaneId};
 use std::path::Path;
@@ -287,7 +287,12 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |button| button.text_color(accent))
             .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)));
-        let hosts = self.hosts.iter().enumerate().map(|(index, host)| {
+        let query = self.host_search.read(cx).text().to_owned();
+        let found = self.hosts.iter().enumerate().filter(|(_, host)| {
+            let text = format!("{} {}", host.name, host.tags.join(" "));
+            matches(&text, &query)
+        });
+        let hosts = found.map(|(index, host)| {
             let open = self
                 .panes
                 .values()
@@ -324,7 +329,9 @@ impl Workspace {
                     cx.stop_propagation();
                     this.edit_host(Some(edited.clone()), window, cx);
                 }));
+            let selector = format!("saved-{}", host.name);
             side_item(("host", index), host.name.clone(), false, false, shades)
+                .debug_selector(move || selector)
                 .child(dot(color))
                 .child(
                     text(12.5, shades.foreground, host.name.clone())
@@ -336,6 +343,32 @@ impl Workspace {
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(connect.boxed_clone(), cx);
                 })
+        });
+        let hosts: Vec<_> = hosts.collect();
+        let can_search =
+            !query.is_empty() || !self.hosts.is_empty() || !teleport::get(cx).nodes.is_empty();
+        let host_search = can_search.then(|| {
+            div()
+                .debug_selector(|| "host-search".into())
+                .flex_none()
+                .h(px(26.))
+                .mx(px(14.))
+                .my(px(4.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(shades.border)
+                .bg(shades.background)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key != "escape" {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    this.host_search
+                        .update(cx, |search, cx| search.set_text(String::new(), cx));
+                    this.show_active(window, cx);
+                }))
+                .child(self.host_search.clone())
         });
         let new_host = text(14., shades.muted, "+")
             .id("new-host")
@@ -367,10 +400,12 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |button| button.text_color(accent))
             .on_click(cx.listener(|this, _, window, cx| this.new_agent(window, cx)));
-        let no_hosts = self.hosts.is_empty().then(|| {
-            text(12., shades.muted, "No saved connections")
-                .px(px(16.))
-                .py(px(4.))
+        let no_hosts = hosts.is_empty().then(|| {
+            let note = match self.hosts.is_empty() {
+                true => "No saved connections",
+                false => "No matches",
+            };
+            text(12., shades.muted, note).px(px(16.)).py(px(4.))
         });
         let panes = self.tabs.list().iter().flat_map(|tab| tab.layout.panes());
         let agents: Vec<_> = panes
@@ -441,6 +476,7 @@ impl Workspace {
                     .items_center()
                     .child(new_host),
             )
+            .children(host_search)
             .children(hosts)
             .children(no_hosts)
             .child(
@@ -510,7 +546,7 @@ impl Workspace {
     }
 
     fn teleport_items(&self, shades: &Shades, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let teleport = teleport::get(cx);
+        let mut teleport = teleport::get(cx);
         let note = |label: SharedString, color| {
             let note = text(12., color, label).px(px(16.)).py(px(4.));
             note.whitespace_normal().into_any_element()
@@ -550,6 +586,11 @@ impl Workspace {
                 if !has_problem && teleport.nodes.is_empty() {
                     items.push(note("No nodes".into(), shades.muted));
                 }
+                let query = self.host_search.read(cx).text();
+                teleport.nodes.retain(|node| {
+                    let text = format!("{} {}", node.name, node.labels.join(" "));
+                    matches(&text, query)
+                });
                 let more = teleport.nodes.len().saturating_sub(MAX_NODES);
                 for node in teleport.nodes.into_iter().take(MAX_NODES) {
                     let is_open = self.panes.values().any(|pane| {

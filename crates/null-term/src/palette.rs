@@ -463,16 +463,17 @@ fn connect_node(node: &Node, stays: bool) -> Entry {
     }
 }
 
-/// Finds the entries whose title has every word of `query`, in any order.
+/// Whether `text` has every word of `query`, in any order.
+pub fn matches(text: &str, query: &str) -> bool {
+    let (text, query) = (text.to_lowercase(), query.to_lowercase());
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+/// Finds the entries whose title matches `query`.
 fn find(entries: &[Entry], query: &str) -> Vec<usize> {
-    let query = query.to_lowercase();
-    let matches = |entry: &Entry| {
-        let title = entry.title.to_lowercase();
-        query.split_whitespace().all(|word| title.contains(word))
-    };
     let entries = entries.iter().enumerate();
     entries
-        .filter(|(_, entry)| matches(entry))
+        .filter(|(_, entry)| matches(&entry.title, query))
         .map(|(index, _)| index)
         .collect()
 }
