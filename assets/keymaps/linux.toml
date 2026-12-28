@@ -121,6 +121,10 @@ key = "ctrl-shift-p"
 action = "palette::toggle"
 
 [[keybindings]]
+key = "ctrl-shift-b"
+action = "sidebar::toggle"
+
+[[keybindings]]
 key = "ctrl-shift-o"
 action = "files::toggle"
 

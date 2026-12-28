@@ -2,7 +2,8 @@
 
 use super::{
     Connect, ConnectNode, Lookup, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast,
-    ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
+    ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, ToggleSidebar, Workspace,
+    status_menu::Menu,
 };
 use crate::{
     chrome::{
@@ -142,6 +143,60 @@ impl Workspace {
             _ if is_focused => shades.accent,
             _ => shades.dim,
         }
+    }
+
+    /// Hides the sidebar on the left, or shows it again.
+    pub(super) fn sidebar_button(&self, shades: &Shades) -> impl IntoElement + use<> {
+        let raised = shades.raised;
+        let color = if self.sidebar_hidden {
+            shades.muted
+        } else {
+            shades.accent
+        };
+        text(14., color, "◧")
+            .id("toggle-sidebar")
+            .role(Role::Button)
+            .aria_label("Left Sidebar")
+            .debug_selector(|| "toggle-sidebar".into())
+            .flex_none()
+            .self_center()
+            .ml(px(8.))
+            .px(px(7.))
+            .rounded(px(RADIUS))
+            .cursor_pointer()
+            .hover(move |button| button.bg(raised))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+    }
+
+    /// The title of a part of the sidebar. A click folds the part or unfolds it.
+    fn heading(&self, name: &'static str, shades: &Shades, cx: &mut Context<Self>) -> Div {
+        let is_folded = self.folded.contains(name);
+        let accent = shades.accent;
+        let title = div()
+            .id(name)
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_expanded(!is_folded)
+            .debug_selector(move || format!("fold-{name}"))
+            .flex()
+            .flex_1()
+            .gap(px(6.))
+            .cursor_pointer()
+            .hover(move |title| title.text_color(accent))
+            .child(name)
+            .child(if is_folded { "▸" } else { "▾" })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.folded.remove(name) {
+                    this.folded.insert(name);
+                }
+                this.leave_hidden_search(window, cx);
+                cx.notify();
+            }));
+        section("", shades).flex().items_center().child(title)
+    }
+
+    fn unfolded<T>(&self, name: &str, items: T) -> Option<T> {
+        (!self.folded.contains(name)).then_some(items)
     }
 
     /// The sessions of the window, and where new ones can go.
@@ -459,6 +514,8 @@ impl Workspace {
                 .px(px(16.))
                 .py(px(4.))
         });
+        let teleport = self.teleport_items(shades, cx);
+        let forwards = self.forward_items(shades);
         div()
             .id("sidebar")
             .debug_selector(|| "sidebar".into())
@@ -472,41 +529,28 @@ impl Workspace {
             .border_r_1()
             .border_color(shades.border)
             .overflow_y_scroll()
-            .children((!repos.is_empty()).then(|| {
-                section("Workspaces", shades)
-                    .flex()
-                    .items_center()
-                    .child(new_worktree)
-            }))
-            .children(repos)
-            .child(
-                section("Sessions", shades)
-                    .flex()
-                    .items_center()
-                    .child(new_tab),
+            .children(
+                (!repos.is_empty())
+                    .then(|| self.heading("Workspaces", shades, cx).child(new_worktree)),
             )
-            .children(items)
-            .child(
-                section("Hosts", shades)
-                    .flex()
-                    .items_center()
-                    .child(new_host),
+            .children(self.unfolded("Workspaces", repos).into_iter().flatten())
+            .child(self.heading("Sessions", shades, cx).child(new_tab))
+            .children(self.unfolded("Sessions", items).into_iter().flatten())
+            .child(self.heading("Hosts", shades, cx).child(new_host))
+            .children(self.unfolded("Hosts", host_search).into_iter().flatten())
+            .children(self.unfolded("Hosts", hosts).into_iter().flatten())
+            .children(self.unfolded("Hosts", no_hosts).into_iter().flatten())
+            .child(self.heading("Agents", shades, cx).child(new_agent))
+            .children(self.unfolded("Agents", agents).into_iter().flatten())
+            .children(self.unfolded("Agents", no_agents).into_iter().flatten())
+            .child(self.heading("Teleport", shades, cx))
+            .children(self.unfolded("Teleport", teleport).into_iter().flatten())
+            .child(self.heading("Port Forward", shades, cx))
+            .children(
+                self.unfolded("Port Forward", forwards)
+                    .into_iter()
+                    .flatten(),
             )
-            .children(host_search)
-            .children(hosts)
-            .children(no_hosts)
-            .child(
-                section("Agents", shades)
-                    .flex()
-                    .items_center()
-                    .child(new_agent),
-            )
-            .children(agents)
-            .children(no_agents)
-            .child(section("Teleport", shades))
-            .children(self.teleport_items(shades, cx))
-            .child(section("Port Forward", shades))
-            .children(self.forward_items(shades))
     }
 
     /// A click turns one on or off.

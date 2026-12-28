@@ -47,7 +47,7 @@ use mux_protocol::{
     Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -85,6 +85,7 @@ actions!(
         AddWorktree,
         NewAgent,
         SendToAgent,
+        ToggleSidebar,
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
@@ -295,6 +296,10 @@ pub struct Workspace {
     update_later: bool,
     /// What the window was last told to show behind it.
     backdrop: WindowBackgroundAppearance,
+    /// Whether the user hid the sidebar on the left.
+    sidebar_hidden: bool,
+    /// The parts of that sidebar that only show their title.
+    folded: HashSet<&'static str>,
     panel: Option<Panel>,
     agent_panel: Entity<AgentPanel>,
     settings: Option<OpenSettingsScreen>,
@@ -477,6 +482,8 @@ impl Workspace {
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
+            sidebar_hidden: false,
+            folded: HashSet::new(),
             panel: (has_room && id != QUICK_WINDOW).then_some(Panel::Files),
             agent_panel,
             settings: None,
@@ -1296,6 +1303,21 @@ impl Workspace {
 
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.show_panel((self.panel != Some(panel)).then_some(panel), cx);
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_hidden = !self.sidebar_hidden;
+        self.leave_hidden_search(window, cx);
+        cx.notify();
+    }
+
+    /// The search field would keep the keyboard while nobody sees it, and shortcuts would not work.
+    fn leave_hidden_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_hidden = self.sidebar_hidden || self.folded.contains("Hosts");
+        let search = self.host_search.read(cx).focus_handle(cx);
+        if is_hidden && search.is_focused(window) {
+            self.show_active(window, cx);
+        }
     }
 
     fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
@@ -2655,6 +2677,7 @@ impl Workspace {
                     .flex()
                     .flex_1()
                     .children(mac_buttons)
+                    .child(self.sidebar_button(&shades))
                     .child(window_grip().flex_1().min_w(px(WINDOW_GRIP))),
             )
             .child(bars::command_box(&shades, window, cx))
@@ -3052,7 +3075,7 @@ impl Render for Workspace {
         let title_bar = has_title_bar.then(|| self.title_bar(window, cx));
         let quick_header = is_quick.then(|| self.quick_header(&shades, cx));
         // The Quick Terminal is small, and only needs it to choose between tabs.
-        let has_sidebar = !is_quick || self.tabs.list().len() > 1;
+        let has_sidebar = !self.sidebar_hidden && (!is_quick || self.tabs.list().len() > 1);
         let sidebar = has_sidebar.then(|| self.sidebar(&shades, cx));
         let right_sidebar = self.right_sidebar(&shades, cx);
         let status_bar = (!is_quick).then(|| self.status_bar(&shades, window, cx));
@@ -3226,6 +3249,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, Unpair(name): &Unpair, _, cx| {
                 this.unpair(name.clone(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFilePanel, _, cx| {
                 this.toggle_panel(Panel::Files, cx);
@@ -6313,6 +6339,55 @@ exec cat
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+        remove_window(&workspace, cx);
+    }
+
+    #[gpui::test]
+    fn the_sidebar_hides_and_its_parts_fold(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-fold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), "[[hosts]]\nname = 'nt-web'").unwrap();
+        let (client, mux) = start("fold", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        assert!(cx.debug_bounds("tab-0").is_some());
+        click("fold-Sessions", cx);
+        assert!(cx.debug_bounds("tab-0").is_none());
+        assert!(cx.debug_bounds("new-host").is_some());
+
+        // The terminal takes the room, and what is folded stays so.
+        click("toggle-sidebar", cx);
+        assert!(cx.debug_bounds("sidebar").is_none());
+        cx.simulate_keystrokes(key("cmd-b", "ctrl-shift-b"));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar").is_some());
+        assert!(cx.debug_bounds("tab-0").is_none());
+        click("fold-Sessions", cx);
+        assert!(cx.debug_bounds("tab-0").is_some());
+
+        // A hidden search field does not keep the keyboard.
+        let search = workspace.read_with(cx, |this, cx| this.host_search.read(cx).focus_handle(cx));
+        for hide in ["fold-Hosts", "toggle-sidebar"] {
+            click("host-search", cx);
+            assert!(cx.update(|window, _| search.is_focused(window)));
+            click(hide, cx);
+            assert!(cx.debug_bounds("host-search").is_none());
+            assert!(!cx.update(|window, _| search.is_focused(window)), "{hide}");
+            click(hide, cx);
+        }
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         remove_window(&workspace, cx);
     }
 

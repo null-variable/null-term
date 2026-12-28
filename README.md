@@ -23,6 +23,10 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 Programs can show pictures in a pane with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) or sixel, also over SSH. With the former, they have to send the data itself, as PNG, RGB or RGBA: null-term does not open files that a program names. Animations, cut-outs and layers are not supported.
 
+## Sidebar
+
+`Cmd+B` (`Ctrl+Shift+B` on Linux and Windows), `Sidebar: Toggle` in the command palette, or `◧` in the title bar hides the sidebar and shows it again. A click on the title of a part, such as Hosts, folds only that part.
+
 ## Broadcast input
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead, and `Pane: Broadcast to Hosts by Tag` those in the tab whose host has a tag that you choose. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` stay out, also when you broadcast by tag. Adding one as a single pane asks each time, and it then gets what you type but no pastes.

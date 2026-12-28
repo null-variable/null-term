@@ -31,7 +31,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 53] = [
+const COMMANDS: [(&str, &str); 54] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::new_with_shell", "Tab: New with Another Shell"),
@@ -93,6 +93,7 @@ const COMMANDS: [(&str, &str); 53] = [
     ("worktree::add", "Worktree: New"),
     ("agent::new", "Agent: New"),
     ("agent::send", "Agent: Send Selection or Last Command"),
+    ("sidebar::toggle", "Sidebar: Toggle"),
     ("files::toggle", "File Panel: Toggle"),
     ("agent::toggle", "Agent Panel: Toggle"),
     ("settings::open", "Settings: Open"),
@@ -183,6 +184,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "worktree::add" => Box::new(AddWorktree),
         "agent::new" => Box::new(NewAgent),
         "agent::send" => Box::new(SendToAgent),
+        "sidebar::toggle" => Box::new(ToggleSidebar),
         "files::toggle" => Box::new(ToggleFilePanel),
         "agent::toggle" => Box::new(ToggleAgentPanel),
         "settings::open" => Box::new(OpenSettings),

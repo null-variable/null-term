@@ -151,6 +151,10 @@ key = "cmd-shift-p"
 action = "palette::toggle"
 
 [[keybindings]]
+key = "cmd-b"
+action = "sidebar::toggle"
+
+[[keybindings]]
 key = "cmd-shift-o"
 action = "files::toggle"
 
