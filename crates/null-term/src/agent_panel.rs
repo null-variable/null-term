@@ -44,6 +44,8 @@ pub struct AgentPanel {
     client: Arc<Client>,
     /// Where a new agent works: the repository or directory of the focused pane.
     pub root: Option<PathBuf>,
+    /// Whether `root` is final. Otherwise the pane has yet to tell its directory.
+    has_told: bool,
     /// Without one, the panel lists the conversations and the agents to start.
     shown: Option<ChatId>,
     /// Lays out only the entries in view.
@@ -76,6 +78,7 @@ impl AgentPanel {
         Self {
             client,
             root: None,
+            has_told: false,
             shown: None,
             list: ListState::new(0, ListAlignment::Bottom, px(200.)),
             listed: None,
@@ -90,7 +93,11 @@ impl AgentPanel {
         }
     }
 
-    pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+    pub fn set_root(&mut self, root: Option<PathBuf>, has_told: bool, cx: &mut Context<Self>) {
+        if self.has_told != has_told {
+            self.has_told = has_told;
+            cx.notify();
+        }
         if self.root != root {
             self.root = root;
             self.earlier = None;
@@ -332,6 +339,7 @@ impl AgentPanel {
                  and a command to config.toml."
                     .into()
             }
+            None if !self.has_told => "This session has not told its folder yet.".into(),
             None => "Go to a pane in a local directory to start an agent there.".into(),
             Some(_) if self.starting => "Starting the agent…".into(),
             Some(root) => format!("A new agent works in {}", short_path(root)),

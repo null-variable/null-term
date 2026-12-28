@@ -4,7 +4,11 @@
 use crate::{notifications, settings};
 use anyhow::{Context, Result, bail};
 use config::Host;
-use futures::{StreamExt, channel::mpsc, future::select};
+use futures::{
+    StreamExt,
+    channel::mpsc,
+    future::{Either, select},
+};
 use gpui::{App, Global, SharedString};
 use jiff::Timestamp;
 use mux_protocol::TELEPORT_HOST;
@@ -96,6 +100,8 @@ impl Login {
 /// What `tsh` last told.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Teleport {
+    /// At the start and after a login, until `tsh` has answered. The rest may be out of date.
+    pub checking: bool,
     /// `None` if Teleport is not installed.
     pub program: Option<PathBuf>,
     pub status: Option<Status>,
@@ -161,6 +167,10 @@ pub fn get(cx: &App) -> Teleport {
 pub fn init(cx: &mut App) {
     let (sender, mut wanted) = mpsc::unbounded();
     cx.set_global(Refresh(sender));
+    cx.set_global(Teleport {
+        checking: true,
+        ..Teleport::default()
+    });
     cx.spawn(async move |cx| {
         let mut round = 0u32;
         // The end of the login that the user was told about.
@@ -184,7 +194,9 @@ pub fn init(cx: &mut App) {
                 }
             });
             let timer = cx.background_executor().timer(STATUS_INTERVAL);
-            select(timer, wanted.next()).await;
+            if let Either::Right(_) = select(timer, wanted.next()).await {
+                cx.update(|cx| cx.global_mut::<Teleport>().checking = true);
+            }
         }
     })
     .detach();

@@ -81,9 +81,10 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// The files around the focused pane. A click opens a directory here, and shows a file in the file
-/// manager.
+/// manager. `no_folder` is what to say without one.
 pub fn folder_panel(
     folder: Option<&Folder>,
+    no_folder: &str,
     shades: &Shades,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement + use<> {
@@ -137,7 +138,7 @@ pub fn folder_panel(
         );
     }
     let note = match folder {
-        None => Some("The folder of this session is not known.".to_owned()),
+        None => Some(no_folder.to_owned()),
         Some(folder) if folder.more > 0 => Some(format!("{} more files", folder.more)),
         Some(_) => None,
     };

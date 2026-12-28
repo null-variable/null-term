@@ -311,6 +311,8 @@ pub struct Workspace {
     /// The directory that the user went to in the File Panel, and the one of the pane at the time.
     browsed: Option<(PathBuf, PathBuf)>,
     _folder_search: Task<()>,
+    /// Until that one is done.
+    finding_folder: bool,
     teleport_search: Option<(Lookup, Task<()>)>,
     /// The File Panels for hosts, by their names.
     remote_files: HashMap<String, Entity<RemoteFiles>>,
@@ -485,6 +487,7 @@ impl Workspace {
             folder: None,
             browsed: None,
             _folder_search: Task::ready(()),
+            finding_folder: false,
             teleport_search: None,
             remote_files: HashMap::new(),
             ftp: None,
@@ -1115,11 +1118,18 @@ impl Workspace {
             (repos::find(dirs), focused, agent_root())
         };
         let search = cx.background_executor().spawn(search);
+        let has_told = !self.waits_for_folder();
+        self.finding_folder = true;
         self._folder_search = cx.spawn(async move |this, cx| {
             let (repos, (branch, folder), agent_root) = search.await;
             let _ = this.update(cx, |this, cx| {
+                this.finding_folder = false;
+                if folder.is_none() && this.panel == Some(Panel::Files) {
+                    // The panel said that it is loading.
+                    cx.notify();
+                }
                 this.agent_panel
-                    .update(cx, |panel, cx| panel.set_root(agent_root, cx));
+                    .update(cx, |panel, cx| panel.set_root(agent_root, has_told, cx));
                 if this.branch != branch || this.folder != folder || this.repos != repos {
                     this.repos = repos;
                     this.branch = branch;
@@ -1128,6 +1138,24 @@ impl Workspace {
                 }
             });
         });
+    }
+
+    /// Whether the focused pane is on this computer, but its shell has not told the directory. That
+    /// comes with the first prompt, and never from a program without a shell.
+    fn waits_for_folder(&self) -> bool {
+        let pane = self.focused_pane().and_then(|pane| self.panes.get(&pane));
+        pane.is_some_and(|pane| pane.program.host.is_none() && pane.program.cwd.is_none())
+    }
+
+    /// Why the File Panel has nothing to show.
+    fn no_folder(&self) -> &'static str {
+        if self.finding_folder {
+            "Loading…"
+        } else if self.waits_for_folder() {
+            "This session has not told its folder yet."
+        } else {
+            "The folder of this session cannot be shown."
+        }
     }
 
     /// The FTP server that the user opened, or else the host that the focused pane is on, also if
@@ -4817,6 +4845,25 @@ exec cat
         let cx = &mut cx;
         wait_for(&workspace, cx, &[1], (0, 0));
         assert!(cx.debug_bounds("teleport-status").is_none());
+        // Only an answer tells that something is missing.
+        for checking in [true, false] {
+            let teleport = Teleport {
+                checking,
+                ..Teleport::default()
+            };
+            cx.update(|_, cx| cx.set_global(teleport));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("teleport-checking").is_some(), checking);
+        }
+        workspace.update(cx, |this, cx| {
+            this.show_panel(Some(Panel::Files), cx);
+            assert_eq!(this.no_folder(), "Loading…");
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |this, cx| {
+            assert_ne!(this.no_folder(), "Loading…");
+            this.show_panel(None, cx);
+        });
         let login = teleport::Login {
             proxy: "tp.example.com:443".into(),
             cluster: "main".into(),

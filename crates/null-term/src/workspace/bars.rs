@@ -82,7 +82,7 @@ impl Workspace {
         let panel = match (open, remote) {
             (Panel::Files, Some(remote)) => remote.clone().into_any_element(),
             (Panel::Files, None) => {
-                folder_panel(self.folder.as_ref(), shades, cx).into_any_element()
+                folder_panel(self.folder.as_ref(), self.no_folder(), shades, cx).into_any_element()
             }
             (Panel::Agent, _) => self.agent_panel.clone().into_any_element(),
         };
@@ -567,6 +567,15 @@ impl Workspace {
             let note = text(12., color, label).px(px(16.)).py(px(4.));
             note.whitespace_normal().into_any_element()
         };
+        let is_logged_in = matches!(teleport.status, Some(teleport::Status::LoggedIn(_)));
+        // The nodes of a login stay while `tsh` looks again.
+        if teleport.checking && !is_logged_in {
+            let checking = text(12., shades.muted, "Checking…")
+                .debug_selector(|| "teleport-checking".into())
+                .px(px(16.))
+                .py(px(4.));
+            return vec![checking.into_any_element()];
+        }
         let mut items = Vec::new();
         if let Some(problem) = teleport.problem {
             items.push(note(problem, shades.red));

@@ -98,6 +98,7 @@ struct Local {
     path: PathBuf,
     /// What is shown, until that one is read.
     folder: Option<Folder>,
+    is_reading: bool,
     _reading: Task<()>,
 }
 
@@ -919,6 +920,7 @@ impl RemoteFiles {
             let folder = reading.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(local) = &mut this.local else { return };
+                local.is_reading = false;
                 if folder.is_some() {
                     local.folder = folder;
                 } else {
@@ -933,6 +935,7 @@ impl RemoteFiles {
         self.local = Some(Local {
             path,
             folder: self.local.take().and_then(|local| local.folder),
+            is_reading: true,
             _reading: reading,
         });
     }
@@ -1330,6 +1333,9 @@ impl RemoteFiles {
         let more = folder.filter(|folder| folder.more > 0);
         let more = more.map(|folder| format!("{} more files", folder.more));
         let hint = "Drag files between the two lists to copy them.";
+        let is_loading = local.is_reading && folder.is_none();
+        let loading =
+            is_loading.then(|| text(11.5, shades.muted, "Loading…").flex_none().px(px(14.)));
         right_panel(WIDTH, &shades)
             .child(panel_header(&shades).child("This Computer"))
             .child(
@@ -1339,6 +1345,7 @@ impl RemoteFiles {
                     .py(px(8.))
                     .truncate(),
             )
+            .children(loading)
             .child(
                 div()
                     .id("local-list")
