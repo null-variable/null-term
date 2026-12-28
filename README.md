@@ -53,7 +53,7 @@ Up to three files are copied at the same time over one connection, and the other
 
 `+` next to the hosts in the sidebar also saves FTP servers. A click on one, or `ftp:` in the command palette, shows its files in the file panel. The connection is encrypted with explicit TLS. For a server without it, choose `Connect without encryption`, or set `allow_plain_ftp = true` for the host in `config.toml`: everybody on the way can then read the password and the files, and the panel says so. The panel asks for the password unless it is saved in the keychain of the system. Without a user, like `ftp.example.com`, it logs in as `anonymous`.
 
-null-term can keep the password of an SSH host in the keychain of the system. For a host with a private key it keeps the passphrase of that key instead, and only `ssh` gets it, never the server.
+`Browse…` next to `Private key` picks the key of an SSH host from your files. null-term can keep the password of an SSH host in the keychain of the system. For a host with a private key it keeps the passphrase of that key instead, and only `ssh` gets it, never the server.
 
 If the file panel meets an SSH host whose key is not known yet, it shows the fingerprint and connects only after you trust it. `ssh` keeps the key in its `known_hosts` as usual. If the key of a known host has changed, the panel shows a warning with the new fingerprint and does not connect.
 

@@ -10,6 +10,7 @@ mod file_panel;
 mod gui;
 mod host_form;
 mod host_key;
+mod key_file;
 mod keymap;
 mod mcp;
 mod notifications;

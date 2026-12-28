@@ -2,7 +2,8 @@
 
 use crate::{
     chrome::{RADIUS, Shades, button, dialog, field, main_button, over_window, text},
-    password, settings,
+    key_file, password, settings,
+    workspace::short_path,
 };
 use config::{Host, HostKind};
 use gpui::{
@@ -228,6 +229,30 @@ impl HostForm {
         }
     }
 
+    fn choose_key(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let chosen = key_file::choose(cx).await;
+            let _ = this.update(cx, |this, cx| {
+                match chosen {
+                    Ok(Some(file)) => {
+                        // `ssh` on Windows knows no `~` before a backslash.
+                        let file = if cfg!(windows) {
+                            file.display().to_string()
+                        } else {
+                            short_path(&file)
+                        };
+                        this.inputs[3].update(cx, |input, cx| input.set_text(file, cx));
+                        this.problem = None;
+                    }
+                    Ok(None) => return,
+                    Err(problem) => this.problem = Some(problem.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// FTP has no private key.
     fn shown(&self) -> &[Entity<TextInput>] {
         match self.kind {
@@ -325,7 +350,15 @@ impl Render for HostForm {
         };
         let password = self.save_password.then_some((label, &self.password));
         let fields = LABELS.iter().zip(self.shown()).chain(password);
-        let fields = fields.map(|(label, input)| field(label, input.clone(), &shades));
+        let fields = fields.map(|(label, input)| {
+            let browse = (*input == self.inputs[3]).then(|| {
+                button("host-key-file", "Browse…", &shades)
+                    .debug_selector(|| "host-key-file".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_key(cx)))
+            });
+            field(label, input.clone(), &shades).children(browse)
+        });
+        let fields: Vec<_> = fields.collect();
         let is_dangerous = self.old.as_ref().is_some_and(|host| host.danger);
         let is_ftp = self.kind == HostKind::Ftp;
         let kind = |id: &'static str, label: &'static str, kind: HostKind| {

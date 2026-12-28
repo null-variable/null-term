@@ -5737,6 +5737,23 @@ exec cat
         let moved = first(cx);
         assert_eq!(moved.target.as_deref(), Some("me@nt-key2"));
         assert_eq!(password::load(&moved).unwrap(), "hunter2");
+
+        // A key from the file dialog. Closing the dialog keeps the old one.
+        click("edit-host-0", cx);
+        click("host-key-file", cx);
+        cx.simulate_path_prompt_response(|_| None);
+        click("host-save", cx);
+        assert_eq!(first(cx).address(), "key:~/.ssh/nt-none");
+        click("edit-host-0", cx);
+        click("host-save-password", cx);
+        click("host-key-file", cx);
+        let key = std::env::home_dir().unwrap().join(".ssh/nt-picked");
+        cx.simulate_path_prompt_response(|_| Some(vec![key]));
+        click("host-save", cx);
+        assert!(!is_open(cx));
+        let picked = first(cx);
+        assert_eq!(picked.identity_file.as_deref(), Some("~/.ssh/nt-picked"));
+        assert!(password::load(&moved).is_err());
         click("edit-host-0", cx);
         click("host-delete", cx);
         click("host-delete", cx);
