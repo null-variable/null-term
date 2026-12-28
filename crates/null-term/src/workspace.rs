@@ -1383,7 +1383,7 @@ impl Workspace {
             return;
         };
         // What could not be saved is still there to fix.
-        if !screen.form.update(cx, |form, cx| form.save_typed(cx)) {
+        if !screen.form.update(cx, |form, cx| form.save_all(cx)) {
             return;
         }
         screen.page = page;
@@ -1491,7 +1491,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
                         let form = this.settings.as_ref().map(|screen| screen.form.clone());
-                        let is_saved = |form: Entity<_>| form.update(cx, SettingsForm::save_typed);
+                        let is_saved = |form: Entity<_>| form.update(cx, SettingsForm::save_all);
                         if form.is_none_or(is_saved) {
                             this.close_settings(window, cx);
                         }
@@ -5973,7 +5973,7 @@ exec cat
         };
 
         // Every setting of a page is in view.
-        cx.simulate_resize(gpui::size(px(1280.), px(3000.)));
+        cx.simulate_resize(gpui::size(px(1280.), px(4000.)));
         cx.dispatch_action(OpenSettings);
         click("setting-mux.keep_alive", cx);
         assert_eq!(saved(), "# mine\n[mux]\nkeep_alive = true\n");
@@ -6007,6 +6007,66 @@ exec cat
         assert_eq!(size(cx), 21.);
         click("setting-cursor.shape-bar", cx);
         assert!(saved().contains("shape = \"bar\""), "{}", saved());
+
+        // An entry of a list is added, changed and removed.
+        click("page-Shell", cx);
+        click("snippets-add", cx);
+        cx.simulate_input("disk");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-problem").is_some());
+        click("snippets-field-1", cx);
+        cx.simulate_input("df -h");
+        click("entry-save", cx);
+        let snippets = |cx: &mut VisualTestContext| {
+            let snippets = cx.update(|_, cx| settings::snippets(cx).to_vec());
+            snippets
+                .into_iter()
+                .map(|it| (it.name, it.command))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(snippets(cx), [("disk".into(), "df -h".into())]);
+        click("snippets-edit-0", cx);
+        cx.simulate_input("s");
+        // Leaving the page saves it too.
+        click("page-Agents", cx);
+        assert_eq!(snippets(cx), [("disks".into(), "df -h".into())]);
+        click("page-Shell", cx);
+        click("snippets-remove-0", cx);
+        assert_eq!(snippets(cx), []);
+
+        // A key goes from one action to another, and back with a reset.
+        click("page-Keymap", cx);
+        let new_tab = key("cmd-t", "ctrl-shift-t");
+        click("key-tab::next", cx);
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("key-problem").is_some());
+        click("key-tab::next", cx);
+        cx.simulate_keystrokes(new_tab);
+        cx.run_until_parked();
+        let shown = |action: &dyn gpui::Action, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| shortcut(action, window, cx))
+        };
+        assert!(shown(&NewTab, cx).is_none());
+        assert!(shown(&NextTab, cx).is_some());
+        assert_eq!(workspace.read_with(cx, |this, _| this.tabs.list().len()), 1);
+        click("key-reset-tab::next", cx);
+        assert!(shown(&NewTab, cx).is_some());
+        assert!(!saved().contains("tab::"), "{}", saved());
+        click("key-tab::new", cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert!(shown(&NewTab, cx).is_none());
+        click("key-tab::new", cx);
+        cx.simulate_keystrokes(new_tab);
+        cx.run_until_parked();
+        assert!(shown(&NewTab, cx).is_some());
+        assert!(
+            cx.debug_bounds("key-reset-tab::new").is_none(),
+            "{}",
+            saved()
+        );
 
         // Only the app knows which keys there are.
         click("page-General", cx);

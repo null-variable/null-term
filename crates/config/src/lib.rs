@@ -1,6 +1,7 @@
 //! Reads `config.toml` and the theme files next to it.
 
 mod edit;
+mod entries;
 mod export;
 mod form;
 mod hosts;
@@ -13,6 +14,7 @@ pub use edit::{
     preview_colors, readable, save_colors,
 };
 use encoding_rs::Encoding;
+pub use entries::{Entry, FieldKind, List, ListField, entries, save_entry, save_keys};
 pub use export::export_theme;
 pub use form::{Kind, Setting, reset_setting, save_setting, settings};
 pub use hosts::{Host, HostKind, all_hosts};
@@ -21,7 +23,7 @@ pub use schema::schema;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, btree_map},
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::ErrorKind,
@@ -1412,11 +1414,10 @@ pub fn save_font_size(dir: &Path, size: f32) -> Result<Config, String> {
     save(dir, with_value(&text, &path, f64::from(size))?)
 }
 
-/// Leaves everything else in the file as it is, with the comments.
-fn with_value(
+/// Leaves everything that `change` does not touch as it is, with the comments.
+fn edit(
     text: &str,
-    path: &[&str],
-    value: impl Into<toml_edit::Value>,
+    change: impl FnOnce(&mut DocumentMut) -> Result<(), String>,
 ) -> Result<String, String> {
     let mut file = document(text)?;
     // Comments in a file without settings count as its end, and would move below the first one.
@@ -1427,34 +1428,45 @@ fn with_value(
     } else {
         String::new()
     };
-    let (last, tables) = path.split_last().expect("the path has a key");
-    let mut item = file.as_item_mut();
-    for key in tables {
-        // Only values fit in an inline table.
-        let is_inline = item.is_inline_table();
-        let table = item.as_table_like_mut();
-        let table = table.ok_or_else(|| format!("{FILE}: \"{key}\" must be in a table"))?;
-        item = table.entry(key).or_insert_with(|| {
-            if is_inline {
-                return toml_edit::value(InlineTable::new());
-            }
-            let mut table = toml_edit::Table::new();
-            table.set_implicit(true);
-            Item::Table(table)
-        });
-    }
-    let table = item.as_table_like_mut();
-    let table = table.ok_or_else(|| format!("{FILE}: \"{last}\" must be in a table"))?;
-    let mut value = value.into();
-    let item = table.entry(last).or_insert(Item::None);
-    if let Some(old) = item.as_value() {
-        *value.decor_mut() = old.decor().clone();
-    }
-    *item = Item::Value(value);
+    change(&mut file)?;
     if !comments.is_empty() && !comments.ends_with('\n') {
         return Ok(format!("{comments}\n{file}"));
     }
     Ok(format!("{comments}{file}"))
+}
+
+fn with_value(
+    text: &str,
+    path: &[&str],
+    value: impl Into<toml_edit::Value>,
+) -> Result<String, String> {
+    edit(text, |file| {
+        let (last, tables) = path.split_last().expect("the path has a key");
+        let mut item = file.as_item_mut();
+        for key in tables {
+            // Only values fit in an inline table.
+            let is_inline = item.is_inline_table();
+            let table = item.as_table_like_mut();
+            let table = table.ok_or_else(|| format!("{FILE}: \"{key}\" must be in a table"))?;
+            item = table.entry(key).or_insert_with(|| {
+                if is_inline {
+                    return toml_edit::value(InlineTable::new());
+                }
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                Item::Table(table)
+            });
+        }
+        let table = item.as_table_like_mut();
+        let table = table.ok_or_else(|| format!("{FILE}: \"{last}\" must be in a table"))?;
+        let mut value = value.into();
+        let item = table.entry(last).or_insert(Item::None);
+        if let Some(old) = item.as_value() {
+            *value.decor_mut() = old.decor().clone();
+        }
+        *item = Item::Value(value);
+        Ok(())
+    })
 }
 
 fn save(dir: &Path, text: String) -> Result<Config, String> {
@@ -1696,7 +1708,7 @@ fn looks(table: AppearanceTable, file: &Table, dir: &Path) -> Result<Looks, Stri
             ThemeChoice::BySystem { dark, light } => vec![dark, light],
         };
         for name in names {
-            if let Entry::Vacant(entry) = colors.entry(name) {
+            if let btree_map::Entry::Vacant(entry) = colors.entry(name) {
                 let loaded = theme::load(entry.key(), dir)?;
                 entry.insert(loaded);
             }

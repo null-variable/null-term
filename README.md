@@ -105,7 +105,7 @@ The first of these agents also suggests shell commands. Type `#` and what you wa
 
 ## Settings
 
-`Cmd+,` (`Ctrl+,` on Linux and Windows) or `Settings: Open` in the command palette opens the settings. They change `config.toml` and leave its comments and order as they are, so you can also edit that file yourself. A switch or a choice applies at once, and text with Enter or when you leave the field. `Reset` takes a setting out of the file, and a value that is not allowed is not saved. The pages about looks change the profile in use.
+`Cmd+,` (`Ctrl+,` on Linux and Windows) or `Settings: Open` in the command palette opens the settings. They change `config.toml` and leave its comments and order as they are, so you can also edit that file yourself. A switch or a choice applies at once, and text with Enter or when you leave the field. `Reset` takes a setting out of the file, and a value that is not allowed is not saved. The pages about looks change the profile in use. `Keymap` lists every action: click `Change` and press the new key, which then replaces the old ones.
 
 ## Theme editor
 

@@ -1,9 +1,10 @@
 //! The settings, over the whole window.
 
 use crate::{
-    chrome::{NotReady, Shades, aside, button, section, side_item, text},
+    chrome::{Shades, aside, button, section, side_item, text},
     settings,
     settings_form::SettingsForm,
+    settings_list::{self, Shown},
     theme_editor::ThemeEditor,
     workspace::Unpair,
 };
@@ -97,7 +98,19 @@ impl Page {
             Self::Background => &[("background", "Background")],
             Self::Shell => &[("terminal", "Shell")],
             Self::Mcp => &[("mcp", "MCP Server")],
-            Self::ThemeEditor | Self::Rules | Self::Keymap | Self::Agents => &[],
+            Self::Keymap => &[("keys", "Keyboard")],
+            Self::ThemeEditor | Self::Rules | Self::Agents => &[],
+        }
+    }
+
+    /// The list of `config.toml` that it shows below them.
+    pub fn list(self) -> Option<&'static Shown> {
+        match self {
+            Self::General => Some(&settings_list::NOTIFICATIONS),
+            Self::Rules => Some(&settings_list::RULES),
+            Self::Shell => Some(&settings_list::SNIPPETS),
+            Self::Agents => Some(&settings_list::AGENTS),
+            _ => None,
         }
     }
 }
@@ -237,12 +250,8 @@ fn pages(shades: &Shades, themes: &(Vec<String>, String), open: Page) -> impl In
         let item = side_item(("page", index), name, is_open, page.is_nested(), shades).child(name);
         item.debug_selector(move || format!("page-{page:?}"))
             .when(!is_open, |item| {
-                item.on_click(move |_, window, cx| match page {
-                    Page::Rules | Page::Keymap | Page::Agents => {
-                        let feature = format!("The {name} page");
-                        window.dispatch_action(Box::new(NotReady(feature.into())), cx);
-                    }
-                    _ => window.dispatch_action(Box::new(OpenSettingsPage(page)), cx),
+                item.on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(OpenSettingsPage(page)), cx);
                 })
             })
     });

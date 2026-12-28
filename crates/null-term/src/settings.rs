@@ -223,12 +223,60 @@ pub fn all(cx: &App) -> Result<Vec<config::Setting>, String> {
     config::settings(&settings.ok_or("The settings are not available")?.dir)
 }
 
-/// Without text, the default applies again. The error is for whoever asked, as the settings in use
-/// stay as they are.
+/// Without text, the default applies again.
 pub fn save_setting(
     setting: &config::Setting,
     text: Option<&str>,
     cx: &mut App,
+) -> Result<(), String> {
+    change(cx, |dir, _, check| match text {
+        Some(text) => config::save_setting(dir, setting, text, check),
+        None => config::reset_setting(dir, setting, check),
+    })
+}
+
+/// The entries of a list for a form, as the file has them now.
+pub fn entries(list: &config::List, cx: &App) -> Result<Vec<config::Entry>, String> {
+    let settings = cx.try_global::<Settings>();
+    config::entries(&settings.ok_or("The settings are not available")?.dir, list)
+}
+
+/// Adds an entry without `old`, and removes it without `new`.
+pub fn save_entry(
+    list: &config::List,
+    old: Option<(usize, &config::Entry)>,
+    new: Option<&config::Entry>,
+    cx: &mut App,
+) -> Result<(), String> {
+    change(cx, |dir, _, check| {
+        config::save_entry(dir, list, old, new, check)
+    })
+}
+
+/// The default key bindings, and then those of the user.
+pub fn key_bindings(cx: &App) -> Option<Vec<config::KeyBinding>> {
+    let settings = cx.try_global::<Settings>()?;
+    Some(settings.config.keybindings.clone())
+}
+
+/// Takes out the bindings that `removes` finds by their key and action, and adds others.
+pub fn save_keys(
+    removes: impl Fn(&str, &str, &App) -> bool,
+    adds: &[(String, String)],
+    cx: &mut App,
+) -> Result<(), String> {
+    change(cx, |dir, cx, check| {
+        config::save_keys(dir, |key, action| removes(key, action, cx), adds, check)
+    })
+}
+
+type Check<'a> = &'a dyn Fn(&Config) -> Result<(), String>;
+
+/// The error is for whoever asked, as the file and the settings in use stay as they are. The check
+/// finds mistakes that only the app knows of.
+fn change(
+    cx: &mut App,
+    change: impl FnOnce(&Path, &App, Check) -> Result<Config, String>,
 ) -> Result<(), String> {
     let settings = cx.try_global::<Settings>();
     let dir = &settings.ok_or("The settings are not available")?.dir;
@@ -236,10 +284,7 @@ pub fn save_setting(
         quick::parse_hotkey(&config.quick_terminal.hotkey)?;
         keymap::load(&config.keybindings, cx).map(|_| ())
     };
-    let config = match text {
-        Some(text) => config::save_setting(dir, setting, text, check),
-        None => config::reset_setting(dir, setting, check),
-    }?;
+    let config = change(dir, cx, &check)?;
     update(Ok(config), cx);
     Ok(())
 }

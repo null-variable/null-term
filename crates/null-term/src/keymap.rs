@@ -168,6 +168,12 @@ pub fn commands() -> impl Iterator<Item = (&'static str, Box<dyn Action>)> {
         .filter_map(|(name, title)| Some((*title, action(name)?)))
 }
 
+/// The names and titles of all actions that a key can have.
+pub fn titles() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let palette = ("palette::toggle", "Command Palette: Toggle");
+    COMMANDS.into_iter().chain([palette])
+}
+
 fn action(name: &str) -> Option<Box<dyn Action>> {
     Some(match name {
         // Leaves the key to the program.

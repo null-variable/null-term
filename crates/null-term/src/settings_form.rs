@@ -2,7 +2,9 @@
 
 use crate::{
     chrome::{RADIUS, Shades, button, text},
+    keymap_editor::KeymapEditor,
     settings::{self, Settings},
+    settings_list::ListEditor,
     settings_screen::Page,
 };
 use config::{Kind, Setting};
@@ -27,6 +29,9 @@ pub struct SettingsForm {
     fields: HashMap<String, Field>,
     /// Why the setting with this `id` was not saved.
     problem: Option<(String, SharedString)>,
+    /// Of the page, below its settings.
+    list: Option<Entity<ListEditor>>,
+    keymap: Option<Entity<KeymapEditor>>,
     /// Has the keyboard while no field does.
     home: FocusHandle,
 }
@@ -48,22 +53,28 @@ impl SettingsForm {
             broken: None,
             fields: HashMap::new(),
             problem: None,
+            list: None,
+            keymap: None,
             home,
         };
-        this.read(window, cx);
+        this.show(Page::General, window, cx);
         this
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.problem = None;
+        let home = self.home.clone();
+        let list = page.list();
+        self.list = list.map(|shown| cx.new(|cx| ListEditor::new(shown, home, cx)));
+        self.keymap = (page == Page::Keymap).then(|| cx.new(KeymapEditor::new));
         self.read(window, cx);
     }
 
     /// Has the page follow the file. What the user is typing stays.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The theme editor changes the settings with every move of the mouse.
-        if self.page.tables().is_empty() {
+        if self.page == Page::ThemeEditor {
             return;
         }
         match settings::all(cx) {
@@ -106,8 +117,14 @@ impl SettingsForm {
         cx.notify();
     }
 
+    /// For going to another page or closing the settings. Returns whether nothing is left to fix.
+    pub fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let list = self.list.clone();
+        self.save_typed(cx) && list.is_none_or(|list| list.update(cx, ListEditor::save))
+    }
+
     /// Saves what the user typed. Returns whether nothing is left that could not be saved.
-    pub fn save_typed(&mut self, cx: &mut Context<Self>) -> bool {
+    fn save_typed(&mut self, cx: &mut Context<Self>) -> bool {
         let typed: Vec<_> = self
             .settings
             .iter()
@@ -408,7 +425,11 @@ impl Render for SettingsForm {
             .gap(px(22.))
             .children(broken)
             // They would not be the ones in use.
-            .when(!is_broken, |form| form.children(parts))
+            .when(!is_broken, |form| {
+                form.children(parts)
+                    .children(self.list.clone())
+                    .children(self.keymap.clone())
+            })
     }
 }
 
