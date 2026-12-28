@@ -6,10 +6,7 @@ use super::{
     status_menu::Menu,
 };
 use crate::{
-    chrome::{
-        FLOATING_RADIUS, RADIUS, SIDE_ITEM, Shades, aside, badge, button, dot, section, side_item,
-        text,
-    },
+    chrome::{RADIUS, SIDE_ITEM, Shades, aside, badge, button, dot, section, side_item, text},
     file_panel::folder_panel,
     palette::{matches, shortcut},
     settings, teleport,
@@ -925,40 +922,6 @@ impl Workspace {
                             }),
                     ),
             )
-    }
-
-    /// Tells for a moment that a feature is not there yet.
-    pub(super) fn toast(&self, shades: &Shades) -> Option<Div> {
-        let feature = self.not_ready.as_ref()?;
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(STATUS_BAR_HEIGHT + 14.))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .debug_selector(|| "not-ready".into())
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(px(FLOATING_RADIUS))
-                        .border_1()
-                        .border_color(shades.yellow.opacity(0.45))
-                        .bg(shades.raised)
-                        .shadow_lg()
-                        .child(badge("In development", shades.yellow))
-                        .child(text(
-                            12.5,
-                            shades.foreground,
-                            format!("{feature} is not available yet."),
-                        )),
-                ),
-        )
     }
 }
 

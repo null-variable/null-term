@@ -2,7 +2,7 @@
 
 use config::Colors;
 use gpui::{
-    Action, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
+    Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     relative, rgb,
 };
@@ -11,11 +11,6 @@ use gpui::{
 pub const RADIUS: f32 = 3.;
 /// The corners of what lies over the window, like dialogs.
 pub const FLOATING_RADIUS: f32 = 5.;
-
-/// Tells that a part of the design does nothing yet. Has the name of the feature.
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = workspace, no_json)]
-pub struct NotReady(pub SharedString);
 
 /// The colors of the bars and panels, made from those of the theme.
 #[derive(Clone, Copy)]

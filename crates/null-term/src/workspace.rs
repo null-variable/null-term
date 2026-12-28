@@ -8,7 +8,7 @@ pub use bars::short_path;
 
 use crate::{
     agent_panel::{AgentPanel, LeavePanel, ResumeInTerminal},
-    chrome::{NotReady, RADIUS, Shades, button, card, main_button, text},
+    chrome::{RADIUS, Shades, button, card, main_button, text},
     file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
     mcp, notifications,
@@ -37,7 +37,7 @@ use gpui::{
     Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
     Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, actions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
@@ -226,8 +226,6 @@ const DIVIDER_GRIP: f32 = 7.;
 pub const DEFAULT_TITLE: &str = "null-term";
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
 const QUICK_HEADER_HEIGHT: f32 = 28.;
-/// How long the window tells that a feature is not there yet.
-const TOAST_TIME: Duration = Duration::from_secs(3);
 /// How long the programs in a worktree have to end before it is removed.
 const END_TIME: Duration = Duration::from_secs(5);
 /// How long a new agent has to take text. It may first ask whether to trust the directory.
@@ -322,9 +320,6 @@ pub struct Workspace {
     remote_files: HashMap<String, Entity<RemoteFiles>>,
     /// The FTP server in the File Panel, until the user goes to another pane than this one.
     ftp: Option<(Host, Option<PaneId>)>,
-    /// The feature that the user tried although it is not there yet.
-    not_ready: Option<SharedString>,
-    _toast: Task<()>,
 }
 
 /// What the sidebar on the right shows.
@@ -499,8 +494,6 @@ impl Workspace {
             teleport_search: None,
             remote_files: HashMap::new(),
             ftp: None,
-            not_ready: None,
-            _toast: Task::ready(()),
         };
         this.set_tabs(tabs, programs, window, cx);
         this
@@ -1343,18 +1336,6 @@ impl Workspace {
                 }
             });
         }
-        cx.notify();
-    }
-
-    fn show_not_ready(&mut self, feature: &SharedString, cx: &mut Context<Self>) {
-        self.not_ready = Some(feature.clone());
-        self._toast = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_TIME).await;
-            let _ = this.update(cx, |this, cx| {
-                this.not_ready = None;
-                cx.notify();
-            });
-        });
         cx.notify();
     }
 
@@ -3285,9 +3266,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| {
                 this.toggle_panel(Panel::Agent, cx);
             }))
-            .on_action(cx.listener(|this, NotReady(feature): &NotReady, _, cx| {
-                this.show_not_ready(feature, cx);
-            }))
             .children(quick_header)
             .children(title_bar)
             .child(
@@ -3318,7 +3296,6 @@ impl Render for Workspace {
             .children(self.host_form.as_ref().map(|form| form.view.clone()))
             .children(self.worktree_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
-            .children(self.toast(&shades))
             .children(permissions::request_card(
                 None,
                 &self.client,
@@ -6563,7 +6540,7 @@ exec cat
     }
 
     #[gpui::test]
-    fn panels_open_and_tell_what_is_not_ready(cx: &mut TestAppContext) {
+    fn panels_and_settings_open_and_close(cx: &mut TestAppContext) {
         let (client, mux) = start("panels", cx);
         let window = wait_for_windows(cx, 1)[0];
         let (workspace, mut cx) = enter(window, cx);
@@ -6588,14 +6565,6 @@ exec cat
         click("panel-agent", cx);
         // There is none in the settings.
         assert!(cx.debug_bounds("agent-start-0").is_none());
-
-        assert!(cx.debug_bounds("not-ready").is_none());
-        cx.dispatch_action(NotReady("Something".into()));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("not-ready").is_some());
-        cx.executor().advance_clock(TOAST_TIME);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("not-ready").is_none());
 
         cx.simulate_keystrokes(key("cmd-,", "ctrl-,"));
         cx.run_until_parked();
