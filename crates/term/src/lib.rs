@@ -271,18 +271,26 @@ impl Terminal {
         first.extra = Some(self.marker.clone());
     }
 
-    /// Gives the packed lines back to the grid.
-    fn unpack(&mut self) {
-        if self.packed.is_empty() {
-            return;
-        }
-        // Only the grid in front can be changed, and the scrollback belongs to the primary one.
+    /// Only the grid in front can be changed, and the scrollback belongs to the primary one.
+    fn on_primary(&mut self, change: impl FnOnce(&mut Self)) {
         // Returning to the alternate screen clears it.
         let alt = self.is_alt_screen().then(|| self.term.grid().clone());
         if alt.is_some() {
             self.term.swap_alt();
         }
-        let packed = std::mem::take(&mut self.packed);
+        change(self);
+        if let Some(alt) = alt {
+            self.term.swap_alt();
+            *self.term.grid_mut() = alt;
+        }
+    }
+
+    /// Gives the packed lines after the first `keep` back to the primary grid, which must be in
+    /// front.
+    fn unpack(&mut self, keep: usize) {
+        let packed = self.packed.split_off(keep);
+        let scrolled = self.above.min(packed.len());
+        self.above -= scrolled;
         let grid = self.term.grid_mut();
         let history = grid.history_size() + packed.len();
         // Fills up to the limit with blank lines, above the ones already there.
@@ -292,10 +300,27 @@ impl Terminal {
             row.unpack(&mut grid[Line(line)]);
         }
         grid.update_history(self.scrollback);
-        grid.scroll_display(Scroll::Delta(std::mem::take(&mut self.above) as i32));
-        if let Some(alt) = alt {
-            self.term.swap_alt();
-            *self.term.grid_mut() = alt;
+        grid.scroll_display(Scroll::Delta(scrolled as i32));
+        self.mark_top();
+    }
+
+    /// Prepares the packed lines for another size of the grid.
+    fn resize_packed(&mut self, size: GridSize) {
+        let [from, to] = [self.size.cols, size.cols].map(usize::from);
+        // The grid takes lines from its scrollback to fill the screen, and must keep one for the
+        // marker. Wider lines are fewer, and a double-width character can leave a column empty.
+        let rows = usize::from(self.size.rows) + usize::from(size.rows) + 2;
+        let taken = rows * to.div_ceil((from - 1).max(1));
+        let mut keep = self.packed.len().saturating_sub(taken);
+        while keep > 0 && self.packed[keep - 1].wraps() {
+            keep -= 1;
+        }
+        self.on_primary(|term| term.unpack(keep));
+        if from != to {
+            let top = packed::rewrap(&mut self.packed, from, to, keep - self.above);
+            if self.above > 0 {
+                self.above = self.packed.len().saturating_sub(top).max(1);
+            }
         }
     }
 
@@ -902,11 +927,17 @@ impl Terminal {
 
     pub fn resize(&mut self, size: GridSize) {
         let size = clamp(size);
-        if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
-            self.unpack();
+        let is_new = (size.cols, size.rows) != (self.size.cols, self.size.rows);
+        if is_new && !self.packed.is_empty() {
+            self.resize_packed(size);
         }
         self.size = size;
         self.term.resize(Size(self.size));
+        if self.above > 0 {
+            // The first line on screen is a packed one and stays there.
+            self.on_primary(|term| term.term.grid_mut().scroll_display(Scroll::Top));
+        }
+        self.trim_packed();
         self.row_versions = vec![self.version; self.size.rows as usize];
         self.stamp_all();
     }
@@ -1508,6 +1539,98 @@ mod tests {
     }
 
     #[test]
+    fn packed_lines_wrap_like_all_others() {
+        let output: String = (0..300)
+            .map(|i| match i % 5 {
+                0 => format!("{i} \x1b[31m{}\x1b[m\r\n", "한글abc ".repeat(i % 11)),
+                1 => format!("{i}{}\x1b[44m   \x1b[m\r\n", " ".repeat(i % 40)),
+                2 => "\r\n".into(),
+                _ => format!("{i}\r\n"),
+            })
+            .collect();
+        let all = TextRange {
+            start: TextPoint { line: 0, col: 0 },
+            end: TextPoint {
+                line: u32::MAX,
+                col: u16::MAX,
+            },
+            block: false,
+        };
+        for alt in [false, true] {
+            let mut plain = terminal(20, 4);
+            let mut packed = terminal(20, 4);
+            for term in [&mut plain, &mut packed] {
+                term.advance(output.as_bytes());
+            }
+            for (cols, rows) in [
+                (13, 4),
+                (14, 9),
+                (80, 3),
+                (7, 5),
+                (33, 20),
+                (20, 4),
+                (200, 2),
+            ] {
+                packed.pack();
+                for term in [&mut plain, &mut packed] {
+                    if alt {
+                        term.advance(b"\x1b[?1049h\x1b[Heditor");
+                    }
+                    term.resize(GridSize {
+                        cols,
+                        rows,
+                        ..term.size()
+                    });
+                    if alt {
+                        assert!(term.screen().starts_with("editor"));
+                        term.advance(b"\x1b[?1049l");
+                    }
+                }
+                let what = format!("{cols}x{rows} {alt}");
+                assert!(cols == 200 || !packed.packed.is_empty(), "{what}");
+                assert_eq!(plain.history(), packed.history(), "{what}");
+                for line in 0..plain.history() + usize::from(rows) {
+                    let [a, b] = [&plain, &packed].map(|term| {
+                        let line = term.cells(line);
+                        line.iter()
+                            .map(|cell| (cell.c, cell.flags, cell.bg))
+                            .collect::<Vec<_>>()
+                    });
+                    assert_eq!(a, b, "{what} line {line}");
+                }
+                assert_eq!(plain.text(all), packed.text(all), "{what}");
+                assert_eq!(plain.frame(0).cursor, packed.frame(0).cursor, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_lines_on_screen_stay_there_when_the_size_changes() {
+        let mut term = terminal(20, 4);
+        let long = "x".repeat(50);
+        let output: String = (0..500)
+            .map(|i| format!("line {i}\r\n{long}\r\n"))
+            .collect();
+        term.advance(output.as_bytes());
+        term.pack();
+        // Every other line takes three rows.
+        term.scroll(ScrollTo::Delta(-1));
+        let delta = term.history() - 4 * 100;
+        term.scroll(ScrollTo::Delta(delta as i32));
+        for (cols, rows) in [(20, 4), (20, 8), (11, 5), (90, 6), (20, 4)] {
+            term.resize(GridSize {
+                cols,
+                rows,
+                ..term.size()
+            });
+            assert!(term.above > 0, "{cols}x{rows}");
+            let frame = term.frame(0);
+            assert_eq!(frame.changed.len(), usize::from(rows));
+            assert_eq!(text(&frame.changed[0].1), "line 100", "{cols}x{rows}");
+        }
+    }
+
+    #[test]
     fn packed_lines_look_the_same_when_scrolled_to() {
         let prompt = "\x1b]133;D;1\x07\x1b]133;A\x07$ \x1b]133;C\x07\r\n";
         let output = format!("{prompt}\x1b[31m한글 abcdefghij\x1b[m\r\nmore\r\n").repeat(9);
@@ -1571,6 +1694,9 @@ mod tests {
                 cols: 7,
                 ..term.size()
             });
+        }
+        for term in [&mut plain, &mut packed] {
+            term.scroll(ScrollTo::Bottom);
         }
         check(&mut plain, &mut packed, "resized");
         packed.pack();

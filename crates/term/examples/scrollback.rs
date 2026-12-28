@@ -55,4 +55,13 @@ fn main() {
     let start = Instant::now();
     terminals[0].scroll(ScrollTo::Line(0));
     println!("scrolled to the top in {:?}: {}", start.elapsed(), memory());
+    for cols in [cols - 1, cols + 1] {
+        let start = Instant::now();
+        terminals[0].resize(GridSize {
+            cols: cols as u16,
+            rows: 24,
+            cell_px: (8, 16),
+        });
+        println!("{cols} columns in {:?}: {}", start.elapsed(), memory());
+    }
 }
