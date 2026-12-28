@@ -650,8 +650,8 @@ fn read_loop(output: &Output, mut reader: Box<dyn Read + Send>, wait_for_output:
 fn parse_loop(mux: &Arc<Mux>, pane: &Weak<Pane>, output: &Output) {
     let mut bytes = Vec::new();
     let mut sync_timer: Option<thread::JoinHandle<()>> = None;
-    // shortcut: scrolling up or resizing unpacks the scrollback until the next output. Upgrade by
-    // waking this loop if panes left scrolled up turn out to matter.
+    // shortcut: resizing unpacks the scrollback until the next output. Upgrade by wrapping the packed
+    // lines anew without the grid.
     let mut pack_at: Option<Instant> = None;
     let mut last_output = Instant::now();
     let mut check_at = last_output + QUIET_PROCESS_CHECK;

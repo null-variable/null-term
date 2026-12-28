@@ -18,6 +18,7 @@ use alacritty_terminal::{
         Config, TermDamage, TermMode,
         cell::{Cell, CellExtra, Flags, Hyperlink},
         color::Colors,
+        test::TermSize,
     },
     vte::ansi::{
         Color as VtColor, CursorShape as VtCursorShape, CursorStyle, Handler, NamedColor,
@@ -32,7 +33,9 @@ use packed::PackedRow;
 use search::SearchText;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, VecDeque},
+    ops::RangeInclusive,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -178,6 +181,8 @@ pub struct Terminal {
     scrollback: usize,
     /// The oldest scrollback lines, which the grid no longer holds.
     packed: VecDeque<PackedRow>,
+    /// How many packed lines the user has scrolled up, beyond all lines of the grid.
+    above: usize,
     /// Sits in the first cell of the line after the packed ones. The grid does not report that a
     /// program cleared the scrollback, but the cell is gone then.
     marker: Arc<CellExtra>,
@@ -212,6 +217,7 @@ impl Terminal {
             row_versions: vec![1; size.rows as usize],
             scrollback,
             packed: VecDeque::new(),
+            above: 0,
             marker: Arc::default(),
             tail: Vec::new(),
             theme: None,
@@ -236,21 +242,22 @@ impl Terminal {
         self.stamp_damage();
     }
 
-    /// Moves the scrollback into a compact form, unless it is on screen. Packing a line takes about
+    /// Moves the scrollback into a compact form. Packing a line takes about
     /// as long as parsing it, so call this now and then rather than for all output.
     pub fn pack(&mut self) {
-        let hidden = self.is_alt_screen() || self.term.grid().display_offset() != 0;
         let history = self.term.grid().history_size();
         // One line stays behind to carry the marker.
-        if hidden || history < 2 {
+        if self.is_alt_screen() || history < 2 {
             return;
         }
+        let offset = self.offset();
         let grid = self.term.grid_mut();
         let lines = -(history as i32)..-1;
         self.packed
             .extend(lines.map(|line| PackedRow::new(&grid[Line(line)])));
         grid.update_history(1);
         grid.update_history(self.scrollback);
+        self.above = offset - grid.display_offset();
         self.mark_top();
     }
 
@@ -285,6 +292,7 @@ impl Terminal {
             row.unpack(&mut grid[Line(line)]);
         }
         grid.update_history(self.scrollback);
+        grid.scroll_display(Scroll::Delta(std::mem::take(&mut self.above) as i32));
         if let Some(alt) = alt {
             self.term.swap_alt();
             *self.term.grid_mut() = alt;
@@ -306,6 +314,11 @@ impl Terminal {
         } else {
             self.packed = VecDeque::new();
         }
+        if self.above > self.packed.len() {
+            self.above = self.packed.len();
+            // Callers stamp the damage next, which raises the version to this one.
+            self.row_versions.fill(self.version + 1);
+        }
     }
 
     fn is_alt_screen(&self) -> bool {
@@ -320,6 +333,12 @@ impl Terminal {
             self.packed.len()
         };
         self.term.grid().history_size() + packed
+    }
+
+    /// How many lines the user has scrolled up.
+    fn offset(&self) -> usize {
+        let above = if self.is_alt_screen() { 0 } else { self.above };
+        self.term.grid().display_offset() + above
     }
 
     pub fn size(&self) -> GridSize {
@@ -733,7 +752,7 @@ impl Terminal {
         if self.is_alt_screen() || self.running.is_some() {
             return String::new();
         }
-        let offset = self.term.grid().display_offset();
+        let offset = self.offset();
         let command = if offset == 0 {
             let mut commands = self.commands.values().rev();
             commands.find(|command| !command.text.is_empty())
@@ -741,7 +760,7 @@ impl Terminal {
             let top = self.history() - offset;
             let line = self.prompts().into_iter().map(|(first, _)| first);
             let line = line.take_while(|line| *line <= top).last();
-            line.and_then(|line| osc::find_prompt(&self.cells(line)))
+            line.and_then(|line| osc::find_prompt(self.cells(line).iter()))
                 .and_then(|prompt| self.commands.get(&prompt.id().parse().ok()?))
         };
         command.map_or_else(String::new, |command| command.text.clone())
@@ -766,7 +785,7 @@ impl Terminal {
         let prompt = osc::prompt(number.checked_sub(1)?);
         let prompts = self.prompts();
         let is_wanted = |(first, _): &(usize, usize)| {
-            osc::find_prompt(&self.cells(*first)).as_ref() == Some(&prompt)
+            osc::find_prompt(self.cells(*first).iter()).as_ref() == Some(&prompt)
         };
         let index = prompts.iter().position(is_wanted)?;
         Some(self.output_below(&prompts, index))
@@ -799,7 +818,7 @@ impl Terminal {
         if self.is_alt_screen() {
             return String::new();
         }
-        let offset = self.term.grid().display_offset();
+        let offset = self.offset();
         let top = self.history() - offset;
         let prompts = self.prompts();
         for (index, (first, _)) in prompts.iter().enumerate().rev() {
@@ -846,13 +865,27 @@ impl Terminal {
     }
 
     /// The cells of a line, counted like those of a `TextPoint`.
-    fn cells(&self, line: usize) -> Vec<Cell> {
+    fn cells(&self, line: usize) -> Cow<'_, [Cell]> {
         let grid = self.term.grid();
         let packed = self.history() - grid.history_size();
         match line.checked_sub(packed) {
-            Some(line) => grid[Line(line as i32 - grid.history_size() as i32)][..].to_vec(),
-            None => self.packed[line].cells().collect(),
+            Some(line) => grid[Line(line as i32 - grid.history_size() as i32)][..].into(),
+            None => {
+                let mut cells: Vec<_> = self.packed[line].cells().collect();
+                cells.resize(self.size.cols as usize, Cell::default());
+                cells.into()
+            }
         }
+    }
+
+    /// A terminal with nothing but these lines on its screen.
+    fn copy_lines(&self, lines: RangeInclusive<usize>) -> Term<Listener> {
+        let size = TermSize::new(self.size.cols as usize, lines.clone().count());
+        let mut term = Term::new(options(0), &size, Listener::default());
+        for (row, line) in (0..).zip(lines) {
+            term.grid_mut()[Line(row)][..].clone_from_slice(&self.cells(line));
+        }
+        term
     }
 
     /// When a synchronized update (mode 2026) must be shown even if the program never ends it.
@@ -884,7 +917,7 @@ impl Terminal {
             ScrollTo::Delta(lines) => Some(lines),
             ScrollTo::Line(line) => {
                 let rows = i64::from(self.size.rows);
-                let offset = self.term.grid().display_offset() as i64;
+                let offset = self.offset() as i64;
                 let row = i64::from(line) - self.history() as i64 + offset;
                 if (0..rows).contains(&row) {
                     return;
@@ -892,7 +925,7 @@ impl Terminal {
                 Some((rows / 2 - row).clamp(i32::MIN.into(), i32::MAX.into()) as i32)
             }
             ScrollTo::Prompt(dir) => {
-                let top = self.history() - self.term.grid().display_offset();
+                let top = self.history() - self.offset();
                 let mut prompts = self.prompts().into_iter().map(|(first, _)| first);
                 let line = match dir {
                     SearchDir::Backward => prompts.rfind(|line| *line < top),
@@ -904,12 +937,20 @@ impl Terminal {
                 line.map(|line| top as i32 - line as i32)
             }
         };
-        if matches!(delta, Some(1..)) && !self.is_alt_screen() {
-            self.unpack();
+        let offset = delta.map_or(0, |delta| {
+            let offset = self.offset() as i64 + i64::from(delta);
+            offset.clamp(0, self.history() as i64) as usize
+        });
+        let grid = self.term.grid();
+        let in_grid = offset.min(grid.history_size());
+        let delta = in_grid as i32 - grid.display_offset() as i32;
+        self.term.scroll_display(Scroll::Delta(delta));
+        if !self.is_alt_screen() && self.above != offset - in_grid {
+            self.above = offset - in_grid;
+            self.stamp_all();
+        } else {
+            self.stamp_damage();
         }
-        self.term
-            .scroll_display(delta.map_or(Scroll::Bottom, Scroll::Delta));
-        self.stamp_damage();
     }
 
     /// Copies the text to search, scrollback included.
@@ -931,7 +972,7 @@ impl Terminal {
 
     /// The web or mail link at a cell.
     pub fn link(&self, at: TextPoint) -> Option<mux_protocol::Link> {
-        let row = |line| self.cells(line);
+        let row = |line| self.cells(line).into_owned();
         let end = self.history() + self.size.rows as usize;
         let line = at.line as usize;
         if line >= end {
@@ -959,26 +1000,32 @@ impl Terminal {
     /// Lines the terminal wrapped itself are joined again.
     pub fn text(&mut self, range: TextRange) -> String {
         let history = self.history();
-        if (range.start.line as usize) < history - self.term.grid().history_size() {
-            self.unpack();
-        }
         let last_line = history + self.size.rows as usize - 1;
-        if range.start.line as usize > last_line {
+        let first = range.start.line as usize;
+        let last = last_line.min(range.end.line as usize);
+        if first > last {
             return String::new();
         }
+        let copy;
+        let (term, top) = if first < history - self.term.grid().history_size() {
+            copy = self.copy_lines(first..=last);
+            (&copy, first)
+        } else {
+            (&self.term, history)
+        };
         let point = |at: TextPoint| {
-            let line = (at.line as usize).min(last_line) as i32 - history as i32;
+            let line = (at.line as usize).min(last_line) as i32 - top as i32;
             Point::new(Line(line), Column(at.col.min(self.size.cols - 1) as usize))
         };
         let (start, end) = (point(range.start), point(range.end));
         let text = |start: Point, mut end: Point| {
             // For the blank left when a double-width character wraps, `bounds_to_string` would add
             // a character from the line above.
-            let last = &self.term.grid()[end];
+            let last = &term.grid()[end];
             if last.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                 end.column -= 1;
             }
-            self.term.bounds_to_string(start, end)
+            term.bounds_to_string(start, end)
         };
         if !range.block {
             return text(start, end);
@@ -1033,7 +1080,6 @@ impl Terminal {
             .filter(|(_, version)| **version > since)
             .map(|(row, _)| (row as u16, self.row(row)))
             .collect();
-        let grid = self.term.grid();
         Frame {
             version: self.version,
             cols: self.size.cols,
@@ -1042,7 +1088,7 @@ impl Terminal {
             cursor: self.cursor(),
             modes: self.modes(),
             scroll: ScrollInfo {
-                offset: grid.display_offset() as u32,
+                offset: self.offset() as u32,
                 history: self.history() as u32,
             },
         }
@@ -1063,7 +1109,7 @@ impl Terminal {
         };
         let grid = self.term.grid();
         let point = grid.cursor.point;
-        let row = point.line.0 + grid.display_offset() as i32;
+        let row = point.line.0 + self.offset() as i32;
         (row < self.size.rows as i32).then_some(Cursor {
             row: row as u16,
             col: point.column.0 as u16,
@@ -1073,13 +1119,13 @@ impl Terminal {
     }
 
     fn row(&self, row: usize) -> Row {
-        let grid = self.term.grid();
-        let line = &grid[Line(row as i32 - grid.display_offset() as i32)];
+        let number = self.history() - self.offset() + row;
+        let line = self.cells(number);
         let colors = self.term.colors();
         let mut runs: Vec<Run> = Vec::new();
         let mut images = Vec::new();
         for col in 0..self.size.cols as usize {
-            let cell = &line[Column(col)];
+            let cell = &line[col];
             let slice = cell.hyperlink();
             let slice = slice.and_then(|link| graphics::slice(&link, col as u16));
             images.extend(slice.filter(|slice| self.graphics.image(slice.key).is_some()));
@@ -1125,8 +1171,8 @@ impl Terminal {
                 runs.pop();
             }
         }
-        let command = self.command_end(row as i32 - grid.display_offset() as i32);
-        let last = line[..].last().map_or(Flags::empty(), |cell| cell.flags);
+        let command = self.command_end(number);
+        let last = line.last().map_or(Flags::empty(), |cell| cell.flags);
         let blank = u16::from(last.contains(Flags::LEADING_WIDE_CHAR_SPACER));
         let wraps = last.contains(Flags::WRAPLINE);
         Row {
@@ -1137,17 +1183,16 @@ impl Terminal {
         }
     }
 
-    /// How the command typed on a line of the grid ended.
-    fn command_end(&self, line: i32) -> Option<CommandEnd> {
+    /// How the command typed on a line ended.
+    fn command_end(&self, line: usize) -> Option<CommandEnd> {
         if self.commands.is_empty() {
             return None;
         }
-        let grid = self.term.grid();
-        let prompt = |line| osc::find_prompt(&grid[Line(line)][..]);
+        let prompt = |line| osc::find_prompt(self.cells(line).iter());
         let here = prompt(line)?;
         let id = here.id().parse().ok()?;
         let (exit_code, duration) = self.commands.get(&id)?.end?;
-        let has_above = line > -(grid.history_size() as i32);
+        let has_above = line > 0;
         Some(CommandEnd {
             exit_code,
             duration_ms: duration.as_millis() as u64,
@@ -1158,11 +1203,15 @@ impl Terminal {
 
     fn stamp_damage(&mut self) {
         let version = self.version + 1;
+        // The grid does not know about the packed lines on screen.
+        let above = self.offset() - self.term.grid().display_offset();
         match self.term.damage() {
             TermDamage::Full => self.row_versions.fill(version),
             TermDamage::Partial(lines) => {
                 for line in lines {
-                    self.row_versions[line.line] = version;
+                    if let Some(row) = self.row_versions.get_mut(line.line + above) {
+                        *row = version;
+                    }
                 }
             }
         }
@@ -1440,6 +1489,95 @@ mod tests {
         });
         assert_eq!(term.frame(frame.version).changed.len(), 3);
         assert_eq!(term.size().cols, 2);
+    }
+
+    #[test]
+    fn output_below_packed_lines_on_screen_changes_its_own_row() {
+        let mut term = terminal(10, 6);
+        term.advance("line\r\n".repeat(20).as_bytes());
+        term.advance(b"\x1b[H");
+        term.pack();
+        term.scroll(ScrollTo::Delta(3));
+        assert_eq!(term.above, 2);
+        term.advance(b"a");
+        let since = term.version;
+        term.advance(b"b");
+        let changed = term.frame(since).changed;
+        let row = changed.iter().find(|(row, _)| *row == 3);
+        assert_eq!(text(&row.expect("the row of the output").1), "abne");
+    }
+
+    #[test]
+    fn packed_lines_look_the_same_when_scrolled_to() {
+        let prompt = "\x1b]133;D;1\x07\x1b]133;A\x07$ \x1b]133;C\x07\r\n";
+        let output = format!("{prompt}\x1b[31m한글 abcdefghij\x1b[m\r\nmore\r\n").repeat(9);
+        let [mut plain, mut packed] = [false, true].map(|packs| {
+            let mut term = terminal(10, 3);
+            term.set_scrollback(30);
+            term.advance(output.as_bytes());
+            if packs {
+                term.pack();
+            }
+            term
+        });
+        let check = |plain: &mut Terminal, packed: &mut Terminal, what: &str| {
+            let look = |term: &Terminal| Frame {
+                version: 0,
+                ..term.frame(0)
+            };
+            assert_eq!(look(plain), look(packed), "{what}");
+            assert_eq!(plain.command(), packed.command(), "{what}");
+            let range = TextRange {
+                start: TextPoint { line: 2, col: 1 },
+                end: TextPoint { line: 20, col: 5 },
+                block: false,
+            };
+            assert_eq!(plain.text(range), packed.text(range), "{what}");
+        };
+        for delta in [1, 4, 1000, -3, 2, -1000, 12] {
+            let since = packed.version;
+            for term in [&mut plain, &mut packed] {
+                term.scroll(ScrollTo::Delta(delta));
+            }
+            assert_eq!(packed.frame(since).changed.len(), 3, "{delta}");
+            check(&mut plain, &mut packed, &format!("scrolled by {delta}"));
+        }
+        assert!(!packed.packed.is_empty());
+        // The view stays where it is, until its lines are gone.
+        for step in 0..30 {
+            for term in [&mut plain, &mut packed] {
+                term.advance(b"new\r\n");
+            }
+            check(&mut plain, &mut packed, &format!("output {step}"));
+            if step % 7 == 3 {
+                packed.pack();
+                check(&mut plain, &mut packed, &format!("packed {step}"));
+            }
+        }
+        packed.pack();
+        for term in [&mut plain, &mut packed] {
+            term.scroll(ScrollTo::Delta(20));
+            term.advance(b"\x1b[?1049h");
+        }
+        check(&mut plain, &mut packed, "alternate screen");
+        for term in [&mut plain, &mut packed] {
+            term.advance(b"\x1b[?1049l");
+        }
+        check(&mut plain, &mut packed, "back");
+        let mut restored = Terminal::restore(&packed.save()).unwrap();
+        check(&mut plain, &mut restored, "restored");
+        for term in [&mut plain, &mut packed] {
+            term.resize(GridSize {
+                cols: 7,
+                ..term.size()
+            });
+        }
+        check(&mut plain, &mut packed, "resized");
+        packed.pack();
+        for term in [&mut plain, &mut packed] {
+            term.advance(b"\x1b[3J");
+        }
+        check(&mut plain, &mut packed, "cleared");
     }
 
     #[test]

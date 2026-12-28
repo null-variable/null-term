@@ -91,6 +91,7 @@ struct Saved {
     graphics: Graphics,
     unfinished: Vec<u8>,
     packed: VecDeque<PackedRow>,
+    above: usize,
     primary: Screen,
     alternate: Option<Screen>,
     /// The bits of `TermMode`.
@@ -222,6 +223,7 @@ impl Terminal {
             osc: std::mem::take(&mut self.osc),
             graphics: std::mem::take(&mut self.graphics),
             packed: std::mem::take(&mut self.packed),
+            above: self.above,
             primary,
             alternate: alternate.as_ref().map(Screen::new),
             modes,
@@ -329,6 +331,7 @@ impl Terminal {
         // All of the above moves the cursor.
         *term.grid_mut() = saved.primary.restore();
         terminal.packed = saved.packed;
+        terminal.above = saved.above.min(terminal.packed.len());
         if !terminal.packed.is_empty() {
             terminal.mark_top();
         }

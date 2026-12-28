@@ -51,5 +51,8 @@ fn main() {
     }
     let start = Instant::now();
     terminals[0].scroll(ScrollTo::Delta(1));
-    println!("unpacked in {:?}: {}", start.elapsed(), memory());
+    println!("scrolled in {:?}: {}", start.elapsed(), memory());
+    let start = Instant::now();
+    terminals[0].scroll(ScrollTo::Line(0));
+    println!("scrolled to the top in {:?}: {}", start.elapsed(), memory());
 }
