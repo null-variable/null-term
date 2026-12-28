@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -64,3 +65,8 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Version 0.3.0 with one change, marked "Changed by null-term" in `src/wgpu_context.rs`. Remove it once
+# https://github.com/zed-industries/gpui/issues/192 is fixed in a release.
+[patch.crates-io]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

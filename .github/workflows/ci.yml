@@ -69,6 +69,21 @@ jobs:
       - run: packaging/linux/package.sh
       - run: sudo apt-get install -y ./target/linux/*.deb
       - run: APPIMAGE_EXTRACT_AND_RUN=1 ./target/linux/*.AppImage config schema > /dev/null
+      # The software Vulkan driver of this system leaves the window black, see `Cargo.toml`.
+      - name: The window is not black
+        run: |
+          sudo apt-get install -y xvfb imagemagick mesa-vulkan-drivers libgl1-mesa-dri libegl1
+          Xvfb :9 -screen 0 1200x800x24 &
+          export DISPLAY=:9 APPIMAGE_EXTRACT_AND_RUN=1
+          sleep 3
+          ./target/linux/*.AppImage &
+          for _ in $(seq 30); do
+            sleep 2
+            colors=$(import -window root png:- | identify -format %k -)
+            echo "$colors colors"
+            if [ "$colors" -gt 100 ]; then exit 0; fi
+          done
+          exit 1
 
   headless:
     if: github.event_name == 'push'
