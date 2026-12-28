@@ -5,7 +5,10 @@ use super::{
     ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, Workspace, status_menu::Menu,
 };
 use crate::{
-    chrome::{Shades, aside, badge, button, dot, section, side_item, text},
+    chrome::{
+        FLOATING_RADIUS, RADIUS, SIDE_ITEM, Shades, aside, badge, button, dot, section, side_item,
+        text,
+    },
     file_panel::folder_panel,
     palette::{matches, shortcut},
     settings, teleport,
@@ -58,7 +61,7 @@ impl Workspace {
                     .aria_label("Right Sidebar")
                     .debug_selector(|| "toggle-panel".into())
                     .px(px(7.))
-                    .rounded(px(5.))
+                    .rounded(px(RADIUS))
                     .cursor_pointer()
                     .hover(move |button| button.bg(raised))
                     .on_click(move |_, window, cx| {
@@ -119,7 +122,7 @@ impl Workspace {
                         .flex_none()
                         .h(px(34.))
                         .px(px(6.))
-                        .bg(shades.panel)
+                        .bg(shades.bar)
                         .border_l_1()
                         .border_b_1()
                         .border_color(shades.border)
@@ -176,6 +179,11 @@ impl Workspace {
                 .aria_label("Close Session")
                 .debug_selector(move || format!("close-tab-{index}"))
                 .flex_none()
+                .when(!is_active, |close| {
+                    close
+                        .opacity(0.)
+                        .group_hover(SIDE_ITEM, |close| close.opacity(1.))
+                })
                 .hover(move |close| close.text_color(accent))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close(all.clone(), window, cx);
@@ -322,7 +330,15 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label("Edit Host")
                 .debug_selector(move || format!("edit-host-{index}"))
-                .flex_none()
+                // In the place of the kind.
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(16.))
+                .flex()
+                .items_center()
+                .opacity(0.)
+                .group_hover(SIDE_ITEM, |button| button.opacity(1.))
                 .hover(move |button| button.text_color(accent))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // The row would connect.
@@ -338,7 +354,7 @@ impl Workspace {
                         .min_w_0()
                         .truncate(),
                 )
-                .child(aside(kind, kind_color))
+                .child(aside(kind, kind_color).group_hover(SIDE_ITEM, |kind| kind.opacity(0.)))
                 .child(edit)
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(connect.boxed_clone(), cx);
@@ -355,7 +371,7 @@ impl Workspace {
                 .mx(px(14.))
                 .my(px(4.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(RADIUS))
                 .border_1()
                 .border_color(shades.border)
                 .bg(shades.background)
@@ -452,7 +468,7 @@ impl Workspace {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .py(px(4.))
-            .bg(shades.panel)
+            .bg(shades.bar)
             .border_r_1()
             .border_color(shades.border)
             .overflow_y_scroll()
@@ -877,7 +893,7 @@ impl Workspace {
                         .gap(px(10.))
                         .px(px(14.))
                         .py(px(8.))
-                        .rounded(px(8.))
+                        .rounded(px(FLOATING_RADIUS))
                         .border_1()
                         .border_color(shades.yellow.opacity(0.45))
                         .bg(shades.raised)
@@ -927,7 +943,9 @@ pub(super) fn pane_header(
         .h(px(super::PANE_TITLE_HEIGHT))
         .px(px(12.))
         .overflow_hidden()
-        .bg(shades.bar)
+        .bg(shades.background)
+        .border_b_1()
+        .border_color(shades.border)
         .child(dot(color))
         .child(
             // The directory gives way first.
@@ -982,7 +1000,7 @@ pub(super) fn command_box(shades: &Shades, window: &Window, cx: &App) -> impl In
         .my(px(6.))
         .px(px(12.))
         .overflow_hidden()
-        .rounded(px(7.))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(shades.border)
         .bg(shades.background)

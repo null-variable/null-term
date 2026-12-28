@@ -1,7 +1,7 @@
 //! Asks for an SSH or FTP connection to save in the settings.
 
 use crate::{
-    chrome::{Shades, button, dialog, field, main_button, over_window, text},
+    chrome::{RADIUS, Shades, button, dialog, field, main_button, over_window, text},
     password, settings,
 };
 use config::{Host, HostKind};
@@ -300,7 +300,7 @@ fn check_box(
                 .items_center()
                 .justify_center()
                 .size(px(16.))
-                .rounded(px(4.))
+                .rounded(px(RADIUS))
                 .border_1()
                 .border_color(shades.border)
                 .bg(shades.background),

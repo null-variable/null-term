@@ -107,7 +107,7 @@ impl Render for FindBar {
             .gap_2()
             .px_2()
             .py_1()
-            .rounded(px(4.))
+            .rounded(px(3.))
             .border_1()
             .border_color(rgb(colors.selection))
             .bg(rgb(colors.background))

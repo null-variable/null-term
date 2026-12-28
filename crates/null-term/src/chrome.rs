@@ -7,6 +7,11 @@ use gpui::{
     relative, rgb,
 };
 
+/// The corners of buttons, fields and cards.
+pub const RADIUS: f32 = 3.;
+/// The corners of what lies over the window, like dialogs.
+pub const FLOATING_RADIUS: f32 = 5.;
+
 /// Tells that a part of the design does nothing yet. Has the name of the feature.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -16,8 +21,9 @@ pub struct NotReady(pub SharedString);
 #[derive(Clone, Copy)]
 pub struct Shades {
     pub background: Hsla,
-    /// Behind the title bar, the status bar and pane headers.
+    /// Behind the title bar, the status bar and the sidebars, which look like one piece.
     pub bar: Hsla,
+    /// Behind what lies over the window.
     pub panel: Hsla,
     /// Behind cards, buttons and what is selected.
     pub raised: Hsla,
@@ -40,7 +46,7 @@ impl Shades {
             background: color(colors.background),
             bar: color(colors.tab_bar),
             panel: lifted(0.02),
-            raised: lifted(0.055),
+            raised: lifted(0.085),
             border: color(colors.border),
             foreground: color(colors.foreground),
             muted: color(colors.muted),
@@ -72,17 +78,17 @@ pub fn text(size: f32, color: Hsla, text: impl Into<SharedString>) -> Div {
 }
 
 pub fn dot(color: Hsla) -> Div {
-    div().flex_none().size(px(7.)).rounded_full().bg(color)
+    div().flex_none().size(px(6.)).rounded_full().bg(color)
 }
 
 pub fn badge(label: impl Into<SharedString>, color: Hsla) -> Div {
     text(11., color, label)
         .flex_none()
-        .px(px(8.))
+        .px(px(6.))
         .py(px(1.))
-        .rounded(px(10.))
-        .bg(color.opacity(0.15))
-        .font_weight(FontWeight::SEMIBOLD)
+        .rounded(px(RADIUS))
+        .bg(color.opacity(0.12))
+        .font_weight(FontWeight::MEDIUM)
 }
 
 pub fn button(
@@ -99,10 +105,9 @@ pub fn button(
         .flex_none()
         .px(px(12.))
         .py(px(5.))
-        .rounded(px(6.))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(shades.border)
-        .bg(shades.raised)
         .cursor_pointer()
         .hover(move |button| button.border_color(accent))
 }
@@ -116,7 +121,7 @@ pub fn main_button(
         .bg(shades.accent)
         .border_color(shades.accent)
         .text_color(shades.background)
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
 }
 
 pub fn card(shades: &Shades) -> Div {
@@ -125,7 +130,7 @@ pub fn card(shades: &Shades) -> Div {
         .flex_col()
         .px(px(12.))
         .py(px(10.))
-        .rounded(px(8.))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(shades.border)
         .bg(shades.raised)
@@ -144,7 +149,7 @@ pub fn field(label: &'static str, input: impl IntoElement, shades: &Shades) -> D
                 .min_w_0()
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(RADIUS))
                 .border_1()
                 .border_color(shades.border)
                 .bg(shades.background)
@@ -161,11 +166,11 @@ pub fn dialog(name: &'static str, shades: &Shades) -> Div {
         .flex_col()
         .gap(px(10.))
         .p(px(16.))
-        .rounded(px(10.))
+        .rounded(px(FLOATING_RADIUS))
         .border_1()
         .border_color(shades.border)
         .bg(shades.panel)
-        .shadow_2xl()
+        .shadow_lg()
         .text_color(shades.foreground)
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
@@ -186,13 +191,16 @@ pub fn over_window(dialog: impl IntoElement) -> Div {
 }
 
 pub fn section(title: &str, shades: &Shades) -> Div {
-    text(10.5, shades.dim, title.to_uppercase())
+    text(11., shades.muted, title.to_owned())
         .flex_none()
         .px(px(16.))
         .pt(px(12.))
         .pb(px(6.))
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::MEDIUM)
 }
+
+/// The group of a row of the sidebar, for parts that only show under the mouse.
+pub const SIDE_ITEM: &str = "side-item";
 
 /// A row of the sidebar.
 ///
@@ -210,6 +218,7 @@ pub fn side_item(
         .role(Role::Button)
         .aria_label(name)
         .aria_selected(selected)
+        .group(SIDE_ITEM)
         .relative()
         .flex()
         .flex_none()
@@ -243,7 +252,7 @@ pub fn right_panel(width: f32, shades: &Shades) -> Div {
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .bg(shades.panel)
+        .bg(shades.bar)
         .border_l_1()
         .border_color(shades.border)
         .text_size(px(12.5))

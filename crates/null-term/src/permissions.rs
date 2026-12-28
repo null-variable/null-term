@@ -1,7 +1,7 @@
 //! What agents wait for the user to allow. The mux decides what happens without an answer.
 
 use crate::{
-    chrome::{Shades, badge, button, card, main_button, text},
+    chrome::{RADIUS, Shades, badge, button, card, main_button, text},
     notifications,
 };
 use gpui::{
@@ -182,7 +182,7 @@ pub fn request_card(
                 .overflow_y_scroll()
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(RADIUS))
                 .border_1()
                 .border_color(shades.border)
                 .bg(shades.background)

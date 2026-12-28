@@ -6,7 +6,9 @@ mod review;
 use self::review::Review;
 use crate::{
     chats::{self, Chats},
-    chrome::{Shades, aside, button, card, dot, main_button, panel_header, right_panel, text},
+    chrome::{
+        RADIUS, Shades, aside, button, card, dot, main_button, panel_header, right_panel, text,
+    },
     settings,
     workspace::short_path,
 };
@@ -433,7 +435,7 @@ impl AgentPanel {
                         .debug_selector(|| "agent-attached-text".into())
                         .px(px(8.))
                         .py(px(6.))
-                        .rounded(px(6.))
+                        .rounded(px(RADIUS))
                         .border_1()
                         .border_color(shades.border)
                         .bg(shades.background)
@@ -496,7 +498,7 @@ impl AgentPanel {
             .min_w_0()
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(6.))
+            .rounded(px(RADIUS))
             .border_1()
             .border_color(shades.border)
             .bg(shades.background)

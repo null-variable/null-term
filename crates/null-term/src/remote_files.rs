@@ -1,7 +1,7 @@
 //! The File Panel for a host. The mux holds the connection and copies the files.
 
 use crate::{
-    chrome::{Shades, button, main_button, panel_header, right_panel, text},
+    chrome::{RADIUS, Shades, button, main_button, panel_header, right_panel, text},
     file_panel::{Folder, WIDTH, read_folder, size_text},
     host_key::{self, HostKey},
     password, remote, settings,
@@ -113,7 +113,7 @@ impl Render for DragLabel {
         text(12.5, shades.foreground, self.0.clone())
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(6.))
+            .rounded(px(RADIUS))
             .bg(shades.raised)
     }
 }
@@ -491,7 +491,7 @@ impl RemoteFiles {
             .mx(px(14.))
             .my(px(8.))
             .p(px(10.))
-            .rounded(px(6.))
+            .rounded(px(RADIUS))
             .bg(shades.raised);
         let server = &key.server;
         let fingerprint = line(shades.foreground, key.fingerprint.clone());
@@ -1745,7 +1745,7 @@ impl Render for RemoteFiles {
                 .mx(px(14.))
                 .my(px(8.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(RADIUS))
                 .border_1()
                 .border_color(shades.accent)
                 .bg(shades.background)

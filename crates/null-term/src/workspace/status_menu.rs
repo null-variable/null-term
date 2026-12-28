@@ -2,7 +2,7 @@
 
 use super::{Workspace, bars::STATUS_BAR_HEIGHT};
 use crate::{
-    chrome::{Shades, aside, button, main_button, section, side_item},
+    chrome::{FLOATING_RADIUS, Shades, aside, button, main_button, section, side_item},
     settings,
 };
 use gpui::{
@@ -167,7 +167,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .pb(px(6.))
-            .rounded(px(8.))
+            .rounded(px(FLOATING_RADIUS))
             .border_1()
             .border_color(shades.border)
             .bg(shades.panel)

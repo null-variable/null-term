@@ -8,7 +8,7 @@ pub use bars::short_path;
 
 use crate::{
     agent_panel::{AgentPanel, LeavePanel, ResumeInTerminal},
-    chrome::{NotReady, Shades, button, card, main_button, text},
+    chrome::{NotReady, RADIUS, Shades, button, card, main_button, text},
     file_panel::{Folder, read_folder},
     host_form::{HostForm, HostFormEvent},
     mcp, notifications,
@@ -1451,7 +1451,7 @@ impl Workspace {
         let hotkey = settings::quick_terminal(cx).hotkey;
         let key = text(10.5, shades.muted, hotkey)
             .px(px(5.))
-            .rounded(px(4.))
+            .rounded(px(RADIUS))
             .border_1()
             .border_color(shades.border);
         let title = self.tabs.active().map(|tab| self.title(tab, cx));

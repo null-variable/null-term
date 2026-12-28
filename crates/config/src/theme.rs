@@ -236,7 +236,7 @@ fn colors(chain: &[ThemeFile]) -> Colors {
     let foreground = terminal(|colors| colors.foreground);
     let background = terminal(|colors| colors.background);
     let is_light = luma(background) > luma(foreground);
-    let shade = if is_light { 0.06 } else { 0.25 };
+    let shade = if is_light { 0.03 } else { 0.2 };
     Colors {
         saturation: 1.,
         foreground,

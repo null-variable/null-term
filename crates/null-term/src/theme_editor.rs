@@ -1,7 +1,7 @@
 //! Edits the theme in use. Every pane shows the changes at once, but only saving keeps them.
 
 use crate::{
-    chrome::{Shades, badge, button, main_button, text},
+    chrome::{RADIUS, Shades, badge, button, main_button, text},
     eyedropper,
     settings::{self, Settings},
 };
@@ -270,7 +270,7 @@ impl ThemeEditor {
             .debug_selector(move || name)
             .w(px(46.))
             .h(px(30.))
-            .rounded(px(5.))
+            .rounded(px(RADIUS))
             .border_1()
             .border_color(shades.border)
             .bg(rgb(slot.of(colors)))
@@ -328,7 +328,7 @@ impl ThemeEditor {
             .border_color(rgb(0xffffff));
         let shade = div()
             .w(px(150.))
-            .rounded(px(6.))
+            .rounded(px(RADIUS))
             .bg(linear_gradient(
                 90.,
                 linear_color_stop(rgb(0xffffff), 0.),
@@ -351,7 +351,7 @@ impl ThemeEditor {
             .bg(rgb(0xffffff));
         let hues = div()
             .w(px(14.))
-            .rounded(px(4.))
+            .rounded(px(RADIUS))
             .children((0..6).map(|index| {
                 div().h(px(PICKER_HEIGHT / 6.)).bg(linear_gradient(
                     180.,
@@ -368,14 +368,14 @@ impl ThemeEditor {
             .gap(px(8.))
             .px(px(8.))
             .py(px(5.))
-            .rounded(px(5.))
+            .rounded(px(RADIUS))
             .border_1()
             .border_color(if is_wrong { shades.red } else { shades.border })
             .child(
                 div()
                     .flex_none()
                     .size(px(14.))
-                    .rounded(px(3.))
+                    .rounded(px(RADIUS))
                     .bg(rgb(color)),
             )
             .child(

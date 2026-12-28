@@ -2,7 +2,7 @@
 //! themes.
 
 use crate::{
-    chrome::{Shades, badge, button, main_button, section, text},
+    chrome::{FLOATING_RADIUS, RADIUS, Shades, badge, button, main_button, section, text},
     keymap, settings,
     teleport::{self, Node},
     workspace::{Connect, ConnectNode, InsertSnippet, InsertSuggestion, OpenRemote, ToggleForward},
@@ -219,7 +219,7 @@ impl Palette {
                         .gap(px(2.))
                         .px(px(8.))
                         .py(px(5.))
-                        .rounded(px(6.))
+                        .rounded(px(RADIUS))
                         .cursor_pointer()
                         .when(is_selected, |row| row.bg(shades.accent.opacity(0.12)))
                         .hover(|row| row.text_color(shades.accent))
@@ -261,7 +261,7 @@ impl Palette {
             .mt(px(10.))
             .px(px(12.))
             .py(px(10.))
-            .rounded(px(8.))
+            .rounded(px(RADIUS))
             .border_1()
             .border_color(shades.border)
             .bg(shades.background)
@@ -526,7 +526,7 @@ impl Render for Palette {
                     text(10.5, shades.muted, keys)
                         .flex_none()
                         .px(px(5.))
-                        .rounded(px(4.))
+                        .rounded(px(RADIUS))
                         .border_1()
                         .border_color(shades.border)
                         .bg(shades.bar)
@@ -559,11 +559,11 @@ impl Render for Palette {
             .flex_col()
             .pb(px(6.))
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(FLOATING_RADIUS))
             .border_1()
             .border_color(shades.border)
             .bg(shades.panel)
-            .shadow_2xl()
+            .shadow_lg()
             .text_size(px(13.))
             .text_color(shades.foreground)
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
