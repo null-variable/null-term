@@ -103,9 +103,13 @@ The first of these agents also suggests shell commands. Type `#` and what you wa
 
 `snippet:` in the command palette types one at the prompt, and you press Enter to run it. `{{host}}` becomes the host of the pane, or `localhost`. With broadcast input on, each of its panes gets the command for its own host.
 
+## Settings
+
+`Cmd+,` (`Ctrl+,` on Linux and Windows) or `Settings: Open` in the command palette opens the settings. They change `config.toml` and leave its comments and order as they are, so you can also edit that file yourself. A switch or a choice applies at once, and text with Enter or when you leave the field. `Reset` takes a setting out of the file, and a value that is not allowed is not saved. The pages about looks change the profile in use.
+
 ## Theme editor
 
-`Settings: Open` in the command palette leads to the theme editor. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click. `Eyedropper` takes a color from anywhere on the screen; on Windows, drag from `Drag to pick` to the color. `Compare Themes` shows sample output in another theme next to the one in use.
+`Theme Editor` in the settings changes the colors. Every pane shows a changed color at once, and `Save` keeps it. Saving a built-in theme makes a copy in the `themes` directory next to `config.toml`. `Generate from base` makes the 16 colors from the selected one, and colors that are hard to read on the background can be fixed with a click. `Eyedropper` takes a color from anywhere on the screen; on Windows, drag from `Drag to pick` to the color. `Compare Themes` shows sample output in another theme next to the one in use.
 
 ## Recordings
 

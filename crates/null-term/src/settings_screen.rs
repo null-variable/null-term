@@ -1,43 +1,118 @@
-//! The settings, over the whole window. The theme editor and the page about MCP work, the other
-//! pages are not there yet.
+//! The settings, over the whole window.
 
 use crate::{
     chrome::{NotReady, Shades, aside, button, section, side_item, text},
     settings,
+    settings_form::SettingsForm,
     theme_editor::ThemeEditor,
-    workspace::{OpenMcpSettings, OpenThemeEditor, Unpair},
+    workspace::Unpair,
 };
 use config::Appearance;
 use gpui::{
-    Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Action, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use mux_protocol::PairedClient;
 
-const THEME_EDITOR: &str = "Theme Editor";
-const MCP: &str = "MCP · Permissions";
-const PAGES: [(&str, bool); 11] = [
-    ("General", false),
-    ("Appearance", false),
-    (THEME_EDITOR, true),
-    ("Font", true),
-    ("Cursor · Window", true),
-    ("Background", true),
-    ("Rules", true),
-    ("Keymap", false),
-    ("Shell", false),
-    ("Agents", false),
-    (MCP, false),
-];
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    General,
+    Appearance,
+    ThemeEditor,
+    Font,
+    CursorAndWindow,
+    Background,
+    Rules,
+    Keymap,
+    Shell,
+    Agents,
+    Mcp,
+}
+
+/// Goes to another page of the open settings.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenSettingsPage(pub Page);
+
+impl Page {
+    const ALL: [Self; 11] = [
+        Self::General,
+        Self::Appearance,
+        Self::ThemeEditor,
+        Self::Font,
+        Self::CursorAndWindow,
+        Self::Background,
+        Self::Rules,
+        Self::Keymap,
+        Self::Shell,
+        Self::Agents,
+        Self::Mcp,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::ThemeEditor => "Theme Editor",
+            Self::Font => "Font",
+            Self::CursorAndWindow => "Cursor · Window",
+            Self::Background => "Background",
+            Self::Rules => "Rules",
+            Self::Keymap => "Keymap",
+            Self::Shell => "Shell",
+            Self::Agents => "Agents",
+            Self::Mcp => "MCP · Permissions",
+        }
+    }
+
+    /// Whether it belongs to Appearance.
+    fn is_nested(self) -> bool {
+        matches!(
+            self,
+            Self::ThemeEditor | Self::Font | Self::CursorAndWindow | Self::Background | Self::Rules
+        )
+    }
+
+    /// The tables of `config.toml` that it shows as a form, with their titles.
+    pub fn tables(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::General => &[
+                ("mux", "Sessions"),
+                ("notifications", "Notifications"),
+                ("quick_terminal", "Quick Terminal"),
+                ("recording", "Recordings"),
+                ("files", "File Transfers"),
+                ("teleport", "Teleport"),
+                ("update", "Updates"),
+            ],
+            Self::Appearance => &[
+                ("appearance", "Profile"),
+                ("text", "Text"),
+                ("pane", "Panes"),
+                ("tab_bar", "Tabs"),
+                ("command_blocks", "Commands"),
+            ],
+            Self::Font => &[("font", "Font")],
+            Self::CursorAndWindow => &[("cursor", "Cursor"), ("window", "Window")],
+            Self::Background => &[("background", "Background")],
+            Self::Shell => &[("terminal", "Shell")],
+            Self::Mcp => &[("mcp", "MCP Server")],
+            Self::ThemeEditor | Self::Rules | Self::Keymap | Self::Agents => &[],
+        }
+    }
+}
 
 /// `top` is the bar over it. `themes` has the names of all themes and of the one in use.
-/// With `clients`, the page about MCP is open instead of the theme editor. `compared` is the
-/// theme to show next to the one in use.
+/// `clients` are the paired agents, once the mux told. `compared` is the theme to show next to the
+/// one in use.
+#[expect(clippy::too_many_arguments, reason = "each is a part of the screen")]
 pub fn settings_screen(
     look: &Appearance,
     shades: &Shades,
     top: Div,
     themes: &(Vec<String>, String),
+    page: Page,
+    form: &Entity<SettingsForm>,
     editor: &Entity<ThemeEditor>,
     clients: Option<&[PairedClient]>,
     compared: Option<(&str, &Appearance)>,
@@ -46,10 +121,9 @@ pub fn settings_screen(
         .flex()
         .flex_1()
         .min_h_0()
-        .child(pages(shades, themes, clients.is_some()));
-    let body = match clients {
-        Some(clients) => body.child(mcp_page(clients, shades)),
-        None => {
+        .child(pages(shades, themes, page));
+    let body = match page {
+        Page::ThemeEditor => {
             let title = compared.map_or("Preview", |_| themes.1.as_str());
             let other = compared.map(|(name, look)| {
                 let shades = Shades::new(&look.colors);
@@ -75,6 +149,24 @@ pub fn settings_screen(
             body.child(editor.clone())
                 .child(preview(look, shades, title, None))
                 .children(other)
+        }
+        _ => {
+            let clients = clients.filter(|_| page == Page::Mcp);
+            body.child(
+                div()
+                    // Each page starts at its top.
+                    .id(page.title())
+                    .debug_selector(|| "settings-page".into())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(22.))
+                    .p(px(20.))
+                    .overflow_y_scroll()
+                    .child(form.clone())
+                    .children(clients.map(|clients| mcp_page(clients, shades))),
+            )
         }
     };
     div()
@@ -126,15 +218,11 @@ fn mcp_page(clients: &[PairedClient], shades: &Shades) -> impl IntoElement + use
         "Removing one also disconnects it. Agents in panes need no pairing."
     };
     div()
-        .id("mcp-page")
         .debug_selector(|| "mcp-page".into())
         .flex()
         .flex_col()
-        .flex_1()
-        .min_w_0()
+        .flex_none()
         .gap(px(10.))
-        .p(px(20.))
-        .overflow_y_scroll()
         .child(
             text(14., shades.foreground, "Agents outside of null-term")
                 .font_weight(FontWeight::SEMIBOLD),
@@ -143,27 +231,20 @@ fn mcp_page(clients: &[PairedClient], shades: &Shades) -> impl IntoElement + use
         .children(rows)
 }
 
-fn pages(
-    shades: &Shades,
-    themes: &(Vec<String>, String),
-    on_mcp: bool,
-) -> impl IntoElement + use<> {
-    let open = if on_mcp { MCP } else { THEME_EDITOR };
-    let pages = PAGES.iter().enumerate().map(|(index, (name, nested))| {
-        let is_open = *name == open;
-        let item = side_item(("page", index), *name, is_open, *nested, shades).child(*name);
-        item.when(!is_open, |item| match *name {
-            MCP => item
-                .debug_selector(|| "page-mcp".into())
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMcpSettings), cx)),
-            THEME_EDITOR => {
-                item.on_click(|_, window, cx| window.dispatch_action(Box::new(OpenThemeEditor), cx))
-            }
-            _ => item.on_click(move |_, window, cx| {
-                let feature = format!("The {name} page");
-                window.dispatch_action(Box::new(NotReady(feature.into())), cx);
-            }),
-        })
+fn pages(shades: &Shades, themes: &(Vec<String>, String), open: Page) -> impl IntoElement + use<> {
+    let pages = Page::ALL.into_iter().enumerate().map(|(index, page)| {
+        let (is_open, name) = (page == open, page.title());
+        let item = side_item(("page", index), name, is_open, page.is_nested(), shades).child(name);
+        item.debug_selector(move || format!("page-{page:?}"))
+            .when(!is_open, |item| {
+                item.on_click(move |_, window, cx| match page {
+                    Page::Rules | Page::Keymap | Page::Agents => {
+                        let feature = format!("The {name} page");
+                        window.dispatch_action(Box::new(NotReady(feature.into())), cx);
+                    }
+                    _ => window.dispatch_action(Box::new(OpenSettingsPage(page)), cx),
+                })
+            })
     });
     let (names, current) = themes;
     let themes = names.iter().cloned().enumerate().map(|(index, name)| {

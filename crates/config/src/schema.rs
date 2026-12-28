@@ -6,11 +6,15 @@ use serde_json::{Number, Value};
 
 /// A JSON Schema of `config.toml`, for editors that check and complete it.
 pub fn schema() -> String {
+    format!("{:#}\n", schema_value())
+}
+
+pub(crate) fn schema_value() -> Value {
     // The newest version that the common TOML tools read.
     let generator = SchemaSettings::draft07().into_generator();
     let mut schema = generator.into_root_schema_for::<ConfigFile>().to_value();
     tidy(&mut schema);
-    format!("{schema:#}\n")
+    schema
 }
 
 /// Turns 0.800000011920929 back into 0.8, which it would not allow as a minimum. Removes defaults

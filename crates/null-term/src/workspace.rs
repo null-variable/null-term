@@ -20,7 +20,8 @@ use crate::{
     remote,
     remote_files::RemoteFiles,
     settings::{self, Settings},
-    settings_screen::settings_screen,
+    settings_form::SettingsForm,
+    settings_screen::{OpenSettingsPage, Page, settings_screen},
     shells::{self, Shell},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     teleport::{self, ServiceKind, Teleport},
@@ -89,9 +90,7 @@ actions!(
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
-        OpenSettingsFile,
-        OpenThemeEditor,
-        OpenMcpSettings
+        OpenSettingsFile
     ]
 );
 
@@ -356,8 +355,10 @@ struct OpenSettingsScreen {
     previous: Option<FocusHandle>,
     /// The names of all themes, and of the one in use.
     themes: (Vec<String>, String),
+    page: Page,
+    form: Entity<SettingsForm>,
     editor: Entity<ThemeEditor>,
-    /// The paired agents, while the page about MCP is open.
+    /// The paired agents, once the page about MCP asked for them.
     clients: Option<Vec<PairedClient>>,
 }
 
@@ -1364,8 +1365,11 @@ impl Workspace {
         let focus = cx.focus_handle();
         let previous = window.focused(cx);
         window.focus(&focus, cx);
+        let form = cx.new(|cx| SettingsForm::new(focus.clone(), window, cx));
         self.settings = Some(OpenSettingsScreen {
             focus,
+            page: Page::General,
+            form,
             previous,
             themes: settings::themes(cx),
             editor: cx.new(ThemeEditor::new),
@@ -1374,7 +1378,26 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the page about MCP, or reads its list again.
+    fn show_settings_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(screen) = &mut self.settings else {
+            return;
+        };
+        // What could not be saved is still there to fix.
+        if !screen.form.update(cx, |form, cx| form.save_typed(cx)) {
+            return;
+        }
+        screen.page = page;
+        screen
+            .form
+            .update(cx, |form, cx| form.show(page, window, cx));
+        window.focus(&screen.focus, cx);
+        if page == Page::Mcp {
+            self.show_clients(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the list of the page about MCP.
     fn show_clients(&mut self, cx: &mut Context<Self>) {
         let (reply, response) = oneshot::channel();
         self.client.request(Request::GetPairs, move |result| {
@@ -1433,10 +1456,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let screen = self.settings.as_ref()?;
-        let title = match screen.clients {
-            Some(_) => "Settings · MCP",
-            None => "Settings · Appearance",
-        };
+        let title = format!("Settings · {}", screen.page.title());
         let look = terminal_view::appearance(cx);
         let compared = screen.editor.read(cx).compared();
         let has_buttons = self.titlebar == Titlebar::Integrated
@@ -1469,7 +1489,13 @@ impl Workspace {
                 main_button("settings-done", "Done", shades)
                     .debug_selector(|| "settings-done".into())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let form = this.settings.as_ref().map(|screen| screen.form.clone());
+                        let is_saved = |form: Entity<_>| form.update(cx, SettingsForm::save_typed);
+                        if form.is_none_or(is_saved) {
+                            this.close_settings(window, cx);
+                        }
+                    })),
             );
         let keys = cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
@@ -1487,6 +1513,8 @@ impl Workspace {
                     shades,
                     top,
                     &screen.themes,
+                    screen.page,
+                    &screen.form,
                     &screen.editor,
                     screen.clients.as_deref(),
                     compared
@@ -3240,13 +3268,11 @@ impl Render for Workspace {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|_, _: &OpenSettingsFile, _, cx| settings::open(cx)))
-            .on_action(cx.listener(|this, _: &OpenMcpSettings, _, cx| this.show_clients(cx)))
-            .on_action(cx.listener(|this, _: &OpenThemeEditor, _, cx| {
-                if let Some(screen) = &mut this.settings {
-                    screen.clients = None;
-                    cx.notify();
-                }
-            }))
+            .on_action(cx.listener(
+                |this, OpenSettingsPage(page): &OpenSettingsPage, window, cx| {
+                    this.show_settings_page(*page, window, cx);
+                },
+            ))
             .on_action(cx.listener(|this, Unpair(name): &Unpair, _, cx| {
                 this.unpair(name.clone(), cx);
             }))
@@ -5873,6 +5899,7 @@ exec cat
             })
         };
         cx.dispatch_action(OpenSettings);
+        click("page-ThemeEditor", cx);
         click("theme-compare", cx);
         let first = compared(cx).unwrap();
         assert_ne!(first, "null-dark");
@@ -5887,6 +5914,7 @@ exec cat
 
         // Closing the settings takes back what is not saved.
         cx.dispatch_action(OpenSettings);
+        click("page-ThemeEditor", cx);
         click("swatch-1", cx);
         click("theme-shade", cx);
         assert_ne!(red(cx), old);
@@ -5899,6 +5927,7 @@ exec cat
         assert_eq!(red(cx), old);
 
         cx.dispatch_action(OpenSettings);
+        click("page-ThemeEditor", cx);
         click("swatch-1", cx);
         click("theme-shade", cx);
         click("theme-copy", cx);
@@ -5910,6 +5939,88 @@ exec cat
         let saved = std::fs::read_to_string(&file).unwrap();
         assert_eq!(saved, "appearance.theme = \"null-dark-custom\"\n");
         assert_eq!(cx.update(|_, cx| settings::problem(cx)), None);
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_pages_of_the_settings_change_the_file(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "# mine\n").unwrap();
+        let (client, mux) = start("pages", cx);
+        cx.update(|cx| settings::init(dir.clone(), |_| {}, cx));
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(name).expect(name);
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let saved = || std::fs::read_to_string(&file).unwrap();
+        let size = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |this, cx| {
+                let pane = this.panes.values().next().unwrap();
+                pane.view.read(cx).look().font.size
+            })
+        };
+
+        // Every setting of a page is in view.
+        cx.simulate_resize(gpui::size(px(1280.), px(3000.)));
+        cx.dispatch_action(OpenSettings);
+        click("setting-mux.keep_alive", cx);
+        assert_eq!(saved(), "# mine\n[mux]\nkeep_alive = true\n");
+        click("reset-mux.keep_alive", cx);
+        assert!(!saved().contains("keep_alive"), "{}", saved());
+        assert!(cx.debug_bounds("reset-mux.keep_alive").is_none());
+
+        // What is typed applies with Enter, and Escape takes it back.
+        click("page-Font", cx);
+        click("setting-font.size", cx);
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("20");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(size(cx), 20.);
+        cx.simulate_input("5");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(size(cx), 20.);
+        assert!(cx.debug_bounds("settings-screen").is_some());
+
+        // A mistake stays on the page until it is fixed.
+        click("setting-font.size", cx);
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("1000");
+        click("page-CursorAndWindow", cx);
+        assert!(cx.debug_bounds("setting-problem").is_some());
+        click("settings-done", cx);
+        assert!(cx.debug_bounds("setting-font.size").is_some());
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("21");
+        click("page-CursorAndWindow", cx);
+        assert_eq!(size(cx), 21.);
+        click("setting-cursor.shape-bar", cx);
+        assert!(saved().contains("shape = \"bar\""), "{}", saved());
+
+        // Only the app knows which keys there are.
+        click("page-General", cx);
+        let before = saved();
+        click("setting-quick_terminal.hotkey", cx);
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("alt-moon");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("setting-problem").is_some());
+        assert_eq!(saved(), before);
+        cx.simulate_keystrokes("escape escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-screen").is_none());
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
@@ -6312,7 +6423,7 @@ exec cat
         // The settings list it, and a click there ends it.
         cx.dispatch_action(OpenSettings);
         cx.run_until_parked();
-        let page = cx.debug_bounds("page-mcp").unwrap();
+        let page = cx.debug_bounds("page-Mcp").unwrap();
         cx.simulate_click(page.center(), gpui::Modifiers::default());
         let begin = Instant::now();
         let remove = loop {

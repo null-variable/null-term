@@ -24,6 +24,7 @@ mod recent;
 mod remote;
 mod remote_files;
 mod settings;
+mod settings_form;
 mod settings_screen;
 mod shells;
 mod tabs;

@@ -2,6 +2,7 @@
 
 mod edit;
 mod export;
+mod form;
 mod hosts;
 mod import;
 mod schema;
@@ -13,11 +14,12 @@ pub use edit::{
 };
 use encoding_rs::Encoding;
 pub use export::export_theme;
+pub use form::{Kind, Setting, reset_setting, save_setting, settings};
 pub use hosts::{Host, HostKind, all_hosts};
 pub use import::import_theme;
 pub use schema::schema;
 use schemars::JsonSchema;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     env, fs,
@@ -147,7 +149,7 @@ pub struct Text {
 }
 
 /// How bold text stands out.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Bold {
     Font,
@@ -198,7 +200,7 @@ impl Default for Cursor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorShape {
     Block,
@@ -235,7 +237,7 @@ pub struct Window {
     pub padding_color: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Titlebar {
     /// The one of the system.
@@ -426,7 +428,7 @@ pub struct Background {
 }
 
 /// How an image fills a pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Fit {
     /// Covers the pane. What does not fit is cut off.
@@ -487,7 +489,7 @@ pub struct CommandBlocks {
     pub marker: Marker,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Marker {
     /// Along all rows of the prompt.
@@ -694,7 +696,7 @@ impl Default for Mcp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum McpPolicy {
     Ask,
@@ -703,7 +705,7 @@ pub enum McpPolicy {
 }
 
 /// Which pastes need the user's agreement.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfirmPaste {
     /// Several lines, and all that `WhenUnsafe` covers.
@@ -878,7 +880,7 @@ impl Default for QuickTerminal {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuickTerminalPosition {
     Top,
@@ -887,7 +889,7 @@ pub enum QuickTerminalPosition {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuickTerminalMonitor {
     /// The one with the mouse pointer.
@@ -913,7 +915,7 @@ impl Default for Update {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateChannel {
     Stable,
@@ -1156,7 +1158,7 @@ impl Default for KeysTable {
     }
 }
 
-#[derive(Default, PartialEq, Deserialize, JsonSchema)]
+#[derive(Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum CopyOnCtrlC {
     #[default]
@@ -1417,6 +1419,14 @@ fn with_value(
     value: impl Into<toml_edit::Value>,
 ) -> Result<String, String> {
     let mut file = document(text)?;
+    // Comments in a file without settings count as its end, and would move below the first one.
+    let comments = if file.is_empty() {
+        let comments = file.trailing().as_str().unwrap_or_default().to_owned();
+        file.set_trailing("");
+        comments
+    } else {
+        String::new()
+    };
     let (last, tables) = path.split_last().expect("the path has a key");
     let mut item = file.as_item_mut();
     for key in tables {
@@ -1441,13 +1451,40 @@ fn with_value(
         *value.decor_mut() = old.decor().clone();
     }
     *item = Item::Value(value);
-    Ok(file.to_string())
+    if !comments.is_empty() && !comments.ends_with('\n') {
+        return Ok(format!("{comments}\n{file}"));
+    }
+    Ok(format!("{comments}{file}"))
 }
 
 fn save(dir: &Path, text: String) -> Result<Config, String> {
+    save_checked(dir, text, |_| Ok(()))
+}
+
+/// `check` finds mistakes that only the app knows of, before the file changes.
+fn save_checked(
+    dir: &Path,
+    text: String,
+    check: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<Config, String> {
     let config = resolve(&text, dir)?;
+    check(&config)?;
     fs::write(dir.join(FILE), text).map_err(|error| format!("{FILE}: {error}"))?;
     Ok(config)
+}
+
+/// Leaves everything else in the file as it is, with the comments.
+fn without_value(text: &str, path: &[&str]) -> Result<String, String> {
+    let mut file = document(text)?;
+    let (last, tables) = path.split_last().expect("the path has a key");
+    let mut item = Some(file.as_item_mut());
+    for key in tables {
+        item = item.and_then(|item| item.as_table_like_mut()?.get_mut(key));
+    }
+    if let Some(table) = item.and_then(Item::as_table_like_mut) {
+        table.remove(last);
+    }
+    Ok(file.to_string())
 }
 
 fn document(text: &str) -> Result<DocumentMut, String> {

@@ -217,6 +217,33 @@ pub fn encoding(cx: &App) -> String {
     }
 }
 
+/// The settings for a form, with what the file has now.
+pub fn all(cx: &App) -> Result<Vec<config::Setting>, String> {
+    let settings = cx.try_global::<Settings>();
+    config::settings(&settings.ok_or("The settings are not available")?.dir)
+}
+
+/// Without text, the default applies again. The error is for whoever asked, as the settings in use
+/// stay as they are.
+pub fn save_setting(
+    setting: &config::Setting,
+    text: Option<&str>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let settings = cx.try_global::<Settings>();
+    let dir = &settings.ok_or("The settings are not available")?.dir;
+    let check = |config: &Config| {
+        quick::parse_hotkey(&config.quick_terminal.hotkey)?;
+        keymap::load(&config.keybindings, cx).map(|_| ())
+    };
+    let config = match text {
+        Some(text) => config::save_setting(dir, setting, text, check),
+        None => config::reset_setting(dir, setting, check),
+    }?;
+    update(Ok(config), cx);
+    Ok(())
+}
+
 /// Returns whether it worked. If not, `problem` says why.
 pub fn save_encoding(name: &str, cx: &mut App) -> bool {
     save(|dir| config::save_encoding(dir, name), cx)
