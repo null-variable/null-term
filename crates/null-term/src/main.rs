@@ -29,6 +29,7 @@ mod settings_form;
 mod settings_list;
 mod settings_screen;
 mod shells;
+mod sidebar;
 mod tabs;
 mod teleport;
 mod theme_editor;

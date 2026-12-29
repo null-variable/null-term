@@ -23,6 +23,7 @@ use crate::{
     settings_form::SettingsForm,
     settings_screen::{OpenSettingsPage, Page, settings_screen},
     shells::{self, Shell},
+    sidebar::{self, Sidebar},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     teleport::{self, ServiceKind, Teleport},
     theme_editor::ThemeEditor,
@@ -48,7 +49,7 @@ use mux_protocol::{
     Tab, TabId, WindowId, WindowMode, WindowState,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -293,10 +294,8 @@ pub struct Workspace {
     update_later: bool,
     /// What the window was last told to show behind it.
     backdrop: WindowBackgroundAppearance,
-    /// Whether the user hid the sidebar on the left.
-    sidebar_hidden: bool,
-    /// The parts of that sidebar that only show their title.
-    folded: HashSet<&'static str>,
+    /// What the user hid of the sidebar on the left.
+    sidebar: Sidebar,
     panel: Option<Panel>,
     agent_panel: Entity<AgentPanel>,
     settings: Option<OpenSettingsScreen>,
@@ -478,8 +477,7 @@ impl Workspace {
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
-            sidebar_hidden: false,
-            folded: HashSet::new(),
+            sidebar: sidebar::last(cx),
             panel: (has_room && id != QUICK_WINDOW).then_some(Panel::Files),
             agent_panel,
             settings: None,
@@ -1300,14 +1298,15 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_hidden = !self.sidebar_hidden;
+        self.sidebar.hidden = !self.sidebar.hidden;
+        sidebar::keep(&self.sidebar, cx);
         self.leave_hidden_search(window, cx);
         cx.notify();
     }
 
     /// The search field would keep the keyboard while nobody sees it, and shortcuts would not work.
     fn leave_hidden_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_hidden = self.sidebar_hidden || self.folded.contains("Hosts");
+        let is_hidden = self.sidebar.hidden || self.sidebar.folded.contains("Hosts");
         let search = self.host_search.read(cx).focus_handle(cx);
         if is_hidden && search.is_focused(window) {
             self.show_active(window, cx);
@@ -3084,7 +3083,7 @@ impl Render for Workspace {
         let title_bar = has_title_bar.then(|| self.title_bar(window, cx));
         let quick_header = is_quick.then(|| self.quick_header(&shades, cx));
         // The Quick Terminal is small, and only needs it to choose between tabs.
-        let has_sidebar = !self.sidebar_hidden && (!is_quick || self.tabs.list().len() > 1);
+        let has_sidebar = !self.sidebar.hidden && (!is_quick || self.tabs.list().len() > 1);
         let sidebar = has_sidebar.then(|| self.sidebar(&shades, cx));
         let right_sidebar = self.right_sidebar(&shades, cx);
         let status_bar = (!is_quick).then(|| self.status_bar(&shades, window, cx));

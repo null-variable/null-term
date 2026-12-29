@@ -145,7 +145,7 @@ impl Workspace {
     /// Hides the sidebar on the left, or shows it again.
     pub(super) fn sidebar_button(&self, shades: &Shades) -> impl IntoElement + use<> {
         let raised = shades.raised;
-        let color = if self.sidebar_hidden {
+        let color = if self.sidebar.hidden {
             shades.muted
         } else {
             shades.accent
@@ -167,7 +167,7 @@ impl Workspace {
 
     /// The title of a part of the sidebar. A click folds the part or unfolds it.
     fn heading(&self, name: &'static str, shades: &Shades, cx: &mut Context<Self>) -> Div {
-        let is_folded = self.folded.contains(name);
+        let is_folded = self.sidebar.folded.contains(name);
         let accent = shades.accent;
         let title = div()
             .id(name)
@@ -183,9 +183,10 @@ impl Workspace {
             .child(name)
             .child(if is_folded { "▸" } else { "▾" })
             .on_click(cx.listener(move |this, _, window, cx| {
-                if !this.folded.remove(name) {
-                    this.folded.insert(name);
+                if !this.sidebar.folded.remove(name) {
+                    this.sidebar.folded.insert(name.into());
                 }
+                crate::sidebar::keep(&this.sidebar, cx);
                 this.leave_hidden_search(window, cx);
                 cx.notify();
             }));
@@ -193,7 +194,7 @@ impl Workspace {
     }
 
     fn unfolded<T>(&self, name: &str, items: T) -> Option<T> {
-        (!self.folded.contains(name)).then_some(items)
+        (!self.sidebar.folded.contains(name)).then_some(items)
     }
 
     /// The sessions of the window, and where new ones can go.

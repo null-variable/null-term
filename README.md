@@ -25,7 +25,7 @@ Programs can show pictures in a pane with the [kitty graphics protocol](https://
 
 ## Sidebar
 
-`Cmd+B` (`Ctrl+Shift+B` on Linux and Windows), `Sidebar: Toggle` in the command palette, or `◧` in the title bar hides the sidebar and shows it again. A click on the title of a part, such as Hosts, folds only that part.
+`Cmd+B` (`Ctrl+Shift+B` on Linux and Windows), `Sidebar: Toggle` in the command palette, or `◧` in the title bar hides the sidebar and shows it again. A click on the title of a part, such as Hosts, folds only that part. New windows and the next start keep your last choice.
 
 ## Broadcast input
 
