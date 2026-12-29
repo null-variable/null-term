@@ -8,6 +8,8 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, TableLike,
 #[derive(Debug)]
 pub struct List {
     pub path: &'static [&'static str],
+    /// Leaves out the entries without this key.
+    pub having: Option<&'static str>,
     pub fields: &'static [ListField],
 }
 
@@ -21,6 +23,9 @@ pub struct ListField {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FieldKind {
     Text,
+    /// Text in which `\r`, `\n`, `\t`, `\e`, `\\` and `\u{1b}` stand for characters. Spaces
+    /// around it count.
+    Escaped,
     /// A command, written like in a shell.
     Words,
     /// `true` or `false`.
@@ -34,7 +39,8 @@ pub type Entry = Vec<Option<String>>;
 pub fn entries(dir: &Path, list: &List) -> Result<Vec<Entry>, String> {
     let text = read(dir)?;
     resolve(&text, dir)?;
-    Ok(entries_of(&document(&text)?, list))
+    let entries = entries_of(&document(&text)?, list);
+    Ok(entries.into_iter().map(|(_, entry)| entry).collect())
 }
 
 /// Puts `new` in the place of the entry at that index, or at the end without one. `old` is what
@@ -49,8 +55,10 @@ pub fn save_entry(
     let values = new.map(|new| values(list, new)).transpose()?;
     let changed = edit(&read(dir)?, |file| {
         let index = match old {
-            Some((index, old)) if entries_of(file, list).get(index) == Some(old) => Some(index),
-            Some(_) => return Err(format!("{FILE} has changed. Try again")),
+            Some((index, old)) => match entries_of(file, list).get(index) {
+                Some((place, now)) if now == old => Some(*place),
+                _ => return Err(format!("{FILE} has changed. Try again")),
+            },
             None => None,
         };
         let entries = list_item(file, list.path)?;
@@ -135,14 +143,19 @@ fn values(list: &List, entry: &Entry) -> Result<Vec<Option<Option<Value>>>, Stri
     let fields = list.fields.iter().zip(entry);
     fields
         .map(|(field, text)| {
-            let Some(text) = text.as_deref().map(str::trim) else {
+            let Some(text) = text.as_deref() else {
                 return Ok(None);
+            };
+            let text = match field.kind {
+                FieldKind::Escaped => text,
+                _ => text.trim(),
             };
             if text.is_empty() {
                 return Ok(Some(None));
             }
             Ok(Some(Some(match field.kind {
                 FieldKind::Text => text.into(),
+                FieldKind::Escaped => unescape(text)?.into(),
                 FieldKind::Flag => (text == "true").into(),
                 FieldKind::Words => {
                     let words = shlex::split(text);
@@ -154,7 +167,8 @@ fn values(list: &List, entry: &Entry) -> Result<Vec<Option<Option<Value>>>, Stri
         .collect()
 }
 
-fn entries_of(file: &DocumentMut, list: &List) -> Vec<Entry> {
+/// With their places in the file.
+fn entries_of(file: &DocumentMut, list: &List) -> Vec<(usize, Entry)> {
     let mut item = Some(file.as_item());
     for key in list.path {
         item = item.and_then(|item| item.as_table_like()?.get(key));
@@ -163,11 +177,18 @@ fn entries_of(file: &DocumentMut, list: &List) -> Vec<Entry> {
         let fields = list.fields.iter();
         fields.map(|field| text(table, field)).collect()
     };
+    let is_listed = |table: &dyn TableLike| list.having.is_none_or(|key| table.contains_key(key));
     match item {
-        Some(Item::ArrayOfTables(tables)) => tables.iter().map(|table| entry(table)).collect(),
+        Some(Item::ArrayOfTables(tables)) => {
+            let tables = tables.iter().enumerate();
+            let tables = tables.filter(|(_, table)| is_listed(*table));
+            tables.map(|(at, table)| (at, entry(table))).collect()
+        }
         Some(Item::Value(Value::Array(tables))) => {
-            let tables = tables.iter().filter_map(Value::as_inline_table);
-            tables.map(|table| entry(table)).collect()
+            let tables = tables.iter().enumerate();
+            let tables = tables.filter_map(|(at, table)| Some((at, table.as_inline_table()?)));
+            let tables = tables.filter(|(_, table)| is_listed(*table));
+            tables.map(|(at, table)| (at, entry(table))).collect()
         }
         _ => Vec::new(),
     }
@@ -189,12 +210,58 @@ fn text(table: &dyn TableLike, field: &ListField) -> Option<String> {
     };
     match field.kind {
         FieldKind::Text => item.as_str().map(str::to_owned),
+        FieldKind::Escaped => item.as_str().map(escape),
         FieldKind::Flag => item.as_bool().map(|on| on.to_string()),
         FieldKind::Words => {
             let words: Option<Vec<_>> = item.as_array()?.iter().map(Value::as_str).collect();
             shlex::try_join(words?).ok()
         }
     }
+}
+
+fn escape(text: &str) -> String {
+    let mut escaped = String::new();
+    for char in text.chars() {
+        match char {
+            '\r' => escaped.push_str("\\r"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{1b}' => escaped.push_str("\\e"),
+            '\\' => escaped.push_str("\\\\"),
+            char if char.is_control() => escaped.extend(char.escape_unicode()),
+            char => escaped.push(char),
+        }
+    }
+    escaped
+}
+
+fn unescape(text: &str) -> Result<String, String> {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\\') {
+        plain.push_str(before);
+        let mut chars = after.chars();
+        let escaped = match chars.next() {
+            Some('r') => Some('\r'),
+            Some('n') => Some('\n'),
+            Some('t') => Some('\t'),
+            Some('e') => Some('\u{1b}'),
+            Some('\\') => Some('\\'),
+            Some('u') => {
+                let code = chars.as_str().strip_prefix('{');
+                code.and_then(|code| code.split_once('}'))
+                    .and_then(|(code, after)| {
+                        chars = after.chars();
+                        char::from_u32(u32::from_str_radix(code, 16).ok()?)
+                    })
+            }
+            _ => None,
+        };
+        plain.push(escaped.ok_or("After \\ comes r, n, t, e, u{1b} or another \\")?);
+        rest = chars.as_str();
+    }
+    plain.push_str(rest);
+    Ok(plain)
 }
 
 fn set(table: &mut dyn TableLike, path: &[&str], value: Option<Value>) -> Result<(), String> {
@@ -269,6 +336,7 @@ mod tests {
 
     const AGENTS: List = List {
         path: &["acp_agents"],
+        having: None,
         fields: &[
             ListField {
                 path: &["name"],
@@ -282,6 +350,7 @@ mod tests {
     };
     const RULES: List = List {
         path: &["appearance", "rules"],
+        having: None,
         fields: &[
             ListField {
                 path: &["when", "focused"],
@@ -365,6 +434,49 @@ mod tests {
         // A rule needs both of its tables, also if they are empty.
         fs::write(dir.join(FILE), "appearance = { rules = [] }\n").unwrap();
         save_entry(&dir, &RULES, None, Some(&entry(&["", "", ""])), ok).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn some_entries_are_left_out_and_keep_their_place() {
+        const TEXTS: List = List {
+            path: &["keybindings"],
+            having: Some("send_text"),
+            fields: &[
+                ListField {
+                    path: &["key"],
+                    kind: FieldKind::Text,
+                },
+                ListField {
+                    path: &["send_text"],
+                    kind: FieldKind::Escaped,
+                },
+            ],
+        };
+        let dir = env::temp_dir().join(format!("nt-texts-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = |_: &Config| Ok(());
+        for before in [
+            "[[keybindings]]\nkey = \"f5\"\naction = \"tab::new\"\n\
+             [[keybindings]]\nkey = \"f6\"\nsend_text = \"a\\r\"\n",
+            "keybindings = [{ key = \"f5\", action = \"tab::new\" }, { key = \"f6\", send_text = \"a\\r\" }]\n",
+        ] {
+            fs::write(dir.join(FILE), before).unwrap();
+            let all = entries(&dir, &TEXTS).unwrap();
+            assert_eq!(all, [entry(&["f6", "a\\r"])]);
+            let new = entry(&["f7", " \\e[A\\\\\\u{7f} "]);
+            let saved = save_entry(&dir, &TEXTS, Some((0, &all[0])), Some(&new), ok).unwrap();
+            let last = saved.keybindings.last().unwrap();
+            let text = " \u{1b}[A\\\u{7f} ".to_owned();
+            assert_eq!(last.command, crate::Command::SendText(text));
+            assert_eq!(entries(&dir, &TEXTS).unwrap(), std::slice::from_ref(&new));
+            for wrong in ["", "\\", "\\x", "\\u{d800}", "\\u{1b"] {
+                let wrong = entry(&["f8", wrong]);
+                assert!(save_entry(&dir, &TEXTS, None, Some(&wrong), ok).is_err());
+            }
+            let saved = save_entry(&dir, &TEXTS, Some((0, &new)), None, ok).unwrap();
+            assert_eq!(saved.keybindings.last().unwrap().key, "f5");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

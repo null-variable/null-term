@@ -10,20 +10,32 @@ use config::{Command, Config, KeyBinding};
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, Keystroke,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, px,
+    Task, Window, div, px,
 };
+use std::time::Duration;
 use terminal_view::{TextChanged, TextInput};
 
 /// Leaves the key to the program.
 const NONE: &str = "none";
+/// How long another key can follow, which is also how long GPUI waits for one.
+pub const NEXT_KEY: Duration = Duration::from_secs(1);
 
 pub struct KeymapEditor {
     search: Entity<TextInput>,
     rows: Vec<Row>,
-    /// The action that gets the next key, and what listens for it.
-    recording: Option<(&'static str, Subscription)>,
+    recording: Option<Recording>,
     /// Why the key of the action was not changed.
     problem: Option<(&'static str, SharedString)>,
+}
+
+/// Listens for the new keys of an action.
+struct Recording {
+    action: &'static str,
+    /// More than one for a sequence, such as `ctrl-a c`.
+    keys: Vec<Keystroke>,
+    _listener: Subscription,
+    /// Saves the keys once no other follows.
+    _end: Option<Task<()>>,
 }
 
 struct Row {
@@ -53,6 +65,9 @@ impl KeymapEditor {
     }
 
     fn record(&mut self, action: &'static str, window: &Window, cx: &mut Context<Self>) {
+        if !self.finish(cx) {
+            return;
+        }
         self.problem = None;
         let (this, here) = (cx.weak_entity(), window.window_handle());
         // Before the shortcuts, as the key may be one already.
@@ -62,25 +77,60 @@ impl KeymapEditor {
             }
             cx.stop_propagation();
             let keystroke = event.keystroke.clone();
-            let _ = this.update(cx, |this, cx| this.take(action, &keystroke, cx));
+            let _ = this.update(cx, |this, cx| this.take(keystroke, cx));
         });
-        self.recording = Some((action, keys));
+        self.recording = Some(Recording {
+            action,
+            keys: Vec::new(),
+            _listener: keys,
+            _end: None,
+        });
         cx.notify();
     }
 
-    fn take(&mut self, action: &'static str, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        self.recording = None;
+    fn take(&mut self, keystroke: Keystroke, cx: &mut Context<Self>) {
+        let Some(recording) = &mut self.recording else {
+            return;
+        };
+        let action = recording.action;
+        let is_first = recording.keys.is_empty();
         let has_modifier = keystroke.modifiers.modified();
         let result = match keystroke.key.as_str() {
             "escape" if !has_modifier => Ok(()),
-            "backspace" | "delete" if !has_modifier => change(action, None, cx),
-            _ if types(keystroke) => Err("Use a key with a modifier, or one like F5".into()),
+            "backspace" | "delete" if is_first && !has_modifier => change(action, None, cx),
+            // After the first key, the program does not get the next one anyway.
+            _ if is_first && types(&keystroke) => {
+                Err("Use a key with a modifier, or one like F5".into())
+            }
             _ => {
-                let key = keystroke.unparse(cx.platform_info().os);
-                change(action, Some(key), cx)
+                recording.keys.push(keystroke);
+                recording._end = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(NEXT_KEY).await;
+                    let _ = this.update(cx, |this, cx| this.finish(cx));
+                }));
+                cx.notify();
+                return;
             }
         };
+        self.recording = None;
         self.tell(action, result, cx);
+    }
+
+    /// Saves the keys pressed so far without waiting for more. Returns whether that worked.
+    pub fn finish(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(recording) = self.recording.take() else {
+            return true;
+        };
+        cx.notify();
+        if recording.keys.is_empty() {
+            return true;
+        }
+        let os = cx.platform_info().os;
+        let keys: Vec<_> = recording.keys.iter().map(|key| key.unparse(os)).collect();
+        let result = change(recording.action, Some(keys.join(" ")), cx);
+        let is_saved = result.is_ok();
+        self.tell(recording.action, result, cx);
+        is_saved
     }
 
     fn tell(&mut self, action: &'static str, result: Result<(), String>, cx: &mut Context<Self>) {
@@ -228,7 +278,6 @@ impl Render for KeymapEditor {
             parts.collect::<Vec<_>>().join(" ")
         };
         let query = self.search.read(cx).text().to_owned();
-        let recorded = self.recording.as_ref().map(|(action, _)| *action);
         let mut rows = Vec::new();
         for row in &self.rows {
             let keys: Vec<_> = row.keys.iter().map(|key| shown(key)).collect();
@@ -237,13 +286,16 @@ impl Render for KeymapEditor {
                 continue;
             }
             let action = row.action;
-            let is_recorded = recorded == Some(action);
-            let hint = is_recorded.then(|| {
-                text(
-                    11.5,
-                    shades.accent,
-                    "Press a key · Esc cancels · Backspace removes",
-                )
+            let recording = self.recording.as_ref().filter(|it| it.action == action);
+            let is_recorded = recording.is_some();
+            let hint = recording.map(|recording| {
+                let pressed = recording.keys.iter().map(|key| key.display(os).to_string());
+                let pressed: Vec<_> = pressed.collect();
+                let hint = match pressed.is_empty() {
+                    true => "Press a key · Esc cancels · Backspace removes".to_owned(),
+                    false => format!("{} · Add a key or wait", pressed.join(" ")),
+                };
+                text(11.5, shades.accent, hint).debug_selector(|| "key-hint".into())
             });
             let keys = keys.into_iter().filter(|_| !is_recorded).map(|key| {
                 text(11.5, shades.foreground, key)
@@ -264,6 +316,9 @@ impl Render for KeymapEditor {
                     .cursor_pointer()
                     .hover(move |reset| reset.text_color(accent))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.finish(cx) {
+                            return;
+                        }
                         let result = reset(action, cx);
                         this.tell(action, result, cx);
                     }))

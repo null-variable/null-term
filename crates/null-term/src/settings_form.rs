@@ -119,8 +119,10 @@ impl SettingsForm {
 
     /// For going to another page or closing the settings. Returns whether nothing is left to fix.
     pub fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let list = self.list.clone();
-        self.save_typed(cx) && list.is_none_or(|list| list.update(cx, ListEditor::save))
+        let (list, keymap) = (self.list.clone(), self.keymap.clone());
+        self.save_typed(cx)
+            && keymap.is_none_or(|keymap| keymap.update(cx, KeymapEditor::finish))
+            && list.is_none_or(|list| list.update(cx, ListEditor::save))
     }
 
     /// Saves what the user typed. Returns whether nothing is left that could not be saved.

@@ -33,6 +33,7 @@ pub static AGENTS: Shown = Shown {
     help: "Programs that speak the Agent Client Protocol. The first one also suggests commands.",
     list: List {
         path: &["acp_agents"],
+        having: None,
         fields: &[
             of(&["name"], FieldKind::Text),
             of(&["command"], FieldKind::Words),
@@ -52,6 +53,7 @@ pub static SNIPPETS: Shown = Shown {
     help: "Commands that snippet: in the command palette types at the prompt.",
     list: List {
         path: &["snippets"],
+        having: None,
         fields: &[
             of(&["name"], FieldKind::Text),
             of(&["command"], FieldKind::Text),
@@ -60,12 +62,31 @@ pub static SNIPPETS: Shown = Shown {
     labels: &[("Name", "Disk usage"), ("Command", "ssh {{host}} df -h")],
 };
 
+pub static TEXTS: Shown = Shown {
+    id: "texts",
+    title: "Text Shortcuts",
+    help: "Keys that type text in the terminal. \\r is Enter, \\e is Escape, and \\\\ is a backslash.",
+    list: List {
+        path: &["keybindings"],
+        having: Some("send_text"),
+        fields: &[
+            of(&["key"], FieldKind::Text),
+            of(&["send_text"], FieldKind::Escaped),
+        ],
+    },
+    labels: &[
+        ("Key", "ctrl-shift-g, or ctrl-a g"),
+        ("Text", "git status\\r"),
+    ],
+};
+
 pub static RULES: Shown = Shown {
     id: "rules",
     title: "Rules",
     help: "Change how a pane looks while all that is set here matches. Later rules win.",
     list: List {
         path: &["appearance", "rules"],
+        having: None,
         fields: &[
             of(&["when", "host"], FieldKind::Text),
             of(&["when", "host_tag"], FieldKind::Text),
@@ -95,6 +116,7 @@ pub static NOTIFICATIONS: Shown = Shown {
     help: "Other choices for the panes in some folders. Later ones win.",
     list: List {
         path: &["notifications", "workspaces"],
+        having: None,
         fields: &[
             of(&["path"], FieldKind::Text),
             of(&["agents"], FieldKind::Flag),
@@ -198,10 +220,14 @@ impl ListEditor {
         let Some(draft) = &self.draft else {
             return true;
         };
-        let fields = draft.fields.iter();
+        let fields = draft.fields.iter().zip(self.shown.list.fields);
         let new: Entry = fields
-            .map(|field| match field {
-                DraftField::Text(input) => Some(input.read(cx).text().trim().to_owned()),
+            .map(|(field, of)| match field {
+                DraftField::Text(input) => {
+                    let text = input.read(cx).text();
+                    let is_exact = of.kind == FieldKind::Escaped;
+                    Some(if is_exact { text } else { text.trim() }.to_owned())
+                }
                 DraftField::Flag(text) => Some(text.clone()),
                 DraftField::Locked => None,
             })
@@ -456,7 +482,7 @@ mod tests {
 
     #[test]
     fn every_field_has_a_label() {
-        for shown in [&AGENTS, &SNIPPETS, &RULES, &NOTIFICATIONS] {
+        for shown in [&AGENTS, &SNIPPETS, &TEXTS, &RULES, &NOTIFICATIONS] {
             assert_eq!(shown.labels.len(), shown.list.fields.len(), "{}", shown.id);
         }
     }

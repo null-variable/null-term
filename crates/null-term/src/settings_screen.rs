@@ -108,6 +108,7 @@ impl Page {
         match self {
             Self::General => Some(&settings_list::NOTIFICATIONS),
             Self::Rules => Some(&settings_list::RULES),
+            Self::Keymap => Some(&settings_list::TEXTS),
             Self::Shell => Some(&settings_list::SNIPPETS),
             Self::Agents => Some(&settings_list::AGENTS),
             _ => None,

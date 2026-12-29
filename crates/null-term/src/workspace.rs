@@ -6020,6 +6020,7 @@ exec cat
         assert!(cx.debug_bounds("key-problem").is_some());
         click("key-tab::next", cx);
         cx.simulate_keystrokes(new_tab);
+        cx.executor().advance_clock(crate::keymap_editor::NEXT_KEY);
         cx.run_until_parked();
         let shown = |action: &dyn gpui::Action, cx: &mut VisualTestContext| {
             cx.update(|window, cx| shortcut(action, window, cx))
@@ -6036,6 +6037,7 @@ exec cat
         assert!(shown(&NewTab, cx).is_none());
         click("key-tab::new", cx);
         cx.simulate_keystrokes(new_tab);
+        cx.executor().advance_clock(crate::keymap_editor::NEXT_KEY);
         cx.run_until_parked();
         assert!(shown(&NewTab, cx).is_some());
         assert!(
@@ -6043,6 +6045,42 @@ exec cat
             "{}",
             saved()
         );
+
+        // Keys that follow each other are one shortcut.
+        click("key-tab::next", cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("key-hint").is_some());
+        cx.simulate_keystrokes("c");
+        cx.executor().advance_clock(crate::keymap_editor::NEXT_KEY);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("key-hint").is_none());
+        assert!(saved().contains("\"ctrl-a c\""), "{}", saved());
+        click("key-reset-tab::next", cx);
+        assert!(!saved().contains("ctrl-a"), "{}", saved());
+        // Leaving the page does not wait for another key.
+        click("key-tab::next", cx);
+        cx.simulate_keystrokes("ctrl-a");
+        click("page-Shell", cx);
+        assert!(saved().contains("\"ctrl-a\""), "{}", saved());
+        click("page-Keymap", cx);
+        click("key-reset-tab::next", cx);
+
+        // A key can type text, and mistakes in it are explained.
+        click("texts-add", cx);
+        cx.simulate_input("ctrl-a g");
+        click("texts-field-1", cx);
+        cx.simulate_input("git status \\x");
+        click("entry-save", cx);
+        assert!(cx.debug_bounds("entry-problem").is_some());
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("r");
+        click("entry-save", cx);
+        let last = cx.update(|_, cx| settings::key_bindings(cx).unwrap().pop().unwrap());
+        assert_eq!(last.key, "ctrl-a g");
+        assert_eq!(last.command, Command::SendText("git status \r".into()));
+        click("texts-remove-0", cx);
+        assert!(!saved().contains("send_text"), "{}", saved());
 
         // Only the app knows which keys there are.
         click("page-General", cx);
