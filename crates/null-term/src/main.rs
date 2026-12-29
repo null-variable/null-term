@@ -7,6 +7,7 @@ mod chats;
 mod chrome;
 mod eyedropper;
 mod file_panel;
+mod font_picker;
 mod gui;
 mod host_form;
 mod host_key;

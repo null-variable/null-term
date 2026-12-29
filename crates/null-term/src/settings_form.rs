@@ -2,6 +2,7 @@
 
 use crate::{
     chrome::{RADIUS, Shades, button, text},
+    font_picker::{FontPicker, FontPickerEvent},
     keymap_editor::KeymapEditor,
     settings::{self, Settings},
     settings_list::ListEditor,
@@ -18,6 +19,15 @@ use terminal_view::TextInput;
 
 /// Settings that hold the path of a file.
 const FILES: [&str; 3] = ["background.image", "teleport.tsh_path", "terminal.shell"];
+/// Settings that hold the name of a font, or of several.
+const FONTS: [&str; 5] = [
+    "font.family",
+    "font.bold_family",
+    "font.italic_family",
+    "font.bold_italic_family",
+    "font.fallback",
+];
+const PROFILE: &str = "appearance.profile";
 const CONTROL_WIDTH: f32 = 300.;
 
 pub struct SettingsForm {
@@ -32,6 +42,10 @@ pub struct SettingsForm {
     /// Of the page, below its settings.
     list: Option<Entity<ListEditor>>,
     keymap: Option<Entity<KeymapEditor>>,
+    /// The name for a new profile.
+    new_profile: Entity<TextInput>,
+    /// The fonts for the setting with this `id`.
+    fonts: Option<(String, Entity<FontPicker>)>,
     /// Has the keyboard while no field does.
     home: FocusHandle,
 }
@@ -55,6 +69,8 @@ impl SettingsForm {
             problem: None,
             list: None,
             keymap: None,
+            new_profile: cx.new(|cx| TextInput::new("New profile", cx)),
+            fonts: None,
             home,
         };
         this.show(Page::General, window, cx);
@@ -64,6 +80,9 @@ impl SettingsForm {
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.problem = None;
+        self.fonts = None;
+        self.new_profile
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
         let home = self.home.clone();
         let list = page.list();
         self.list = list.map(|shown| cx.new(|cx| ListEditor::new(shown, home, cx)));
@@ -151,12 +170,73 @@ impl SettingsForm {
                 field.saved = field.input.read(cx).text().to_owned();
             }
         }
+        self.tell(setting.id(), result, cx);
+        is_saved
+    }
+
+    fn tell(&mut self, id: String, result: Result<(), String>, cx: &mut Context<Self>) {
         self.problem = result.err().map(|problem| {
             let problem = problem.trim_start_matches("config.toml: ").to_owned();
-            (setting.id(), problem.into())
+            (id, problem.into())
         });
         cx.notify();
-        is_saved
+    }
+
+    fn add_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What was typed belongs to the profile in use until now.
+        if !self.save_typed(cx) {
+            return;
+        }
+        let name = self.new_profile.read(cx).text().to_owned();
+        let result = settings::add_profile(&name, cx);
+        if result.is_ok() {
+            self.clear_new_profile(window, cx);
+        }
+        self.tell(PROFILE.into(), result, cx);
+    }
+
+    fn clear_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_profile
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.problem.take_if(|(at, _)| at == PROFILE);
+        window.focus(&self.home, cx);
+        cx.notify();
+    }
+
+    /// Shows the fonts below the setting, or hides them again.
+    fn toggle_fonts(&mut self, setting: &Setting, window: &mut Window, cx: &mut Context<Self>) {
+        let id = setting.id();
+        if self.fonts.take_if(|(at, _)| *at == id).is_some() {
+            window.focus(&self.home, cx);
+            cx.notify();
+            return;
+        }
+        let current = setting.text.clone();
+        let fonts = cx.new(|cx| FontPicker::new(&current, window, cx));
+        cx.subscribe_in(&fonts, window, |this, _, event, window, cx| {
+            let Some((id, _)) = this.fonts.take() else {
+                return;
+            };
+            window.focus(&this.home, cx);
+            cx.notify();
+            let FontPickerEvent::Chosen(name) = event else {
+                return;
+            };
+            let setting = this.settings.iter().find(|it| it.id() == id);
+            let Some(setting) = setting.cloned() else {
+                return;
+            };
+            let is_list = setting.kind == Kind::Texts && !setting.text.is_empty();
+            let text = match is_list {
+                true if setting.text.split(", ").any(|it| it == name.as_ref()) => return,
+                true => format!("{}, {name}", setting.text),
+                false => name.to_string(),
+            };
+            this.choose(&setting, Some(&text), cx);
+        })
+        .detach();
+        self.fonts = Some((id, fonts));
+        cx.notify();
     }
 
     /// For a click, which leaves the field that has the keyboard as it is.
@@ -303,33 +383,39 @@ impl SettingsForm {
                     }));
                 vec![switch.into_any_element()]
             }
-            Kind::Choice(names) => names
-                .iter()
-                .map(|name| {
-                    let is_chosen = *name == setting.text;
-                    let (setting, name) = (setting.clone(), name.clone());
-                    let selector = format!("setting-{id}-{name}");
-                    // The names of profiles are the user's.
-                    let shown = match self.page {
-                        Page::Appearance if setting.name == "profile" => name.clone(),
-                        _ => self::label(&name),
-                    };
-                    button(SharedString::from(selector.clone()), shown, shades)
-                        .role(Role::RadioButton)
-                        .aria_selected(is_chosen)
-                        .debug_selector(move || selector)
-                        .when(is_chosen, |button| {
-                            button
-                                .bg(shades.accent)
-                                .border_color(shades.accent)
-                                .text_color(shades.background)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.choose(&setting, Some(&name), cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect(),
+            Kind::Choice(names) => {
+                let mut choices: Vec<_> = names
+                    .iter()
+                    .map(|name| {
+                        let is_chosen = *name == setting.text;
+                        let (setting, name) = (setting.clone(), name.clone());
+                        let selector = format!("setting-{id}-{name}");
+                        // The names of profiles are the user's.
+                        let shown = match self.page {
+                            Page::Appearance if setting.name == "profile" => name.clone(),
+                            _ => self::label(&name),
+                        };
+                        button(SharedString::from(selector.clone()), shown, shades)
+                            .role(Role::RadioButton)
+                            .aria_selected(is_chosen)
+                            .debug_selector(move || selector)
+                            .when(is_chosen, |button| {
+                                button
+                                    .bg(shades.accent)
+                                    .border_color(shades.accent)
+                                    .text_color(shades.background)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose(&setting, Some(&name), cx);
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+                if id == PROFILE {
+                    choices.push(self.new_profile_field(shades, cx));
+                }
+                choices
+            }
             kind => {
                 let Some(field) = self.fields.get(&id) else {
                     return Vec::new();
@@ -353,6 +439,18 @@ impl SettingsForm {
                         .debug_selector(move || selector)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.choose_file(setting.clone(), cx);
+                        }))
+                        .into_any_element()
+                });
+                let fonts = FONTS.contains(&&*id).then(|| {
+                    let (setting, selector) = (setting.clone(), format!("choose-{id}"));
+                    let is_open = self.fonts.as_ref().is_some_and(|(at, _)| *at == id);
+                    button(SharedString::from(selector.clone()), "Choose…", shades)
+                        .aria_label(format!("Choose {label}"))
+                        .aria_expanded(is_open)
+                        .debug_selector(move || selector)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_fonts(&setting, window, cx);
                         }))
                         .into_any_element()
                 });
@@ -384,9 +482,46 @@ impl SettingsForm {
                     .on_key_down(keys)
                     .child(div().h(px(18.)).child(field.input.clone()));
                 let input = Some(input.into_any_element());
-                color.into_iter().chain(input).chain(file).collect()
+                let input = color.into_iter().chain(input);
+                input.chain(file).chain(fonts).collect()
             }
         }
+    }
+
+    fn new_profile_field(&self, shades: &Shades, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let keys = cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            match event.keystroke.key.as_str() {
+                "enter" => this.add_profile(window, cx),
+                "escape" => this.clear_new_profile(window, cx),
+                _ => return,
+            }
+            // Escape would close the settings.
+            cx.stop_propagation();
+        });
+        let input = div()
+            .debug_selector(|| "profile-name".into())
+            .flex_1()
+            .min_w_0()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(shades.border)
+            .bg(shades.background)
+            .on_key_down(keys)
+            .child(div().h(px(18.)).child(self.new_profile.clone()));
+        let add = button("profile-add", "Add", shades)
+            .aria_label("Add the new profile")
+            .debug_selector(|| "profile-add".into())
+            .on_click(cx.listener(|this, _, window, cx| this.add_profile(window, cx)));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .w_full()
+            .child(input)
+            .child(add)
+            .into_any_element()
     }
 }
 
@@ -399,7 +534,12 @@ impl Render for SettingsForm {
             .iter()
             .map(|(table, title)| {
                 let settings = self.settings.iter().filter(|it| it.table == *table);
-                let rows: Vec<_> = settings.map(|it| self.row(it, &shades, cx)).collect();
+                let mut rows = Vec::new();
+                for setting in settings {
+                    rows.push(self.row(setting, &shades, cx).into_any_element());
+                    let fonts = self.fonts.as_ref().filter(|(at, _)| *at == setting.id());
+                    rows.extend(fonts.map(|(_, fonts)| fonts.clone().into_any_element()));
+                }
                 div()
                     .flex()
                     .flex_col()

@@ -5969,6 +5969,44 @@ exec cat
         assert_eq!(size(cx), 20.);
         assert!(cx.debug_bounds("settings-screen").is_some());
 
+        // A font is chosen with the keyboard or the mouse, and the fallbacks are a list.
+        let fonts = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| terminal_view::appearance(cx).font.clone())
+        };
+        click("choose-font.family", cx);
+        assert!(cx.debug_bounds("font-Test Sans").is_some());
+        cx.simulate_input("mono");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("font-Test Sans").is_none());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(fonts(cx).family, "Test Mono");
+        assert!(cx.debug_bounds("font-picker").is_none());
+        click("choose-font.fallback", cx);
+        cx.simulate_keystrokes("down enter");
+        click("choose-font.fallback", cx);
+        click("font-Test Mono", cx);
+        assert_eq!(fonts(cx).fallback, ["Test Sans", "Test Mono"]);
+        click("choose-font.family", cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("font-picker").is_none());
+        assert!(cx.debug_bounds("settings-screen").is_some());
+
+        // A new profile looks the same until something in it changes.
+        click("page-Appearance", cx);
+        click("profile-add", cx);
+        assert!(cx.debug_bounds("setting-problem").is_some());
+        click("profile-name", cx);
+        cx.simulate_input("work");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("setting-problem").is_none());
+        assert!(saved().contains("profile = \"work\""), "{}", saved());
+        assert_eq!(size(cx), 20.);
+        click("setting-appearance.profile-default", cx);
+        click("page-Font", cx);
+
         // A mistake stays on the page until it is fixed.
         click("setting-font.size", cx);
         cx.simulate_keystrokes("secondary-a");

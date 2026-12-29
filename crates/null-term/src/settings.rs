@@ -235,6 +235,11 @@ pub fn save_setting(
     })
 }
 
+/// Adds a profile that starts as the one in use, and uses it.
+pub fn add_profile(name: &str, cx: &mut App) -> Result<(), String> {
+    change(cx, |dir, _, check| config::add_profile(dir, name, check))
+}
+
 /// The entries of a list for a form, as the file has them now.
 pub fn entries(list: &config::List, cx: &App) -> Result<Vec<config::Entry>, String> {
     let settings = cx.try_global::<Settings>();

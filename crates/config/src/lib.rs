@@ -16,7 +16,7 @@ pub use edit::{
 use encoding_rs::Encoding;
 pub use entries::{Entry, FieldKind, List, ListField, entries, save_entry, save_keys};
 pub use export::export_theme;
-pub use form::{Kind, Setting, reset_setting, save_setting, settings};
+pub use form::{Kind, Setting, add_profile, reset_setting, save_setting, settings};
 pub use hosts::{Host, HostKind, all_hosts};
 pub use import::import_theme;
 pub use schema::schema;

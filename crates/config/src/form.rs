@@ -135,6 +135,28 @@ pub fn save_setting(
     save_checked(dir, changed, check)
 }
 
+/// Adds a profile that starts as the one in use, and uses it.
+pub fn add_profile(
+    dir: &Path,
+    name: &str,
+    check: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<Config, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The profile needs a name".into());
+    }
+    let text = read(dir)?;
+    let file: Table = parse(&text, FILE)?;
+    let path = ["appearance", "profiles", name];
+    if name == DEFAULT_PROFILE || at(&file, &path).is_some() {
+        return Err(format!("There already is a profile \"{name}\""));
+    }
+    let in_use = parse::<ConfigFile>(&text, FILE)?.appearance.profile;
+    let text = with_value(&text, &["appearance", "profile"], name)?;
+    let text = with_value(&text, &[&path[..], &["inherits"]].concat(), in_use)?;
+    save_checked(dir, text, check)
+}
+
 /// Takes the setting out of the file, so that the default or the inherited value applies.
 pub fn reset_setting(
     dir: &Path,
@@ -333,6 +355,38 @@ mod tests {
         for (old, new) in all.iter().zip(settings(&dir).unwrap()) {
             assert_eq!(new.is_set, !old.text.is_empty(), "{new:?}");
             assert_eq!(new.text, old.text);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_profile_starts_as_the_one_in_use() {
+        let dir = env::temp_dir().join(format!("nt-form-new-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = |_: &Config| Ok(());
+        for before in [
+            "# mine\n",
+            "# mine\nappearance = { theme = \"null-light\" }\n",
+            "# mine\n[appearance]\nprofile = \"default\"\n[appearance.profiles.default]\nfont.size = 20\n",
+        ] {
+            fs::write(dir.join(FILE), before).unwrap();
+            let size = load(&dir).unwrap().dark.font.size;
+            add_profile(&dir, " my work ", ok).unwrap();
+            let shown = find(&dir, "font", "size");
+            assert_eq!((shown.text, shown.is_set), (size.to_string(), false));
+            assert_eq!(find(&dir, "appearance", "profile").text, "my work");
+            // Changes stay in the new one.
+            let size_setting = find(&dir, "font", "size");
+            save_setting(&dir, &size_setting, "30", ok).unwrap();
+            let profile = find(&dir, "appearance", "profile");
+            let saved = save_setting(&dir, &profile, "default", ok).unwrap();
+            assert_eq!(saved.dark.font.size, size);
+            let text = fs::read_to_string(dir.join(FILE)).unwrap();
+            assert!(text.starts_with("# mine\n"), "{text}");
+            for wrong in ["", " ", "default", "my work"] {
+                assert!(add_profile(&dir, wrong, ok).is_err(), "{wrong:?}");
+            }
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), text);
         }
         fs::remove_dir_all(&dir).unwrap();
     }
