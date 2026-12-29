@@ -26,8 +26,9 @@ use alacritty_terminal::{
     },
 };
 use mux_protocol::{
-    Color, CommandEnd, Cursor, CursorShape, Direction, Frame, FrameVersion, GridSize, Image, Modes,
-    Row, Run, RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint, TextRange, ThemeColors,
+    Color, CommandEnd, Cursor, CursorShape, Direction, Frame, FrameVersion, GridSize, ImageSlice,
+    Modes, Picture, Row, Run, RunKind, ScrollInfo, ScrollTo, SearchDir, Style, TextPoint,
+    TextRange, ThemeColors,
 };
 use packed::PackedRow;
 use search::SearchText;
@@ -621,9 +622,9 @@ impl Terminal {
         }
     }
 
-    /// By the key in an `ImageSlice`.
-    pub fn image(&self, key: u32) -> Option<Image> {
-        self.graphics.image(key).cloned()
+    /// By the key in an `ImageSlice`, without the first `since` steps.
+    pub fn picture(&self, key: u32, since: u32) -> Option<Picture> {
+        self.graphics.picture(key, since)
     }
 
     fn set_link(&mut self, link: Option<Hyperlink>) {
@@ -1159,7 +1160,10 @@ impl Terminal {
             let cell = &line[col];
             let slice = cell.hyperlink();
             let slice = slice.and_then(|link| graphics::slice(&link, col as u16));
-            images.extend(slice.filter(|slice| self.graphics.image(slice.key).is_some()));
+            images.extend(slice.and_then(|slice| {
+                let version = self.graphics.version(slice.key)?;
+                Some(ImageSlice { version, ..slice })
+            }));
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }

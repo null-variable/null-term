@@ -1,5 +1,5 @@
 {
-  "protocol": 63,
+  "protocol": 64,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -781,11 +781,18 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0
+                  },
+                  "since": {
+                    "description": "How many of its steps the client has. Only the others are sent.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
                   }
                 },
                 "required": [
                   "pane",
-                  "key"
+                  "key",
+                  "since"
                 ]
               }
             },
@@ -2450,7 +2457,7 @@
               "Image": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/Image"
+                    "$ref": "#/$defs/Picture"
                   },
                   {
                     "type": "null"
@@ -3486,6 +3493,12 @@
             "format": "uint32",
             "minimum": 0
           },
+          "version": {
+            "description": "Another one means that the picture has changed.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
           "row": {
             "description": "Which row of the picture this is.",
             "type": "integer",
@@ -3510,6 +3523,7 @@
         "required": [
           "col",
           "key",
+          "version",
           "row",
           "cols",
           "rows"
@@ -3650,6 +3664,229 @@
           "range"
         ]
       },
+      "Picture": {
+        "description": "Frames count from 0. The first one is the picture itself.",
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "steps": {
+            "description": "What makes the frames, in this order. Steps are only ever added.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/PictureStep"
+            }
+          },
+          "playback": {
+            "$ref": "#/$defs/Playback"
+          }
+        },
+        "required": [
+          "version",
+          "width",
+          "height",
+          "steps",
+          "playback"
+        ]
+      },
+      "PictureStep": {
+        "oneOf": [
+          {
+            "description": "Draws on a frame, which is new if it is the one after the last.",
+            "type": "object",
+            "properties": {
+              "Draw": {
+                "type": "object",
+                "properties": {
+                  "frame": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  "background": {
+                    "description": "What a new frame starts as.",
+                    "$ref": "#/$defs/Background"
+                  },
+                  "at": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "image": {
+                    "$ref": "#/$defs/Image"
+                  },
+                  "blends": {
+                    "description": "Whether what is below shows through.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "frame",
+                  "background",
+                  "at",
+                  "image",
+                  "blends"
+                ]
+              }
+            },
+            "required": [
+              "Draw"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Draws a part of a frame on another place or frame.",
+            "type": "object",
+            "properties": {
+              "Copy": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  "from_at": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "to": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  "to_at": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "size": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "blends": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "from",
+                  "from_at",
+                  "to",
+                  "to_at",
+                  "size",
+                  "blends"
+                ]
+              }
+            },
+            "required": [
+              "Copy"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Background": {
+        "oneOf": [
+          {
+            "description": "Red, green, blue and alpha.",
+            "type": "object",
+            "properties": {
+              "Color": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            },
+            "required": [
+              "Color"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Frame": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "Frame"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "Image": {
         "type": "object",
         "properties": {
@@ -3694,6 +3931,64 @@
           "Png",
           "Rgb",
           "Rgba"
+        ]
+      },
+      "Playback": {
+        "type": "object",
+        "properties": {
+          "gaps": {
+            "description": "How long each frame shows, in milliseconds. Those with 0 are skipped.",
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "play": {
+            "$ref": "#/$defs/Play"
+          },
+          "times": {
+            "description": "How often to play it. 0 is without an end.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "current": {
+            "description": "The frame that the program chose last.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "jumps": {
+            "description": "How often it chose one.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "gaps",
+          "play",
+          "times",
+          "current",
+          "jumps"
+        ]
+      },
+      "Play": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "Stopped",
+              "Looping"
+            ]
+          },
+          {
+            "description": "Waits for more frames at the end.",
+            "type": "string",
+            "const": "Loading"
+          }
         ]
       },
       "Listing": {

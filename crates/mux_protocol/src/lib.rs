@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 63;
-pub const MIN_PROTOCOL: u16 = 63;
+pub const PROTOCOL: u16 = 64;
+pub const MIN_PROTOCOL: u16 = 64;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -200,6 +200,8 @@ pub enum Request {
     GetImage {
         pane: PaneId,
         key: u32,
+        /// How many of its steps the client has. Only the others are sent.
+        since: u32,
     },
     /// Asks the GUI to show or hide the quick terminal. Fails if none is attached.
     ToggleQuick,
@@ -383,7 +385,7 @@ pub enum Response {
     Matches(Vec<TextRange>),
     Link(Option<Link>),
     /// `None` if the program has deleted it.
-    Image(Option<Image>),
+    Image(Option<Picture>),
     Remote(RemoteId),
     Listing(Listing),
     Transfer(TransferId),
@@ -1012,11 +1014,81 @@ pub struct ImageSlice {
     pub col: u16,
     /// Never stands for another picture in the same pane.
     pub key: u32,
+    /// Another one means that the picture has changed.
+    pub version: u32,
     /// Which row of the picture this is.
     pub row: u16,
     /// The cells that the whole picture has to fit into.
     pub cols: u16,
     pub rows: u16,
+}
+
+/// Frames count from 0. The first one is the picture itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Picture {
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    /// What makes the frames, in this order. Steps are only ever added.
+    pub steps: Vec<PictureStep>,
+    pub playback: Playback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum PictureStep {
+    /// Draws on a frame, which is new if it is the one after the last.
+    Draw {
+        frame: u32,
+        /// What a new frame starts as.
+        background: Background,
+        at: (u32, u32),
+        image: Image,
+        /// Whether what is below shows through.
+        blends: bool,
+    },
+    /// Draws a part of a frame on another place or frame.
+    Copy {
+        from: u32,
+        from_at: (u32, u32),
+        to: u32,
+        to_at: (u32, u32),
+        size: (u32, u32),
+        blends: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Background {
+    /// Red, green, blue and alpha.
+    Color([u8; 4]),
+    Frame(u32),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Playback {
+    /// How long each frame shows, in milliseconds. Those with 0 are skipped.
+    pub gaps: Vec<u32>,
+    pub play: Play,
+    /// How often to play it. 0 is without an end.
+    pub times: u32,
+    /// The frame that the program chose last.
+    pub current: u32,
+    /// How often it chose one.
+    pub jumps: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Play {
+    #[default]
+    Stopped,
+    /// Waits for more frames at the end.
+    Loading,
+    Looping,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

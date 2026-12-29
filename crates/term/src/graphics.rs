@@ -1,7 +1,7 @@
 //! The kitty graphics protocol: pictures that programs send with the output.
 //!
-//! shortcut: only data inside the output, without animations, cut-outs and layers. Programs are
-//! told so and can fall back. Files stay unread, as a remote program could name any.
+//! shortcut: only data inside the output, without cut-outs and layers. Programs are told so and can
+//! fall back. Files stay unread, as a remote program could name any.
 
 use crate::sixel;
 use alacritty_terminal::term::cell::Hyperlink;
@@ -10,13 +10,16 @@ use base64::{
     alphabet::STANDARD,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
-use mux_protocol::{Image, ImageFormat, ImageSlice};
+use flate2::{Compression, write::ZlibEncoder};
+use mux_protocol::{
+    Background, Image, ImageFormat, ImageSlice, Picture, PictureStep, Play, Playback,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::Write as _};
 
 /// Starts the sequences in what the scanner finds.
 pub(crate) const START: &[u8] = b"\x1b_G";
-/// In bytes, as sent. Has to fit into a message to the GUI.
+/// For a picture with all its frames, as sent. Has to fit into a message to the GUI.
 const MAX_BYTES: usize = 12 * 1024 * 1024;
 /// For all pictures of a terminal. The oldest go first.
 const MAX_TOTAL_BYTES: usize = 48 * 1024 * 1024;
@@ -24,6 +27,12 @@ const MAX_TOTAL_BYTES: usize = 48 * 1024 * 1024;
 pub(crate) const MAX_SEQUENCE: usize = MAX_BYTES / 3 * 4 + 1024;
 const MAX_SIDE: u32 = 10_000;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
+/// For all frames of a picture, as the GUI has to keep them unpacked.
+const MAX_ANIMATED_PIXELS: u64 = 64 * 1024 * 1024;
+/// shortcut: changes to a frame add up as well, so a program cannot change one forever.
+const MAX_STEPS: usize = 10_000;
+/// In milliseconds, as the protocol says.
+const DEFAULT_GAP: u32 = 40;
 const URI: &str = "null-term:image";
 
 const BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -34,9 +43,11 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Graphics {
     /// By a number that is never used again, so that clients can keep what they have.
-    images: BTreeMap<u32, Image>,
+    images: BTreeMap<u32, Picture>,
     /// What the programs call them.
     names: BTreeMap<u32, u32>,
+    /// The names of those that programs only gave a number, by the number.
+    numbers: BTreeMap<u32, u32>,
     last: u32,
     /// Waits for the rest of its data.
     pending: Option<(Command, Vec<u8>)>,
@@ -58,6 +69,11 @@ struct Command {
     has_more: bool,
     quiet: u32,
     is_unsupported: bool,
+    at: (u32, u32),
+    area: (u32, u32),
+    /// Another place, or how to draw a frame.
+    other: (u32, u32),
+    gap: i32,
 }
 
 /// Where the cursor is, a picture goes.
@@ -75,7 +91,7 @@ pub(crate) struct Outcome {
     pub place: Option<Place>,
     /// Pictures have to go from the screen.
     pub clears_screen: bool,
-    /// Pictures are gone wherever they were.
+    /// Pictures are gone or look different wherever they were.
     pub is_changed: bool,
 }
 
@@ -104,7 +120,14 @@ impl Command {
                 "C" => command.keeps_cursor = number == 1,
                 "m" => command.has_more = number == 1,
                 "q" => command.quiet = number,
-                "x" | "y" | "w" | "h" | "U" | "P" => command.is_unsupported |= number != 0,
+                "x" => command.at.0 = number,
+                "y" => command.at.1 = number,
+                "w" => command.area.0 = number,
+                "h" => command.area.1 = number,
+                "X" => command.other.0 = number,
+                "Y" => command.other.1 = number,
+                "z" => command.gap = value.parse().unwrap_or(0),
+                "U" | "P" => command.is_unsupported |= number != 0,
                 _ => {}
             }
         }
@@ -182,8 +205,17 @@ impl Graphics {
         self.pending = None;
     }
 
-    pub fn image(&self, key: u32) -> Option<&Image> {
-        self.images.get(&key)
+    pub fn version(&self, key: u32) -> Option<u32> {
+        Some(self.images.get(&key)?.version)
+    }
+
+    pub fn picture(&self, key: u32, since: u32) -> Option<Picture> {
+        let picture = self.images.get(&key)?;
+        Some(Picture {
+            steps: picture.steps.iter().skip(since as usize).cloned().collect(),
+            playback: picture.playback.clone(),
+            ..*picture
+        })
     }
 
     /// `sequence` starts after `START`.
@@ -196,8 +228,10 @@ impl Graphics {
         let mut command = Command::parse(control);
         let mut all = Vec::new();
         // Only the first part has an action. Another one gives up on an unfinished picture.
+        // Only frames repeat it.
         if let Some((first, before)) = self.pending.take()
-            && command.action.is_none()
+            && (command.action.is_none()
+                || (command.action, first.action) == (Some('f'), Some('f')))
         {
             let has_more = command.has_more;
             command = Command { has_more, ..first };
@@ -217,7 +251,8 @@ impl Graphics {
         }
         let mut outcome = Outcome::default();
         let result = self.finish(&mut command, &all, cell_px, &mut outcome);
-        if command.action != Some('d') {
+        // Programs do not wait for an answer about how to play.
+        if command.action != Some('d') && (command.action != Some('a') || result.is_err()) {
             outcome.reply = command.reply(&result);
         }
         outcome
@@ -238,8 +273,12 @@ impl Graphics {
         outcome: &mut Outcome,
     ) -> Result<(), &'static str> {
         let action = command.action.unwrap_or('t');
-        if command.is_unsupported && matches!(action, 'T' | 'p') {
+        let is_cut = command.at != (0, 0) || command.area != (0, 0);
+        if (command.is_unsupported || is_cut) && matches!(action, 'T' | 'p') {
             return Err("EINVAL:not supported");
+        }
+        if command.id == 0 && !matches!(action, 't' | 'T' | 'q') {
+            command.id = self.numbers.get(&command.number).copied().unwrap_or(0);
         }
         match action {
             't' | 'T' | 'q' => {
@@ -253,6 +292,10 @@ impl Graphics {
                 if command.id == 0 && command.number != 0 {
                     // Far from what programs count themselves.
                     command.id = 0x8000_0000 | (self.last + 1);
+                    // Those of pictures that are gone lead nowhere.
+                    let names = &self.names;
+                    self.numbers.retain(|_, name| names.contains_key(name));
+                    self.numbers.insert(command.number, command.id);
                 }
                 let key = self.add(image);
                 if command.id != 0
@@ -278,14 +321,14 @@ impl Graphics {
                 match kind.to_ascii_lowercase() {
                     // shortcut: the data stays until newer pictures need the room.
                     'a' => outcome.clears_screen = true,
-                    'i' => {
+                    'i' | 'n' => {
                         let Some(key) = self.names.remove(&command.id) else {
                             return Ok(());
                         };
                         let image = self.images.remove(&key);
                         // Under another number, it is in none of the places anymore.
-                        if let Some(image) = image.filter(|_| kind == 'i') {
-                            let key = self.add(image);
+                        if let Some(image) = image.filter(|_| kind.is_ascii_lowercase()) {
+                            let key = self.keep(image);
                             self.names.insert(command.id, key);
                         }
                         outcome.is_changed = true;
@@ -294,22 +337,63 @@ impl Graphics {
                 }
                 Ok(())
             }
+            'f' | 'a' | 'c' => {
+                let key = self.names.get(&command.id).copied();
+                let picture = key.and_then(|key| self.images.get_mut(&key));
+                let (Some(key), Some(picture)) = (key, picture) else {
+                    return Err("ENOENT:no such picture");
+                };
+                match action {
+                    'f' => add_frame(picture, command, data)?,
+                    'a' => control(picture, command)?,
+                    _ => copy(picture, command)?,
+                }
+                picture.version += 1;
+                outcome.is_changed = true;
+                self.make_room(key);
+                Ok(())
+            }
             _ => Err("EINVAL:not supported"),
         }
     }
 
     fn add(&mut self, image: Image) -> u32 {
+        self.keep(Picture {
+            version: 0,
+            width: image.width,
+            height: image.height,
+            steps: vec![PictureStep::Draw {
+                frame: 0,
+                background: Background::Color([0; 4]),
+                at: (0, 0),
+                image,
+                blends: false,
+            }],
+            playback: Playback {
+                gaps: vec![0],
+                ..Playback::default()
+            },
+        })
+    }
+
+    fn keep(&mut self, picture: Picture) -> u32 {
         self.last += 1;
-        self.images.insert(self.last, image);
-        let mut total: usize = self.images.values().map(|image| image.data.len()).sum();
+        self.images.insert(self.last, picture);
+        self.make_room(self.last);
+        self.last
+    }
+
+    /// Forgets the oldest pictures if there are too many, but not `newest`.
+    fn make_room(&mut self, newest: u32) {
+        let mut total: usize = self.images.values().map(bytes).sum();
         while total > MAX_TOTAL_BYTES
-            && let Some((_, old)) = self.images.pop_first()
+            && let Some(oldest) = self.images.keys().copied().find(|key| *key != newest)
+            && let Some(old) = self.images.remove(&oldest)
         {
-            total -= old.data.len();
+            total -= bytes(&old);
         }
         let images = &self.images;
         self.names.retain(|_, key| images.contains_key(key));
-        self.last
     }
 
     fn place(
@@ -343,6 +427,131 @@ impl Graphics {
     }
 }
 
+fn bytes(picture: &Picture) -> usize {
+    let steps = picture.steps.iter().map(|step| match step {
+        PictureStep::Draw { image, .. } => image.data.len(),
+        PictureStep::Copy { .. } => 0,
+    });
+    steps.sum()
+}
+
+/// Programs count from 1.
+fn frame(picture: &Picture, number: u32) -> Result<u32, &'static str> {
+    let is_there = (1..=picture.playback.gaps.len()).contains(&(number as usize));
+    is_there.then(|| number - 1).ok_or("ENOENT:no such frame")
+}
+
+/// Whether an area lies inside the picture.
+fn holds(picture: &Picture, at: (u32, u32), size: (u32, u32)) -> bool {
+    let fits = |at: u32, size, side| at.checked_add(size).is_some_and(|end| end <= side);
+    fits(at.0, size.0, picture.width) && fits(at.1, size.1, picture.height)
+}
+
+fn add_frame(picture: &mut Picture, command: &Command, data: &[u8]) -> Result<(), &'static str> {
+    if !matches!(command.medium, None | Some('d')) {
+        return Err("EINVAL:only direct data is supported");
+    }
+    let mut image = command.image(data)?;
+    if !holds(picture, command.at, (image.width, image.height)) {
+        return Err("EINVAL:the frame is larger than the picture");
+    }
+    let count = picture.playback.gaps.len() as u32;
+    let changed = frame(picture, command.cells.1).ok();
+    let background = match command.cells.0 {
+        0 => Background::Color(command.other.1.to_be_bytes()),
+        _ if changed.is_some() => Background::Color([0; 4]),
+        number => Background::Frame(frame(picture, number)?),
+    };
+    if !image.is_compressed && image.format != ImageFormat::Png {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        let packed = encoder
+            .write_all(&image.data)
+            .and_then(|()| encoder.finish());
+        image.data = packed.map_err(|_| "EIO:the frame could not be packed")?;
+        image.is_compressed = true;
+    }
+    let frames = u64::from(count) + u64::from(changed.is_none());
+    let pixels = u64::from(picture.width) * u64::from(picture.height) * frames;
+    if picture.steps.len() >= MAX_STEPS
+        || bytes(picture) + image.data.len() > MAX_BYTES
+        || changed.is_none() && pixels > MAX_ANIMATED_PIXELS
+    {
+        return Err("ENOSPC:the animation is too large");
+    }
+    picture.steps.push(PictureStep::Draw {
+        frame: changed.unwrap_or(count),
+        background,
+        at: command.at,
+        image,
+        blends: command.other.0 != 1,
+    });
+    let gaps = &mut picture.playback.gaps;
+    if changed.is_none() {
+        gaps.push(DEFAULT_GAP);
+    }
+    if command.gap != 0 {
+        gaps[changed.unwrap_or(count) as usize] = command.gap.max(0) as u32;
+    }
+    Ok(())
+}
+
+fn control(picture: &mut Picture, command: &Command) -> Result<(), &'static str> {
+    let (current, timed) = command.cells;
+    let current = (current != 0)
+        .then(|| frame(picture, current))
+        .transpose()?;
+    let timed = (timed != 0).then(|| frame(picture, timed)).transpose()?;
+    let playback = &mut picture.playback;
+    if let Some(timed) = timed.filter(|_| command.gap != 0) {
+        playback.gaps[timed as usize] = command.gap.max(0) as u32;
+    }
+    if let Some(current) = current {
+        playback.current = current;
+        playback.jumps = playback.jumps.wrapping_add(1);
+    }
+    match command.size.0 {
+        1 => playback.play = Play::Stopped,
+        2 => playback.play = Play::Loading,
+        3 => playback.play = Play::Looping,
+        _ => {}
+    }
+    // 1 is without an end, and others are one more than the times.
+    if let Some(times) = command.size.1.checked_sub(1) {
+        playback.times = times;
+    }
+    Ok(())
+}
+
+fn copy(picture: &mut Picture, command: &Command) -> Result<(), &'static str> {
+    let (to, from) = command.cells;
+    let (from, to) = (frame(picture, from)?, frame(picture, to)?);
+    let side = |chosen, whole| if chosen == 0 { whole } else { chosen };
+    let size = (
+        side(command.area.0, picture.width),
+        side(command.area.1, picture.height),
+    );
+    let (from_at, to_at) = (command.other, command.at);
+    if !holds(picture, from_at, size) || !holds(picture, to_at, size) {
+        return Err("EINVAL:the area is not inside the picture");
+    }
+    let is_apart = from_at.0.abs_diff(to_at.0) >= size.0 || from_at.1.abs_diff(to_at.1) >= size.1;
+    if from == to && !is_apart {
+        return Err("EINVAL:the areas overlap");
+    }
+    if picture.steps.len() >= MAX_STEPS {
+        return Err("ENOSPC:the animation is too large");
+    }
+    picture.steps.push(PictureStep::Copy {
+        from,
+        from_at,
+        to,
+        to_at,
+        size,
+        blends: !command.keeps_cursor,
+    });
+    Ok(())
+}
+
 /// Marks the first cell of each line a picture covers. As a link, the mark stays with the cell
 /// wherever the grid moves it, and goes when something else is written there.
 pub(crate) fn mark(place: &Place, row: u16) -> Hyperlink {
@@ -356,7 +565,7 @@ pub(crate) fn is_mark(link: &Hyperlink) -> bool {
     link.uri() == URI
 }
 
-/// The part of a picture that starts at a marked cell.
+/// The part of a picture that starts at a marked cell. Does not know the version.
 pub(crate) fn slice(link: &Hyperlink, col: u16) -> Option<ImageSlice> {
     if !is_mark(link) {
         return None;
@@ -369,6 +578,7 @@ pub(crate) fn slice(link: &Hyperlink, col: u16) -> Option<ImageSlice> {
     (row < rows && cols > 0).then_some(ImageSlice {
         col,
         key,
+        version: 0,
         row,
         cols,
         rows,
@@ -386,6 +596,116 @@ mod tests {
         graphics.run(format!("{control};{data}").as_bytes(), CELL)
     }
 
+    fn image(graphics: &Graphics, key: u32) -> Option<&Image> {
+        match graphics.images.get(&key)?.steps.first()? {
+            PictureStep::Draw { image, .. } => Some(image),
+            PictureStep::Copy { .. } => None,
+        }
+    }
+
+    #[test]
+    fn animations_get_frames_and_play() {
+        let mut graphics = Graphics::default();
+        // By its number only, as some programs do.
+        let outcome = run(&mut graphics, "a=T,f=24,s=2,v=1,I=7", b"abcdef");
+        let key = outcome.place.unwrap().key;
+        let error = |outcome: Outcome| {
+            let reply = outcome.reply.unwrap();
+            reply
+                .split_once(';')
+                .unwrap()
+                .1
+                .split(':')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+
+        // Each part of a frame says that it is one.
+        let data = BASE64.encode(b"abcdef");
+        let (first, rest) = data.split_at(4);
+        let first = format!("a=f,f=24,s=2,v=1,I=7,z=100,m=1;{first}");
+        assert!(graphics.run(first.as_bytes(), CELL).reply.is_none());
+        let outcome = graphics.run(format!("a=f,m=0;{rest}").as_bytes(), CELL);
+        assert!(outcome.is_changed && outcome.reply.unwrap().contains("OK"));
+        // One pixel on what the second frame shows.
+        run(&mut graphics, "a=f,f=24,s=1,v=1,x=1,c=2,X=1,I=7", b"abc");
+        // The second frame changes, and does not show anymore.
+        run(&mut graphics, "a=f,f=24,s=1,v=1,r=2,z=-1,I=7", b"abc");
+        let picture = graphics.picture(key, 2).unwrap();
+        assert_eq!((picture.version, picture.steps.len()), (3, 2));
+        assert_eq!(picture.playback.gaps, [0, 0, DEFAULT_GAP]);
+        let drawn = |step: &PictureStep| match step {
+            PictureStep::Draw {
+                frame,
+                background,
+                at,
+                blends,
+                ..
+            } => (*frame, *background, *at, *blends),
+            step => panic!("{step:?}"),
+        };
+        let third = (2, Background::Frame(1), (1, 0), false);
+        assert_eq!(drawn(&picture.steps[0]), third);
+        let second = (1, Background::Color([0; 4]), (0, 0), true);
+        assert_eq!(drawn(&picture.steps[1]), second);
+
+        let outcome = run(&mut graphics, "a=a,I=7,s=3,v=3,r=1,z=50,c=2", b"");
+        assert!(outcome.is_changed && outcome.reply.is_none());
+        let expected = Playback {
+            gaps: vec![50, 0, DEFAULT_GAP],
+            play: Play::Looping,
+            times: 2,
+            current: 1,
+            jumps: 1,
+        };
+        assert_eq!(graphics.picture(key, 0).unwrap().playback, expected);
+
+        run(&mut graphics, "a=c,I=7,r=1,c=3,w=1,h=1,X=1,C=1", b"");
+        let copied = PictureStep::Copy {
+            from: 0,
+            from_at: (1, 0),
+            to: 2,
+            to_at: (0, 0),
+            size: (1, 1),
+            blends: false,
+        };
+        assert_eq!(graphics.picture(key, 4).unwrap().steps, [copied]);
+        for (control, expected) in [
+            ("a=c,I=7,r=1,c=4", "ENOENT"),
+            ("a=c,I=7,r=1,c=1", "EINVAL"),
+            ("a=c,I=7,r=1,c=2,x=1", "EINVAL"),
+            ("a=a,I=7,c=4", "ENOENT"),
+            ("a=f,I=7,f=24,s=1,v=1,x=2", "EINVAL"),
+            ("a=f,I=7,f=24,s=1,v=1,x=4294967295", "EINVAL"),
+            ("a=f,I=7,f=24,s=1,v=1,c=9", "ENOENT"),
+        ] {
+            assert_eq!(
+                error(run(&mut graphics, control, b"abc")),
+                expected,
+                "{control}"
+            );
+        }
+        assert_eq!(graphics.picture(key, 0).unwrap().version, 5);
+
+        assert!(run(&mut graphics, "a=d,d=N,I=7", b"").is_changed);
+        assert!(graphics.images.is_empty());
+    }
+
+    #[test]
+    fn animations_have_a_limit() {
+        let mut graphics = Graphics::default();
+        // Packed, so that nobody has looked at the data.
+        run(&mut graphics, "a=t,o=z,f=24,s=8000,v=4000,i=1", b"abc");
+        let mut add = || {
+            run(&mut graphics, "a=f,f=24,s=1,v=1,i=1", b"abc")
+                .reply
+                .unwrap()
+        };
+        assert!(add().contains("OK"));
+        assert!(add().contains("ENOSPC"));
+    }
+
     #[test]
     fn pictures_arrive_in_parts() {
         let mut graphics = Graphics::default();
@@ -397,7 +717,7 @@ mod tests {
         assert_eq!(outcome.reply.as_deref(), Some("\x1b_Gi=5;OK\x1b\\"));
         let place = outcome.place.unwrap();
         assert_eq!((place.cols, place.rows), (3, 2));
-        assert_eq!(graphics.image(place.key).unwrap().data.len(), 2700);
+        assert_eq!(image(&graphics, place.key).unwrap().data.len(), 2700);
 
         // Only the width is given.
         let place = graphics.run(b"a=p,i=5,c=8,q=1", CELL).place.unwrap();
@@ -413,7 +733,9 @@ mod tests {
             ("a=t,f=100,i=1", "EBADPNG"),
             ("a=t,t=f,i=1", "EINVAL"),
             ("a=p,i=1", "ENOENT"),
-            ("a=f,i=1", "EINVAL"),
+            ("a=f,i=1", "ENOENT"),
+            ("a=a,i=1,s=3", "ENOENT"),
+            ("a=x,i=1", "EINVAL"),
         ] {
             let reply = run(&mut graphics, control, b"abc").reply.unwrap();
             assert!(reply.starts_with(&format!("\x1b_Gi=1;{error}:")), "{reply}");
@@ -433,13 +755,13 @@ mod tests {
         let control = "a=T,f=24,s=1,v=1,i=1";
         let first = run(&mut graphics, control, b"abc").place.unwrap().key;
         let outcome = run(&mut graphics, control, b"def");
-        assert!(outcome.is_changed && graphics.image(first).is_none());
+        assert!(outcome.is_changed && image(&graphics, first).is_none());
         let second = outcome.place.unwrap().key;
 
         assert!(run(&mut graphics, "a=d,d=i,i=1", b"").is_changed);
-        assert!(graphics.image(second).is_none());
+        assert!(image(&graphics, second).is_none());
         let third = run(&mut graphics, "a=p,i=1", b"").place.unwrap().key;
-        assert_eq!(graphics.image(third).unwrap().data, b"def");
+        assert_eq!(image(&graphics, third).unwrap().data, b"def");
         run(&mut graphics, "a=d,d=I,i=1", b"");
         assert!(graphics.images.is_empty());
     }

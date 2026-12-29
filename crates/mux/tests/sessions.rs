@@ -3,9 +3,9 @@
 use ipc::{Client, Listener};
 use mux_protocol::{
     AgentState, AgentStatus, ClientRole, Color, Envelope, Event, EventKind, Excerpt, Frame,
-    GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, RecordingRequest, Request,
-    Response, ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint, TextRange,
-    WindowMode, WindowState, read_message, write_message,
+    GridSize, MIN_PROTOCOL, MuxError, PROTOCOL, PaneFilter, PaneId, PictureStep, RecordingRequest,
+    Request, Response, ScrollTo, SearchDir, SpawnTarget, SplitDir, SplitTree, Tab, TextPoint,
+    TextRange, WindowMode, WindowState, read_message, write_message,
 };
 use std::{
     io,
@@ -305,20 +305,26 @@ fn pictures_of_programs_can_be_fetched() {
     let (socket, _mux) = start("pictures", Duration::from_secs(60));
     let (client, _events) = attach(&socket);
     // One pixel, as "abc" in base64.
-    let script = r"printf '\033_Ga=T,f=24,s=1,v=1,q=2;YWJj\033\\end'; exec cat";
+    let script = r"printf '\033_Ga=T,f=24,s=1,v=1,i=1,q=2;YWJj\033\\\033_Ga=f,f=24,s=1,v=1,i=1,q=2;YWJj\033\\end'; exec cat";
     let pane = spawn(&client, &["/bin/sh", "-c", script]);
     wait_for_text(&client, pane, "end");
     let frame = frame(&client, pane);
     let mut slices = frame.changed.iter().flat_map(|(_, row)| &row.images);
     let key = slices.next().expect("no picture in the rows").key;
-    let get = |key| match client.call(Request::GetImage { pane, key }).unwrap() {
+    let request = |key, since| Request::GetImage { pane, key, since };
+    let get = |key, since| match client.call(request(key, since)).unwrap() {
         Response::Image(image) => image,
         other => panic!("{other:?}"),
     };
-    let image = get(key).unwrap();
-    assert_eq!((image.width, image.height), (1, 1));
+    let picture = get(key, 0).unwrap();
+    assert_eq!((picture.width, picture.height), (1, 1));
+    assert_eq!(picture.steps.len(), 2);
+    let PictureStep::Draw { image, .. } = &picture.steps[0] else {
+        panic!("{picture:?}");
+    };
     assert_eq!(image.data, b"abc");
-    assert!(get(key + 1).is_none());
+    assert_eq!(get(key, 1).unwrap().steps, picture.steps[1..]);
+    assert!(get(key + 1, 0).is_none());
 }
 
 #[test]

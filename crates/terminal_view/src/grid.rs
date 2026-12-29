@@ -1,6 +1,7 @@
 //! The client's copy of the screen and how it is drawn.
 
 use crate::{
+    images::Shown,
     selection::{self, Selection, Span, Unit},
     spoken::Heard,
     theme,
@@ -8,15 +9,15 @@ use crate::{
 use config::{Appearance, Config};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Font, FontFallbacks, FontFeatures, FontWeight, Hsla,
-    Pixels, Point, RenderImage, ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font,
-    outline, point, px, rgb, size,
+    Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, Window, fill, font, outline,
+    point, px, rgb, size,
 };
 use mux_protocol::{
     CommandEnd, Cursor, CursorShape, Frame, FrameVersion, Modes, Row, RunKind, ScrollInfo, Style,
     TextPoint, TextRange,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -88,8 +89,8 @@ pub struct Grid {
     pub matches: Vec<TextRange>,
     /// Index of the match the user is at.
     pub current_match: usize,
-    /// The pictures in view, by key. `None` for those that are not there yet or broken.
-    pub images: HashMap<u32, Option<Arc<RenderImage>>>,
+    /// The pictures in view, by key.
+    pub images: HashMap<u32, Shown>,
     cols: u16,
     lines: Vec<Line>,
     /// What the line layouts were made with.
@@ -205,16 +206,17 @@ impl Grid {
         lines.collect()
     }
 
-    pub fn shown_images(&self) -> HashSet<u32> {
+    /// The version of each picture in view, by key.
+    pub fn shown_images(&self) -> HashMap<u32, u32> {
         let slices = self.lines.iter().flat_map(|line| &line.row.images);
-        slices.map(|slice| slice.key).collect()
+        slices.map(|slice| (slice.key, slice.version)).collect()
     }
 
     /// Each line draws its own part, as the lines can be apart.
     fn paint_images(&self, origin: Point<Pixels>, cell: Cell, window: &mut Window) {
         for (row, line) in self.lines.iter().enumerate() {
             for slice in &line.row.images {
-                let Some(Some(image)) = self.images.get(&slice.key) else {
+                let Some(image) = self.images.get(&slice.key).and_then(Shown::frame) else {
                     continue;
                 };
                 let cols = slice.cols.min(self.cols.saturating_sub(slice.col));

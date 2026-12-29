@@ -649,7 +649,7 @@ mod tests {
                 let row = restored.frame(0).changed.remove(0).1;
                 assert_eq!(row.runs[0].text, "a", "cut at {cut}");
                 assert_eq!(row.images.len(), 1, "cut at {cut}");
-                assert!(restored.image(row.images[0].key).is_some());
+                assert!(restored.picture(row.images[0].key, 0).is_some());
             }
         }
     }

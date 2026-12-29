@@ -128,6 +128,8 @@ pub struct TerminalView {
     preedit: Option<String>,
     /// Turns the cursor off or on again. Dropping it cancels that.
     blink: Option<Task<()>>,
+    /// Waits for the next frame of the animated pictures.
+    animation: Option<Task<()>>,
     drag: Option<Drag>,
     /// Cell last reported to a program that follows the mouse.
     reported: Option<(u16, u16)>,
@@ -220,6 +222,7 @@ impl TerminalView {
             layout: None,
             preedit: None,
             blink: None,
+            animation: None,
             drag: None,
             reported: None,
             fetch: Fetch::Idle,
@@ -241,12 +244,7 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
-        cx.on_release(|view, cx| {
-            for image in view.grid.images.drain().filter_map(|(_, image)| image) {
-                cx.drop_image(image, None);
-            }
-        })
-        .detach();
+        cx.on_release(Self::drop_images).detach();
         view.fetch_frame(window, cx);
         view
     }
@@ -1213,6 +1211,7 @@ impl Render for TerminalView {
                 });
                 painted.update(cx, |view, cx| {
                     view.blink(focused, cx);
+                    view.animate(cx);
                     let preedit = view.preedit.as_deref();
                     view.grid
                         .paint(bounds.origin, cell, focused, preedit, window, cx);
