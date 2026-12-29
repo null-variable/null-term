@@ -1638,15 +1638,12 @@ mod tests {
     fn packed_lines_look_the_same_when_scrolled_to() {
         let prompt = "\x1b]133;D;1\x07\x1b]133;A\x07$ \x1b]133;C\x07\r\n";
         let output = format!("{prompt}\x1b[31m한글 abcdefghij\x1b[m\r\nmore\r\n").repeat(9);
-        let [mut plain, mut packed] = [false, true].map(|packs| {
-            let mut term = terminal(10, 3);
-            term.set_scrollback(30);
-            term.advance(output.as_bytes());
-            if packs {
-                term.pack();
-            }
-            term
-        });
+        let mut plain = terminal(10, 3);
+        plain.set_scrollback(30);
+        plain.advance(output.as_bytes());
+        // A copy, since each terminal would time the commands itself.
+        let mut packed = Terminal::restore(&plain.save()).unwrap();
+        packed.pack();
         let check = |plain: &mut Terminal, packed: &mut Terminal, what: &str| {
             let look = |term: &Terminal| Frame {
                 version: 0,
