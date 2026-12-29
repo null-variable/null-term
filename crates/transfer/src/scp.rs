@@ -1,14 +1,14 @@
 //! Single files, for hosts without an SFTP server. Talks to the `scp` of the host.
 
 use crate::{
-    CONNECT_LIMIT, Control, End, Kept, Outcome, PRIVATE, Part, Program, Source, copy, create_part,
-    keep_part, local_part, local_source, reason, remote_part,
+    CONNECT_LIMIT, Control, End, Kept, Outcome, PRIVATE, Part, Program, Source, copy, keep_part,
+    local_part, local_source, open_part, reason, remote_part,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{io, path::Path, time::Duration};
 use tokio::{
     fs,
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     time::timeout,
 };
 
@@ -58,7 +58,7 @@ impl Scp {
         Ok(())
     }
 
-    // shortcut: a paused copy starts over, as `scp` cannot begin in the middle of a file.
+    /// `scp` cannot begin in the middle of a file, so `tail` sends the rest after a pause.
     pub(crate) async fn download(
         &self,
         from: &str,
@@ -71,30 +71,43 @@ impl Scp {
             return Ok(Outcome::Exists { is_newer: false });
         }
         let part = local_part(to)?;
-        let mut program = self.start(&format!("scp -f {}", quote(from)))?;
+        let mut program = self.start(&format!("scp -p -f {}", quote(from)))?;
         let copying = async {
             program.input.write_all(&[0]).await?;
-            let header = line(&mut program.output).await?;
+            let mut header = line(&mut program.output).await?;
+            let modified = parse_time(&header);
+            if modified.is_some() {
+                program.input.write_all(&[0]).await?;
+                header = line(&mut program.output).await?;
+            }
             let (mode, total) = parse_header(&header).context("not an answer of scp")?;
-            let mut target = create_part(&part).await?;
-            program.input.write_all(&[0]).await?;
-            let mut source = (&mut program.output).take(total);
-            let end = copy(&mut source, &mut target, 0, control, |done| {
+            let stamp = Source {
+                size: total,
+                modified,
+            };
+            let kept = control.kept(&Part::Here(part.clone()), &stamp);
+            let (mut target, start) = open_part(&part, kept).await?;
+            if start > 0 {
+                let script = format!("tail -c +{} {}", start + 1, quote(from));
+                program = self.start(&script)?;
+            } else {
+                program.input.write_all(&[0]).await?;
+            }
+            let mut source = (&mut program.output).take(total.saturating_sub(start));
+            let end = copy(&mut source, &mut target, start, control, |done| {
                 progress(done, total);
             });
             match end.await? {
                 End::Copied(copied) if copied == total => {}
                 End::Copied(_) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
                 End::Cancelled => return Ok(Outcome::Cancelled),
-                End::Paused(_) => {
-                    let source = Source {
-                        size: total,
-                        modified: None,
-                    };
-                    return Ok(paused(Part::Here(part.clone()), source));
+                End::Paused(done) => {
+                    return Ok(paused(Part::Here(part.clone()), stamp, done));
                 }
             }
-            answer(&mut program.output).await?;
+            if start == 0 {
+                answer(&mut program.output).await?;
+            }
             keep_part(&part, target, to, mode).await?;
             Ok(Outcome::Done)
         };
@@ -102,7 +115,7 @@ impl Scp {
             () = control.cancel.cancelled() => Ok(Outcome::Cancelled),
             result = copying => result,
         };
-        if !matches!(result, Ok(Outcome::Done)) {
+        if !matches!(result, Ok(Outcome::Done | Outcome::Paused(_))) {
             let _ = fs::remove_file(&part).await;
         }
         match result {
@@ -138,9 +151,19 @@ impl Scp {
         if exists && !replace {
             return Ok(Outcome::Exists { is_newer: false });
         }
+        let stamp = local_source(&data);
         let sending = async {
-            self.remove(&part).await?;
-            self.send(&mut source, data.len(), &new, control, progress)
+            let mut start = 0;
+            if let Some(kept) = control.kept(&Part::There(part.clone()), &stamp) {
+                // Without an answer, it starts over.
+                let there = self.size(&new).await.ok();
+                start = there.filter(|there| *there == kept.done).unwrap_or(0);
+            }
+            if start == 0 {
+                self.remove(&part).await?;
+            }
+            source.seek(io::SeekFrom::Start(start)).await?;
+            self.send(&mut source, start, data.len(), &new, control, progress)
                 .await
         };
         let sent = tokio::select! {
@@ -150,46 +173,89 @@ impl Scp {
         let result = match sent {
             Ok(End::Copied(_)) => self.put(&there, &new, exists).await,
             Ok(End::Cancelled) => Ok(Outcome::Cancelled),
-            Ok(End::Paused(_)) => Ok(paused(Part::There(part.clone()), local_source(&data))),
+            Ok(End::Paused(done)) => Ok(paused(Part::There(part.clone()), stamp, done)),
             Err(error) => Err(error),
         };
-        if !matches!(result, Ok(Outcome::Done)) {
+        if !matches!(result, Ok(Outcome::Done | Outcome::Paused(_))) {
             let _ = self.remove(&part).await;
         }
         result
     }
 
-    /// `to` is quoted.
+    /// Of a plain file. `path` is quoted.
+    async fn size(&self, path: &str) -> Result<u64> {
+        let script = format!("test -f {path} && ! test -L {path} && wc -c < {path}");
+        let mut program = self.start(&script)?;
+        let mut size = String::new();
+        (&mut program.output)
+            .take(MAX_LINE as u64)
+            .read_to_string(&mut size)
+            .await?;
+        match size.trim().parse() {
+            Ok(size) => Ok(size),
+            Err(_) => Err(explain(program, anyhow!("the host does not tell the size")).await),
+        }
+    }
+
+    /// `source` has to be at `start` already, and `to` is quoted.
     async fn send(
         &self,
         source: &mut fs::File,
+        start: u64,
         total: u64,
         to: &str,
         control: &Control,
         progress: impl Fn(u64, u64) + Send + Sync,
     ) -> Result<End> {
-        let mut program = self.start(&format!("scp -t {to}"))?;
+        // `scp` cannot go on with a file.
+        let is_scp = start == 0;
+        let mut program = self.start(&match is_scp {
+            true => format!("scp -t {to}"),
+            false => format!("cat >> {to}"),
+        })?;
         let sending = async {
-            answer(&mut program.output).await?;
-            let header = format!("C{PRIVATE:04o} {total} file\n");
-            program.input.write_all(header.as_bytes()).await?;
-            answer(&mut program.output).await?;
-            let mut source = source.take(total);
-            let end = copy(&mut source, &mut program.input, 0, control, |done| {
+            if is_scp {
+                answer(&mut program.output).await?;
+                let header = format!("C{PRIVATE:04o} {total} file\n");
+                program.input.write_all(header.as_bytes()).await?;
+                answer(&mut program.output).await?;
+            }
+            let mut source = source.take(total.saturating_sub(start));
+            let end = copy(&mut source, &mut program.input, start, control, |done| {
                 progress(done, total);
             });
             let end = end.await?;
             if let End::Copied(copied) = end {
                 ensure!(copied == total, "the file became shorter meanwhile");
-                program.input.write_all(&[0]).await?;
-                answer(&mut program.output).await?;
+                if is_scp {
+                    program.input.write_all(&[0]).await?;
+                    answer(&mut program.output).await?;
+                }
             }
             Ok(end)
         };
-        match sending.await {
-            Err(error) if is_end(&error) => Err(explain(program, error).await),
-            result => result,
+        let end = match sending.await {
+            Err(error) if is_end(&error) => return Err(explain(program, error).await),
+            result => result?,
+        };
+        if matches!(end, End::Cancelled) || is_scp && matches!(end, End::Copied(_)) {
+            return Ok(end);
         }
+        // What is on the way still arrives, and only the host knows how much of it was written.
+        drop(program.input);
+        let status = program.child.wait().await?;
+        // `scp` complains about the missing rest.
+        if !is_scp && !status.success() {
+            let error = anyhow!("could not write the file");
+            let (child, said) = (&mut program.child, &program.said);
+            return Err(reason(child, said, program.listening, error).await);
+        }
+        let there = self.size(to).await?;
+        if let End::Copied(copied) = end {
+            ensure!(there == copied, "the file did not arrive whole");
+            return Ok(end);
+        }
+        Ok(End::Paused(there))
     }
 
     /// Puts the complete file in its place. Both are quoted.
@@ -208,11 +274,11 @@ impl Scp {
     }
 }
 
-fn paused(part: Part, source: Source) -> Outcome {
+fn paused(part: Part, source: Source, done: u64) -> Outcome {
     Outcome::Paused(Kept {
         part,
         source,
-        done: 0,
+        done,
         usual: None,
     })
 }
@@ -256,6 +322,12 @@ async fn rest(first: u8, from: &mut (impl AsyncRead + Unpin)) -> Result<String> 
     }
     let line = String::from_utf8_lossy(&line);
     Ok(line.trim_matches(|char: char| char.is_control()).to_owned())
+}
+
+/// When the file changed, from a line like `T1700000000 0 1700000000 0`.
+fn parse_time(line: &str) -> Option<String> {
+    let time = line.strip_prefix('T')?.split(' ').next()?;
+    Some(time.to_owned())
 }
 
 /// The permissions and the size, from a line like `C0644 12 name`.

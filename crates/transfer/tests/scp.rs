@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
-use transfer::{Control, Outcome, Remote};
+use transfer::{Control, Kept, Outcome, Remote};
 
 fn shell() -> Vec<String> {
     ["sh", "-c"].map(String::from).to_vec()
@@ -86,60 +86,101 @@ fn there_text(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
+/// Copies `from` to `to` in one of both directions.
+async fn transfer(
+    remote: &Remote,
+    is_upload: bool,
+    (from, to): (&Path, &Path),
+    control: &Control,
+    progress: impl Fn(u64, u64) + Send + Sync,
+) -> Outcome {
+    let result = match is_upload {
+        true => {
+            let to = there_text(to);
+            remote.upload(from, to, false, control, progress).await
+        }
+        false => {
+            let from = there_text(from);
+            remote.download(from, to, false, control, progress).await
+        }
+    };
+    result.unwrap()
+}
+
 #[tokio::test]
-async fn copies_can_stop_and_start_over() {
-    let dir = directory("stop");
-    let (from, to) = (dir.join("from"), dir.join("to"));
-    let data = vec![7; 3_000_000];
-    fs::write(&from, &data).unwrap();
+async fn a_paused_copy_goes_on_unless_the_file_changed() {
+    let dir = directory("pause");
+    let (from, to) = (dir.join("it's from"), dir.join("it's to"));
+    let data: Vec<u8> = (0..3_000_000_u32).map(|at| (at % 251) as u8).collect();
+    let paths = (from.as_path(), to.as_path());
     let remote = Remote::connect_scp(&shell(), &[]).await.unwrap();
-    for is_upload in [true, false] {
-        for is_pause in [true, false] {
-            let control = Control::default();
-            let stop = |_, _| match is_pause {
-                true => control.pause.cancel(),
-                false => control.cancel.cancel(),
-            };
-            let result = match is_upload {
-                true => {
-                    remote
-                        .upload(&from, there_text(&to), false, &control, stop)
-                        .await
-                }
-                false => {
-                    remote
-                        .download(there_text(&from), &to, false, &control, stop)
-                        .await
-                }
-            };
-            let resume = match result.unwrap() {
-                Outcome::Paused(kept) if is_pause => Some(kept),
-                Outcome::Cancelled if !is_pause => None,
-                other => panic!("{other:?}"),
-            };
-            assert_eq!(count(&dir), 1, "nothing is left over");
-            let Some(kept) = resume else { continue };
-            assert_eq!(kept.done(), 0);
+    for (is_upload, is_changed) in [(true, false), (true, true), (false, false), (false, true)] {
+        fs::write(&from, &data).unwrap();
+        let mut resume = None;
+        // The second pause is in what goes on after the first.
+        for _ in 0..2 {
+            let before = resume.as_ref().map_or(0, Kept::done);
             let control = Control {
-                resume: Some(kept),
+                resume,
                 ..Control::default()
             };
-            let result = match is_upload {
-                true => {
-                    remote
-                        .upload(&from, there_text(&to), false, &control, |_, _| {})
-                        .await
-                }
-                false => {
-                    remote
-                        .download(there_text(&from), &to, false, &control, |_, _| {})
-                        .await
-                }
+            let pause = |_, _| control.pause.cancel();
+            let Outcome::Paused(kept) = transfer(&remote, is_upload, paths, &control, pause).await
+            else {
+                panic!("the copy was not paused");
             };
-            assert_eq!(result.unwrap(), Outcome::Done);
-            assert_eq!(fs::read(&to).unwrap(), data);
-            fs::remove_file(&to).unwrap();
+            assert!((before + 1..3_000_000).contains(&kept.done()));
+            assert!(!to.exists());
+            assert_eq!(count(&dir), 2, "the part is there");
+            resume = Some(kept);
         }
+        // Shows whether the part is used, as its size stays the same.
+        let part = dir.join(".it's to.null-term-part");
+        let mut begun = fs::read(&part).unwrap();
+        begun[0] = 255;
+        fs::write(&part, begun).unwrap();
+        let mut expected = data.clone();
+        if is_changed {
+            expected.push(1);
+            fs::write(&from, &expected).unwrap();
+        } else {
+            expected[0] = 255;
+        }
+        let control = Control {
+            resume,
+            ..Control::default()
+        };
+        let outcome = transfer(&remote, is_upload, paths, &control, |_, _| {}).await;
+        assert_eq!(outcome, Outcome::Done);
+        assert!(fs::read(&to).unwrap() == expected);
+        assert_eq!(count(&dir), 2, "nothing is left over");
+        fs::remove_file(&to).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn copies_that_are_given_up_leave_nothing() {
+    let dir = directory("stop");
+    let (from, to) = (dir.join("from"), dir.join("to"));
+    fs::write(&from, vec![7; 3_000_000]).unwrap();
+    let paths = (from.as_path(), to.as_path());
+    let remote = Remote::connect_scp(&shell(), &[]).await.unwrap();
+    for is_upload in [true, false] {
+        let control = Control::default();
+        let cancel = |_, _| control.cancel.cancel();
+        let outcome = transfer(&remote, is_upload, paths, &control, cancel).await;
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert_eq!(count(&dir), 1);
+
+        let control = Control::default();
+        let pause = |_, _| control.pause.cancel();
+        let outcome = transfer(&remote, is_upload, paths, &control, pause).await;
+        let Outcome::Paused(kept) = outcome else {
+            panic!("{outcome:?}");
+        };
+        remote.discard(&kept).await.unwrap();
+        assert_eq!(count(&dir), 1);
     }
     fs::remove_dir_all(dir).unwrap();
 }
