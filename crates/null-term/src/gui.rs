@@ -15,7 +15,7 @@ use mux_protocol::{
 };
 use std::{io, path::Path, sync::Arc};
 
-actions!(app, [Quit, QuitAll, Restart]);
+actions!(app, [CheckForUpdates, Quit, QuitAll, Restart]);
 
 /// Set once the app quits only to start again, so that the mux keeps the sessions.
 pub struct Restarting;
@@ -130,6 +130,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         cx.set_global(EndingSessions);
         cx.quit();
     });
+    cx.on_action(|_: &CheckForUpdates, cx| update::check(cx));
     cx.on_action(|_: &Restart, cx| quick::order(Order::Restart, cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && !quick::has_tabs(cx) {

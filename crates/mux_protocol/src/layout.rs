@@ -20,6 +20,8 @@ pub struct Tab {
     pub id: TabId,
     pub window: WindowId,
     pub layout: SplitTree,
+    /// What the user calls it, instead of the title of its program.
+    pub name: Option<String>,
 }
 
 /// How a window looked when its GUI restarted, for the next GUI to open it the same way.

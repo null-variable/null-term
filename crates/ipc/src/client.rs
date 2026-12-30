@@ -275,6 +275,7 @@ mod tests {
             id: 3,
             window: 4,
             layout: SplitTree::Pane(1),
+            name: None,
         }];
         // The state already has the change that is heard before it.
         let chat = Chat {

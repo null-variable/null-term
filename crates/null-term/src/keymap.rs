@@ -1,7 +1,8 @@
 //! Turns the key bindings in the settings into GPUI's.
 
 use crate::{
-    gui::{Quit, QuitAll, Restart},
+    gui::{CheckForUpdates, Quit, QuitAll, Restart},
+    menus,
     workspace::*,
 };
 use config::{Command, Config};
@@ -31,10 +32,11 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 54] = [
+const COMMANDS: [(&str, &str); 57] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::new_with_shell", "Tab: New with Another Shell"),
+    ("tab::rename", "Tab: Rename"),
     ("tab::next", "Tab: Next"),
     ("tab::previous", "Tab: Previous"),
     ("tab::activate_1", "Tab: Go to Tab 1"),
@@ -98,6 +100,8 @@ const COMMANDS: [(&str, &str); 54] = [
     ("agent::toggle", "Agent Panel: Toggle"),
     ("settings::open", "Settings: Open"),
     ("settings::open_file", "Settings: Open config.toml"),
+    ("app::about", "App: About null-term"),
+    ("app::check_for_updates", "App: Check for Updates"),
     ("app::restart", "App: Restart"),
     ("app::quit", "App: Quit"),
     ("app::quit_all", "App: Quit and End All Sessions"),
@@ -113,6 +117,8 @@ pub fn init(cx: &mut App) {
 pub fn apply(keys: Vec<KeyBinding>, cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(keys);
+    // They show the keys.
+    menus::set(cx);
 }
 
 /// The error is one line to show the user.
@@ -180,6 +186,8 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "none" => Box::new(NoAction {}),
         "app::quit" => Box::new(Quit),
         "app::quit_all" => Box::new(QuitAll),
+        "app::about" => Box::new(About),
+        "app::check_for_updates" => Box::new(CheckForUpdates),
         "app::restart" => Box::new(Restart),
         "palette::toggle" => Box::new(TogglePalette),
         "quick_terminal::toggle" => Box::new(ToggleQuickTerminal),
@@ -198,6 +206,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "window::new" => Box::new(NewWindow),
         "tab::new" => Box::new(NewTab),
         "tab::new_with_shell" => Box::new(ChooseShell),
+        "tab::rename" => Box::new(RenameTab),
         "tab::next" => Box::new(NextTab),
         "tab::previous" => Box::new(PreviousTab),
         "pane::close" => Box::new(ClosePane),

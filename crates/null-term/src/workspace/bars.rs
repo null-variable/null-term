@@ -1,9 +1,9 @@
 //! What is around the terminals: the end of the title bar, the sidebar and the status bar.
 
 use super::{
-    Connect, ConnectNode, Lookup, PaneView, Panel, SendToAgent, ToggleAgentPanel, ToggleBroadcast,
-    ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, ToggleSidebar, Workspace,
-    status_menu::Menu,
+    Connect, ConnectNode, Lookup, OpenSettings, PaneView, Panel, SendToAgent, ToggleAgentPanel,
+    ToggleBroadcast, ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, ToggleSidebar,
+    Workspace, status_menu::Menu,
 };
 use crate::{
     chrome::{RADIUS, SIDE_ITEM, Shades, aside, badge, button, dot, section, side_item, text},
@@ -14,8 +14,8 @@ use crate::{
 use config::HostKind;
 use gpui::{
     Action, AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    MouseButton, MouseDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 use mux_protocol::{AgentState, PaneId};
 use std::path::Path;
@@ -52,6 +52,21 @@ impl Workspace {
             .children(danger)
             .children(folder)
             .children(self.branch.clone().map(|branch| format!("⎇ {branch}")))
+            .child(
+                // As text, not as a colored picture.
+                text(15., shades.muted, "⚙\u{fe0e}")
+                    .id("open-settings")
+                    .role(Role::Button)
+                    .aria_label("Settings")
+                    .debug_selector(|| "open-settings".into())
+                    .px(px(6.))
+                    .rounded(px(RADIUS))
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(raised))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(OpenSettings), cx);
+                    }),
+            )
             .child(
                 text(14., color, "◨")
                     .id("toggle-panel")
@@ -206,7 +221,8 @@ impl Workspace {
         let mut items = Vec::new();
         let active = self.tabs.active().map(|tab| tab.id);
         for (index, tab) in self.tabs.list().iter().enumerate() {
-            let is_active = Some(tab.id) == active;
+            let id = tab.id;
+            let is_active = Some(id) == active;
             let panes = tab.layout.panes();
             let focused = self.panes.get(&tab.focused);
             let danger = focused.is_some_and(|pane| settings::is_dangerous(&pane.program, cx));
@@ -264,6 +280,12 @@ impl Workspace {
                     focused.map(|pane| aside(folder(pane), shades.muted).max_w(px(80.)).truncate()),
                 )
                 .child(close)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_session_menu(id, event.position, window, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(index, window, cx);
                 })),

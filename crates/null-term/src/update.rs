@@ -10,7 +10,7 @@ use futures::{
         mpsc::{self, UnboundedSender},
         oneshot,
     },
-    future::select,
+    future::{Either, select},
 };
 use gpui::{App, AsyncApp, Global, SharedString};
 use ipc::Client;
@@ -51,6 +51,10 @@ impl Global for Update {}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Idle,
+    /// The user asked for it.
+    Checking,
+    /// What the user asked for found nothing newer.
+    Newest,
     Ready {
         version: SharedString,
         notes: SharedString,
@@ -102,19 +106,31 @@ pub fn init(cx: &mut App) {
         }
         let mut wait = FIRST_CHECK;
         loop {
-            select(cx.background_executor().timer(wait), retries.next()).await;
+            let timer = cx.background_executor().timer(wait);
+            let was_asked = matches!(select(timer, retries.next()).await, Either::Right(_));
             wait = CHECK_INTERVAL;
             let settings = cx.update(|cx| settings::updates(cx));
-            if !settings.check {
+            if !settings.check && !was_asked {
                 continue;
             }
             let finding = async move { find(settings.channel, &key) };
             let manifest = match cx.background_executor().spawn(finding).await {
                 Ok(Some(manifest)) => manifest,
-                Ok(None) => continue,
-                // Being offline is nothing to bother the user with.
+                Ok(None) => {
+                    if was_asked {
+                        cx.update(|cx| cx.global_mut::<Update>().status = Status::Newest);
+                        cx.background_executor().timer(NEWS_TIME).await;
+                        cx.update(|cx| cx.global_mut::<Update>().status = Status::Idle);
+                    }
+                    continue;
+                }
+                // Being offline is nothing to bother the user with, who did not ask.
                 Err(error) => {
                     eprintln!("could not look for updates: {error:#}");
+                    if was_asked {
+                        let status = Status::Failed(format!("{error:#}").into());
+                        cx.update(|cx| cx.global_mut::<Update>().status = status);
+                    }
                     continue;
                 }
             };
@@ -158,9 +174,20 @@ pub fn status(cx: &App) -> Status {
         .map_or(Status::Idle, |update| update.status.clone())
 }
 
+/// Looks for an update because the user wants to know.
+pub fn check(cx: &mut App) {
+    match status(cx) {
+        // Something else updates this one, like the package manager of the system.
+        _ if !cx.has_global::<Update>() => cx.open_url(&format!("{RELEASES}/latest")),
+        // The window already tells.
+        Status::Checking | Status::Ready { .. } | Status::Available { .. } => {}
+        _ => retry(cx),
+    }
+}
+
 pub fn retry(cx: &mut App) {
     let update = cx.global_mut::<Update>();
-    update.status = Status::Idle;
+    update.status = Status::Checking;
     let _ = update.retry.unbounded_send(());
 }
 

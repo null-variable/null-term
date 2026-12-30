@@ -1544,6 +1544,14 @@ fn saved_sessions_open_again_with_new_shells() {
         ratio: 0.3,
     };
     client.call(spawn_request(split, &["/bin/cat"])).unwrap();
+    let rename = |tab, name: &str| {
+        let name = name.into();
+        client.call(Request::RenameTab { tab, name })
+    };
+    let tab = tabs(&client)[0].id;
+    assert!(rename(999, "build").is_err());
+    rename(tab, " my\nbuild ").unwrap();
+    assert_eq!(tabs(&client)[0].name.as_deref(), Some("mybuild"));
     let layout = tabs(&client);
     drop((client, events));
 

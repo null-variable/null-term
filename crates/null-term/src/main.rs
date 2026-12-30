@@ -15,6 +15,7 @@ mod key_file;
 mod keymap;
 mod keymap_editor;
 mod mcp;
+mod menus;
 mod notifications;
 mod palette;
 mod password;

@@ -46,6 +46,8 @@ use tokio_util::sync::CancellationToken;
 /// How long sessions survive without a GUI.
 pub const REATTACH_GRACE: Duration = Duration::from_secs(60);
 /// How long the GUI that `Request::ExpectGui` announced may take.
+/// In characters.
+const MAX_TAB_NAME: usize = 200;
 const TAKEOVER_LIMIT: Duration = Duration::from_secs(10);
 const MAX_GRID_SIDE: u16 = 4096;
 const MAX_SCROLLBACK: u32 = 1_000_000;
@@ -168,6 +170,7 @@ impl State {
             id: self.next_id(),
             window: window.unwrap_or_else(|| self.next_id()),
             layout: SplitTree::Pane(pane),
+            name: None,
         }
     }
 
@@ -197,7 +200,12 @@ impl State {
     fn tabs_without(&self, pane: PaneId) -> Vec<Tab> {
         let without = |tab: &Tab| {
             let layout = tab.layout.clone().without(pane)?;
-            Some(Tab { layout, ..*tab })
+            let name = tab.name.clone();
+            Some(Tab {
+                layout,
+                name,
+                ..*tab
+            })
         };
         self.tabs.iter().filter_map(without).collect()
     }
@@ -266,6 +274,19 @@ impl State {
             return Err(invalid("layout", "must hold the tab's panes"));
         }
         tab.layout = layout;
+        self.announce_layout();
+        Ok(())
+    }
+
+    fn rename_tab(&mut self, id: TabId, name: &str) -> Result<(), MuxError> {
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == id);
+        let tab = tab.ok_or_else(|| MuxError::InvalidArgument {
+            field: "tab".into(),
+            reason: "not found".into(),
+        })?;
+        let name: String = name.chars().filter(|char| !char.is_control()).collect();
+        let name: String = name.trim().chars().take(MAX_TAB_NAME).collect();
+        tab.name = (!name.is_empty()).then_some(name);
         self.announce_layout();
         Ok(())
     }
@@ -855,6 +876,10 @@ impl Mux {
             Request::SetLayout { tab, layout } => {
                 layout.ratios().into_iter().try_for_each(check_ratio)?;
                 self.state.lock().unwrap().set_layout(tab, layout)?;
+                Ok(Response::Ok)
+            }
+            Request::RenameTab { tab, name } => {
+                self.state.lock().unwrap().rename_tab(tab, &name)?;
                 Ok(Response::Ok)
             }
             Request::Resize { pane, size } => {

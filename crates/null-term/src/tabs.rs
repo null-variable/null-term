@@ -12,6 +12,8 @@ pub struct Tabs {
 pub struct OpenTab {
     pub id: TabId,
     pub layout: SplitTree,
+    /// What the user calls it.
+    pub name: Option<String>,
     pub focused: PaneId,
 }
 
@@ -31,7 +33,10 @@ impl Tabs {
         let old = std::mem::take(&mut self.list);
         self.list = tabs
             .into_iter()
-            .map(|Tab { id, layout, .. }| {
+            .map(|tab| {
+                let Tab {
+                    id, layout, name, ..
+                } = tab;
                 let panes = layout.panes();
                 let focused = match old.iter().find(|tab| tab.id == id) {
                     Some(tab) if panes.contains(&tab.focused) => tab.focused,
@@ -46,6 +51,7 @@ impl Tabs {
                 OpenTab {
                     id,
                     layout,
+                    name,
                     focused,
                 }
             })
@@ -229,6 +235,7 @@ mod tests {
             id,
             window: 1,
             layout,
+            name: None,
         }
     }
 

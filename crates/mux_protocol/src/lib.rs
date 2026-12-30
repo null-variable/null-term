@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 67;
-pub const MIN_PROTOCOL: u16 = 67;
+pub const PROTOCOL: u16 = 68;
+pub const MIN_PROTOCOL: u16 = 68;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -133,6 +133,11 @@ pub enum Request {
     SetLayout {
         tab: TabId,
         layout: SplitTree,
+    },
+    /// An empty name goes back to the title of the program.
+    RenameTab {
+        tab: TabId,
+        name: String,
     },
     Resize {
         pane: PaneId,

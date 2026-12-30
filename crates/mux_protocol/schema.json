@@ -1,5 +1,5 @@
 {
-  "protocol": 67,
+  "protocol": 68,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -430,6 +430,33 @@
             },
             "required": [
               "SetLayout"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "An empty name goes back to the title of the program.",
+            "type": "object",
+            "properties": {
+              "RenameTab": {
+                "type": "object",
+                "properties": {
+                  "tab": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tab",
+                  "name"
+                ]
+              }
+            },
+            "required": [
+              "RenameTab"
             ],
             "additionalProperties": false
           },
@@ -2590,6 +2617,13 @@
           },
           "layout": {
             "$ref": "#/$defs/SplitTree"
+          },
+          "name": {
+            "description": "What the user calls it, instead of the title of its program.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

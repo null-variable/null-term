@@ -35,6 +35,8 @@ Programs can show pictures in a pane with the [kitty graphics protocol](https://
 
 `Cmd+B` (`Ctrl+Shift+B` on Linux and Windows), `Sidebar: Toggle` in the command palette, or `◧` in the title bar hides the sidebar and shows it again. A click on the title of a part, such as Hosts, folds only that part. New windows and the next start keep your last choice.
 
+A right click on a session renames or closes it. `Tab: Rename` in the command palette renames the one in front. Without a name, a session shows the title of its program.
+
 ## Broadcast input
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead, and `Pane: Broadcast to Hosts by Tag` those in the tab whose host has a tag that you choose. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` stay out, also when you broadcast by tag. Adding one as a single pane asks each time, and it then gets what you type but no pastes.
@@ -113,7 +115,7 @@ The first of these agents also suggests shell commands. Type `#` and what you wa
 
 ## Settings
 
-`Cmd+,` (`Ctrl+,` on Linux and Windows) or `Settings: Open` in the command palette opens the settings. They change `config.toml` and leave its comments and order as they are, so you can also edit that file yourself. A switch or a choice applies at once, and text with Enter or when you leave the field. `Reset` takes a setting out of the file, and a value that is not allowed is not saved. Values of a list are separated by commas; put one that has a comma itself in double quotes. The pages about looks change the profile in use, and `Appearance` adds a new one that starts the same, and renames or deletes the one in use. One that another profile or a rule uses cannot be deleted, and `default` always stays. `Choose…` next to a font lists the installed fonts. `Keymap` lists every action: click `Change` and press the new key, which then replaces the old ones. Keys pressed within a second of each other become one shortcut, such as `Ctrl+A C`. `Text Shortcuts` above the list has keys that type text in the terminal.
+`⚙` in the title bar, `Cmd+,` (`Ctrl+,` on Linux and Windows) or `Settings: Open` in the command palette opens the settings. On macOS, they are also in the `null-term` menu, with the version and `Check for Updates…`; the command palette has these as `App: About null-term` and `App: Check for Updates` on every system. They change `config.toml` and leave its comments and order as they are, so you can also edit that file yourself. A switch or a choice applies at once, and text with Enter or when you leave the field. `Reset` takes a setting out of the file, and a value that is not allowed is not saved. Values of a list are separated by commas; put one that has a comma itself in double quotes. The pages about looks change the profile in use, and `Appearance` adds a new one that starts the same, and renames or deletes the one in use. One that another profile or a rule uses cannot be deleted, and `default` always stays. `Choose…` next to a font lists the installed fonts. `Keymap` lists every action: click `Change` and press the new key, which then replaces the old ones. Keys pressed within a second of each other become one shortcut, such as `Ctrl+A C`. `Text Shortcuts` above the list has keys that type text in the terminal.
 
 ## Theme editor
 

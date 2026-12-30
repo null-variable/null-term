@@ -2,6 +2,7 @@
 
 mod bars;
 mod repos;
+mod session_menu;
 mod status_menu;
 
 pub use bars::short_path;
@@ -62,6 +63,7 @@ actions!(
         NewWindow,
         NewTab,
         ChooseShell,
+        RenameTab,
         ClosePane,
         SplitRight,
         SplitDown,
@@ -91,7 +93,9 @@ actions!(
         ToggleFilePanel,
         ToggleAgentPanel,
         OpenSettings,
-        OpenSettingsFile
+        OpenSettingsFile,
+        OpenHelp,
+        About
     ]
 );
 
@@ -226,6 +230,7 @@ struct DividerDrag {
 const DIVIDER_GRIP: f32 = 7.;
 pub const DEFAULT_TITLE: &str = "null-term";
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
+const HELP: &str = "https://github.com/null-variable/null-term#readme";
 const QUICK_HEADER_HEIGHT: f32 = 28.;
 /// How long the programs in a worktree have to end before it is removed.
 const END_TIME: Duration = Duration::from_secs(5);
@@ -288,6 +293,8 @@ pub struct Workspace {
     worktree_form: Option<Overlay<WorktreeForm>>,
     /// Opened from the status bar.
     menu: Option<status_menu::OpenMenu>,
+    session_menu: Option<session_menu::SessionMenu>,
+    renaming: Option<session_menu::Renaming>,
     /// Whether the update's badge shows its details.
     update_open: bool,
     /// Makes the badge of an update smaller, after the user put it off.
@@ -474,6 +481,8 @@ impl Workspace {
             broadcast: None,
             last_agent: None,
             menu: None,
+            session_menu: None,
+            renaming: None,
             update_open: false,
             update_later: false,
             backdrop: WindowBackgroundAppearance::Opaque,
@@ -1575,6 +1584,9 @@ impl Workspace {
     }
 
     fn title(&self, tab: &OpenTab, cx: &App) -> String {
+        if let Some(name) = &tab.name {
+            return name.clone();
+        }
         self.panes
             .get(&tab.focused)
             .map(|pane| {
@@ -1603,12 +1615,16 @@ impl Workspace {
     }
 
     fn has_form(&self) -> bool {
-        self.host_form.is_some() || self.worktree_form.is_some()
+        self.host_form.is_some() || self.worktree_form.is_some() || self.renaming.is_some()
     }
 
     /// Whether something in front of the panes takes the keyboard.
     fn is_covered(&self) -> bool {
-        self.palette.is_some() || self.has_form() || self.menu.is_some() || self.settings.is_some()
+        self.palette.is_some()
+            || self.has_form()
+            || self.menu.is_some()
+            || self.session_menu.is_some()
+            || self.settings.is_some()
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
@@ -2163,6 +2179,28 @@ impl Workspace {
             };
             self.open(target, window, cx);
         }
+    }
+
+    /// Tells the version.
+    fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = true;
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("null-term {}", env!("CARGO_PKG_VERSION")),
+            Some("A GPU-native, AI-ready terminal."),
+            &["OK", "Check for Updates"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.asking = false;
+                if answer == Ok(1) {
+                    update::check(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Asks first when a program other than a waiting shell would end.
@@ -2819,10 +2857,19 @@ impl Workspace {
     fn update_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let status = update::status(cx);
         let command = matches!(status, Status::Available { .. }).then_some(update::UPGRADE_COMMAND);
-        let has_panel = !matches!(status, Status::Updated(_));
+        let has_panel = !matches!(
+            status,
+            Status::Updated(_) | Status::Checking | Status::Newest
+        );
         let ends_sessions = update::ends_sessions(cx);
         let (label, details, version) = match status {
             Status::Idle => return None,
+            Status::Checking => ("Checking for updates…".into(), "".into(), None),
+            Status::Newest => (
+                format!("v{} is the newest version", env!("CARGO_PKG_VERSION")),
+                "".into(),
+                None,
+            ),
             Status::Available { version, notes } => (
                 format!("Update available · v{version}"),
                 notes,
@@ -3281,6 +3328,11 @@ impl Render for Workspace {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|_, _: &OpenSettingsFile, _, cx| settings::open(cx)))
+            .on_action(cx.listener(|_, _: &OpenHelp, _, cx| cx.open_url(HELP)))
+            .on_action(cx.listener(|this, _: &About, window, cx| this.about(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameTab, window, cx| {
+                this.rename_active_tab(window, cx);
+            }))
             .on_action(cx.listener(
                 |this, OpenSettingsPage(page): &OpenSettingsPage, window, cx| {
                     this.show_settings_page(*page, window, cx);
@@ -3325,6 +3377,8 @@ impl Render for Workspace {
             .children(window_border)
             .children(resize_grips(window))
             .children(self.status_menu(&shades, cx))
+            .children(self.session_menu(&shades, cx))
+            .children(self.rename_dialog(&shades, cx))
             .children(self.host_form.as_ref().map(|form| form.view.clone()))
             .children(self.worktree_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
@@ -3554,7 +3608,17 @@ mod tests {
         click("update-badge", &mut in_first);
         click("update-retry", &mut in_first);
         assert!(retries.try_recv().is_ok());
-        assert!(in_first.debug_bounds("update-badge").is_none());
+        // Tells that it looks, and has nothing to open.
+        in_first.update(|_, cx| assert_eq!(update::status(cx), Status::Checking));
+        click("update-badge", &mut in_first);
+        assert!(in_first.debug_bounds("update-panel").is_none());
+        in_first.update(|_, cx| {
+            update::check(cx);
+            assert!(retries.try_recv().is_err(), "it already looks");
+            cx.global_mut::<Update>().status = Status::Newest;
+            update::check(cx);
+            assert!(retries.try_recv().is_ok());
+        });
 
         in_first.update(|_, cx| {
             cx.global_mut::<Update>().status = Status::Updated("9.0.0".into());
@@ -3602,6 +3666,78 @@ mod tests {
             in_first.run_until_parked();
             thread::sleep(Duration::from_millis(10));
         }
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn a_right_click_renames_and_closes_sessions(cx: &mut TestAppContext) {
+        let (client, mux) = start("rename", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        cx.dispatch_action(NewTab);
+        wait_for(&workspace, cx, &[1, 1], (1, 0));
+        let choose = |item: &'static str, cx: &mut VisualTestContext| {
+            let row = cx.debug_bounds("tab-0").unwrap().center();
+            cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            let item = cx.debug_bounds(item).expect("a menu").center();
+            cx.simulate_click(item, Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("session-menu").is_none());
+        };
+        let wait_for_name = |expected: Option<&str>, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let name = workspace.read_with(cx, |this, _| this.tabs.list()[0].name.clone());
+                if name.as_deref() == expected {
+                    break;
+                }
+                assert!(begin.elapsed() < PATIENCE, "it is called {name:?}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // The menu is for the row under the mouse, not for the active session.
+        choose("session-rename", cx);
+        cx.simulate_input("  build ");
+        cx.simulate_keystrokes("enter");
+        wait_for_name(Some("build"), cx);
+        let titles = workspace.read_with(cx, |this, cx| {
+            let tabs = this.tabs.list().iter();
+            tabs.map(|tab| this.title(tab, cx)).collect::<Vec<_>>()
+        });
+        assert_eq!(titles[0], "build");
+        assert_ne!(titles[1], "build");
+        assert!(cx.debug_bounds("rename-session").is_none());
+
+        // Escape keeps the name, and an empty one goes back to the title.
+        choose("session-rename", cx);
+        cx.simulate_input("other");
+        cx.simulate_keystrokes("escape");
+        wait_for_name(Some("build"), cx);
+        choose("session-rename", cx);
+        cx.simulate_keystrokes(key("cmd-a", "ctrl-a"));
+        cx.simulate_keystrokes("backspace enter");
+        wait_for_name(None, cx);
+
+        choose("session-close", cx);
+        let begin = Instant::now();
+        while workspace.read_with(cx, |this, _| this.tabs.list().len()) > 1 {
+            cx.run_until_parked();
+            confirm_closing(cx);
+            assert!(begin.elapsed() < PATIENCE, "it did not close");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let button = cx.debug_bounds("open-settings").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |this, _| this.settings.is_some()));
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
     }
