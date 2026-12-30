@@ -37,15 +37,34 @@ pub fn run(host: Option<&str>) -> Result<()> {
         }
     };
     let is_remote = host.is_some();
+    let files = match host {
+        Some(name) => {
+            // Meanwhile, the rest gets ready.
+            let name = name.to_owned();
+            let finding = std::thread::spawn(move || remote::find_host(&name));
+            let dir = format!("files-{}", std::process::id());
+            let files = remote::FileMux::start(ipc::socket_path()?.with_file_name(dir));
+            Some((finding, files.context("could not get ready to copy files")?))
+        }
+        None => None,
+    };
     // The first shell needs the settings before the app runs. With a mistake in them, the mux keeps
     // what it has.
     if let Some(Ok(config)) = config::dir().map(|dir| config::load(&dir)) {
         client
             .call(configure(&config, is_remote))
             .context("could not apply the settings")?;
+        if let Some((_, files)) = &files {
+            files.client.call(configure(&config, is_remote))?;
+        }
     }
     let state = attach(&client)?;
     let client = Arc::new(client);
+    let files = files.map(|(finding, files)| {
+        let host = finding.join().expect("it does not panic");
+        let host = host.inspect_err(|error| eprintln!("the file panel stays empty: {error:#}"));
+        (host.ok(), files)
+    });
     let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
     let reopening = client.clone();
     // Only macOS asks for this, as when its Dock icon is clicked.
@@ -60,8 +79,8 @@ pub fn run(host: Option<&str>) -> Result<()> {
         }
     });
     app.run(move |cx| {
-        if is_remote {
-            cx.set_global(remote::Remote);
+        if let Some((host, files)) = files {
+            remote::init(host, files, cx);
         }
         start(client, state, events, cx);
     });
@@ -87,13 +106,15 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     }
     let is_remote = remote::is_remote(cx);
     if let Some(dir) = config::dir() {
-        let client = client.clone();
+        let clients = [Some(client.clone()), remote::files(cx)];
         let configure = move |config: &config::Config| {
-            client.request(configure(config, is_remote), |result| {
-                if let Err(error) = result {
-                    eprintln!("could not apply the settings: {error}");
-                }
-            });
+            for client in clients.iter().flatten() {
+                client.request(configure(config, is_remote), |result| {
+                    if let Err(error) = result {
+                        eprintln!("could not apply the settings: {error}");
+                    }
+                });
+            }
         };
         settings::init(dir, configure, cx);
     }

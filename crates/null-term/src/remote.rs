@@ -2,29 +2,99 @@
 //! reach it.
 
 use crate::{
-    gui::subscribe,
-    password,
+    gui::{self, subscribe},
+    notifications, password,
     teleport::{self, Status},
-    update,
+    transfers, update,
     windows::Events,
 };
 use anyhow::{Context, Error, Result, bail};
-use futures::channel::mpsc;
+use config::{Host, HostKind};
+use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
-use ipc::Client;
-use mux_protocol::ClientRole;
+use ipc::{Client, Listener};
+use mux_protocol::{ClientRole, Event};
 use std::{
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Set if the app shows the sessions of a host, whose files and programs are not here.
-pub struct Remote;
+pub struct Remote {
+    /// `None` if it could not be found out how `ssh` gets there.
+    host: Option<Host>,
+    files: Arc<Client>,
+}
 
 impl Global for Remote {}
+
+/// A mux in this process that only copies files, as the one of the host cannot reach those of this
+/// computer. It ends with the app, and the transfers with it.
+pub struct FileMux {
+    pub client: Arc<Client>,
+    events: Events,
+    dir: PathBuf,
+}
+
+impl FileMux {
+    /// `dir` is for this process only.
+    pub fn start(dir: PathBuf) -> Result<Self> {
+        let socket = dir.join("mux.sock");
+        let listener = Listener::bind(&socket)?;
+        let path = socket.clone();
+        std::thread::spawn(move || mux::serve(listener, path, mux::REATTACH_GRACE));
+        let (client, events) = gui::connect(&socket)?;
+        Ok(Self {
+            client: Arc::new(client),
+            events,
+            dir,
+        })
+    }
+}
+
+/// Call before the windows open.
+pub fn init(host: Option<Host>, files: FileMux, cx: &mut App) {
+    let FileMux {
+        client,
+        mut events,
+        dir,
+    } = files;
+    cx.set_global(Remote {
+        host,
+        files: client,
+    });
+    cx.spawn(async move |cx| {
+        while let Some(event) = events.next().await {
+            if let Some(Event::TransferChanged(transfer)) = event {
+                cx.update(|cx| {
+                    transfers::update(transfer.clone(), cx);
+                    notifications::show_transfer(&transfer, cx);
+                });
+            }
+        }
+    })
+    .detach();
+    // shortcut: a crash leaves the directory, which has no secrets.
+    cx.on_app_quit(move |_| {
+        let _ = std::fs::remove_dir_all(&dir);
+        async {}
+    })
+    .detach();
+}
+
+/// The host whose sessions the app shows.
+pub fn host(cx: &App) -> Option<Host> {
+    cx.try_global::<Remote>()?.host.clone()
+}
+
+/// The mux for files, if it is not the one of the sessions.
+pub fn files(cx: &App) -> Option<Arc<Client>> {
+    Some(cx.try_global::<Remote>()?.files.clone())
+}
 
 pub fn is_remote(cx: &App) -> bool {
     cx.has_global::<Remote>()
@@ -132,11 +202,32 @@ pub fn connect(name: &str) -> Result<(Client, Events)> {
         .with_context(|| format!("could not reach null-term {VERSION} on {name}"))
 }
 
+/// What `ssh` connects to for the files of the host with this name. Asks `tsh` for a Teleport node,
+/// which takes a while.
+pub fn find_host(name: &str) -> Result<Host> {
+    let config = load_config()?;
+    if teleport::split_host_name(name).is_some() {
+        return teleport::find_host(name, config.teleport.tsh_path);
+    }
+    ssh_host(name, &config)
+}
+
+fn load_config() -> Result<config::Config> {
+    let dir = config::dir().context("found no directory for the settings")?;
+    config::load(&dir).map_err(Error::msg)
+}
+
+fn ssh_host(name: &str, config: &config::Config) -> Result<Host> {
+    let mut hosts = config::all_hosts(&config.hosts).into_iter();
+    hosts
+        .find(|host| host.name == name && host.kind == HostKind::Ssh)
+        .with_context(|| format!("there is no SSH host \"{name}\""))
+}
+
 /// Runs `there` on the host with this name, which for a Teleport node is what
 /// `teleport::host_name` returns.
 fn command(name: &str, there: &str) -> Result<Command> {
-    let dir = config::dir().context("found no directory for the settings")?;
-    let config = config::load(&dir).map_err(Error::msg)?;
+    let config = load_config()?;
     let (argv, env) = if let Some((cluster, login, node)) = teleport::split_host_name(name) {
         let program = teleport::find(config.teleport.tsh_path).context("tsh is not installed")?;
         // `tsh` would ask for the login where nobody sees it.
@@ -147,10 +238,7 @@ fn command(name: &str, there: &str) -> Result<Command> {
         let argv = teleport::command_argv(&program, cluster, login, node, there);
         (argv, None)
     } else {
-        let mut hosts = config::all_hosts(&config.hosts).into_iter();
-        let host = hosts
-            .find(|host| host.name == name && host.kind == config::HostKind::Ssh)
-            .with_context(|| format!("there is no SSH host \"{name}\""))?;
+        let host = ssh_host(name, &config)?;
         let has_password = host.uses_saved_password();
         let env = has_password.then(|| password::environment(&host));
         (host.command_argv(there), env.transpose()?)

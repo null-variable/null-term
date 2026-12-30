@@ -131,7 +131,7 @@ With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after yo
 
 `Tab: New with Another Shell` in the command palette lists the shells of the computer. On Windows, these include the Linux distributions of WSL. New tabs there run PowerShell 7 if it is installed, or else Windows PowerShell, unless `shell` under `[terminal]` in `config.toml` names another program.
 
-`remote: <host>` in the command palette, or `null-term remote <host>`, shows sessions that run on an SSH host and go on there when the connection ends. The host needs the same version of null-term. If a Linux host does not have it, the command palette offers to copy a program without windows to `~/.local/share/null-term` there; on others, install it so that `ssh <host> null-term` finds it. Logging in needs a key or a saved password. The nodes of Teleport have such an entry too; `tsh ssh` connects to them then. The file panel and the list of repositories stay empty in these windows.
+`remote: <host>` in the command palette, or `null-term remote <host>`, shows sessions that run on an SSH host and go on there when the connection ends. The host needs the same version of null-term. If a Linux host does not have it, the command palette offers to copy a program without windows to `~/.local/share/null-term` there; on others, install it so that `ssh <host> null-term` finds it. Logging in needs a key or a saved password. The nodes of Teleport have such an entry too; `tsh ssh` connects to them then. The file panel shows the files of the host there and follows the directory of the pane; it copies them from and to your computer over a connection of its own, and copies that are not done when you quit the window stop. The list of repositories stays empty in these windows.
 
 ## Notifications
 
@@ -149,7 +149,7 @@ When an agent asks for permission while another app is in front, the system noti
 
 `null-term cli` lists the tools that agents have, with their arguments. In a pane, `null-term cli <tool> '<arguments as JSON>'` calls one and prints the answer as JSON, such as `null-term cli list_panes` or `null-term cli set_status '{"state":"waiting_input"}'`. The same rules apply as for agents, so a call may wait for you to allow it.
 
-On a Linux or macOS host with null-term installed, `null-term cli get <file>` in an SSH pane sends you a file, and `null-term cli put [<folder>]` asks for files of yours. null-term on your computer asks you first, then copies through the connection of the file panel. This does not work inside `tmux`, which keeps the request to itself.
+On a Linux or macOS host with null-term installed, `null-term cli get <file>` in an SSH pane or a `remote:` window sends you a file, and `null-term cli put [<folder>]` asks for files of yours. null-term on your computer asks you first, then copies through the connection of the file panel. This does not work inside `tmux`, which keeps the request to itself.
 
 ## Accessibility
 

@@ -136,6 +136,14 @@ impl Teleport {
     }
 }
 
+/// What `Teleport::host` returns, for an app that does not call `init`.
+pub fn find_host(name: &str, chosen: Option<PathBuf>) -> Result<Host> {
+    let teleport = ask(find(chosen), Teleport::default(), true);
+    let host = teleport.host(name);
+    let problem = teleport.problem.unwrap_or("not logged in".into());
+    host.with_context(|| format!("found no way to the files of the node: {problem}"))
+}
+
 /// The host name of a pane on the node.
 pub fn host_name(cluster: &str, login: &str, node: &str) -> String {
     format!("{TELEPORT_HOST}{cluster}/{login}@{node}")

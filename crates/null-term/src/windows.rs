@@ -116,7 +116,9 @@ pub fn open(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     for chat in chats {
         crate::chats::update(chat.id, ChatChange::Opened(chat), cx);
     }
-    for transfer in transfers {
+    // Those of a host have nothing to do with this computer.
+    let is_remote = crate::remote::is_remote(cx);
+    for transfer in transfers.into_iter().filter(|_| !is_remote) {
         crate::transfers::update(transfer, cx);
     }
     for request in permissions {
@@ -253,8 +255,11 @@ impl Windows {
             }
             Some(Event::TransferChanged(transfer)) => {
                 cx.update(|cx| {
-                    crate::transfers::update(transfer.clone(), cx);
-                    notifications::show_transfer(transfer, cx);
+                    // `remote::init` sees to those of such a window.
+                    if !crate::remote::is_remote(cx) {
+                        crate::transfers::update(transfer.clone(), cx);
+                        notifications::show_transfer(transfer, cx);
+                    }
                 });
             }
             Some(Event::ChatChanged { chat, change }) => {
@@ -262,7 +267,11 @@ impl Windows {
             }
             None => {
                 cx.update(crate::permissions::clear);
-                cx.update(crate::transfers::clear);
+                cx.update(|cx| {
+                    if !crate::remote::is_remote(cx) {
+                        crate::transfers::clear(cx);
+                    }
+                });
                 cx.update(crate::chats::clear);
                 for program in self.programs.values_mut() {
                     program.agent = None;

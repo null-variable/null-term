@@ -592,7 +592,8 @@ impl Workspace {
             }) => {
                 // Files of this computer need no copying.
                 let pane = self.panes.get_mut(id);
-                if let Some(pane) = pane.filter(|pane| pane.program.is_on_host()) {
+                let is_remote = remote::is_remote(cx);
+                if let Some(pane) = pane.filter(|pane| is_remote || pane.program.is_on_host()) {
                     pane.copy_asked = Some((*direction, path.clone()));
                     self.ask_attention(*id, cx);
                     cx.notify();
@@ -1166,6 +1167,9 @@ impl Workspace {
             return Some(host.clone());
         }
         let program = &self.panes.get(&self.focused_pane()?)?.program;
+        if remote::is_remote(cx) {
+            return self.host_from_there(remote::host(cx)?, program);
+        }
         if let Some(name) = program.teleport_host() {
             return cx.try_global::<Teleport>()?.host(name);
         }
@@ -1188,6 +1192,29 @@ impl Workspace {
         Some(first.through(&typed, &hops))
     }
 
+    /// The host that a pane of another machine is on: that machine, or where its `ssh` leads.
+    fn host_from_there(&self, there: Host, program: &Program) -> Option<Host> {
+        let mut args = program.ssh.iter();
+        let first = if let Some(name) = &program.host {
+            args.next();
+            let known = self.hosts.iter().find(|host| host.name == *name)?;
+            // The keychain is not there.
+            Some(Host {
+                save_password: false,
+                ..known.clone()
+            })
+        } else {
+            let args = args.next();
+            args.and_then(|args| Host::of_ssh(args, program.cwd.as_deref()))
+        };
+        let Some(first) = first else {
+            return Some(there);
+        };
+        let hops = args.map_while(|args| Host::of_ssh(args, None));
+        let hops: Vec<_> = std::iter::once(first).chain(hops).collect();
+        Some(there.clone().through(&there, &hops))
+    }
+
     /// Has a File Panel ready for the host of the focused pane, which connects along with `ssh`.
     fn find_remote_files(&mut self, cx: &mut Context<Self>) {
         if self.panel != Some(Panel::Files) {
@@ -1201,14 +1228,17 @@ impl Workspace {
             return;
         };
         let is_ftp = host.kind == HostKind::Ftp;
-        let runs_ssh = !program.ssh.is_empty() || program.teleport_host().is_some();
+        let is_remote = remote::is_remote(cx);
+        let runs_ssh = is_remote || !program.ssh.is_empty() || program.teleport_host().is_some();
         // Where a typed `ssh` runs is a directory of this computer.
         let cwd = program.cwd.clone();
-        let cwd = cwd.filter(|_| program.host.is_some() && host.sftp_command.is_none() && !is_ftp);
+        let is_there = is_remote || program.host.is_some();
+        let cwd = cwd.filter(|_| is_there && host.sftp_command.is_none() && !is_ftp);
         let old = self.remote_files.get(&host.name);
         let old = old.filter(|old| *old.read(cx).host() == host).cloned();
         let files = old.unwrap_or_else(|| {
-            let (client, name) = (self.client.clone(), host.name.clone());
+            let client = remote::files(cx).unwrap_or_else(|| self.client.clone());
+            let name = host.name.clone();
             let files = cx.new(|cx| RemoteFiles::new(client, host, cwd.as_deref(), cx));
             self.remote_files.insert(name, files.clone());
             cx.notify();
@@ -1216,6 +1246,9 @@ impl Workspace {
         });
         if runs_ssh && !is_ftp {
             files.update(cx, RemoteFiles::follow);
+        }
+        if let Some(cwd) = cwd.filter(|_| is_remote) {
+            files.update(cx, |files, cx| files.go_to(&cwd, cx));
         }
     }
 
@@ -3913,6 +3946,130 @@ mod tests {
         cx.simulate_click(row.center(), gpui::Modifiers::default());
         wait_for(&workspace, cx, &[1, 1, 1], (0, 0));
         assert!(!marked(cx));
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn the_file_panel_works_in_a_window_of_a_host(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-there-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        for (folder, file) in [(&first, "one.txt"), (&second, "two.txt")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+        std::fs::write(dir.join("new.txt"), "from here").unwrap();
+        let there = Host {
+            // Waits for the button, so that something can stand in for `ssh`.
+            danger: true,
+            ..Host::named("nt-there".into())
+        };
+        cx.executor().allow_parking();
+        let files = remote::FileMux::start(dir.join("files")).unwrap();
+        cx.update(|cx| remote::init(Some(there), files, cx));
+        let (client, mux) = start("there", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let told = format!("printf '\\033]7;file://{}\\007'; exec cat", first.display());
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/sh".into(), "-c".into(), told]),
+            cwd: None,
+            cwd_from: None,
+            host: None,
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        let wait = |what: &str,
+                    is_so: &dyn Fn(&mut VisualTestContext) -> bool,
+                    cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            while !is_so(cx) {
+                assert!(begin.elapsed() < PATIENCE, "{what}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let is_in = |folder: &std::path::Path, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, _| {
+                let pane = this.panes.get(&pane);
+                pane.is_some_and(|pane| pane.program.cwd.as_deref() == Some(folder))
+            })
+        };
+        wait("no folder", &|cx| is_in(&first, cx), cx);
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+            this.show_panel(Some(Panel::Files), cx);
+        });
+        let servers = [
+            "/usr/libexec/sftp-server",
+            "/usr/lib/openssh/sftp-server",
+            "/usr/lib/ssh/sftp-server",
+            "/usr/libexec/openssh/sftp-server",
+        ];
+        let server = servers.iter().find(|path| PathBuf::from(path).exists());
+        let server = server.expect("OpenSSH has an SFTP server").to_string();
+        workspace.update(cx, |this, cx| {
+            let files = this.remote_files.get("nt-there").expect("a panel").clone();
+            files.update(cx, |files, _| files.set_argv(vec![server], None));
+        });
+        let shows =
+            |name: &'static str| move |cx: &mut VisualTestContext| cx.debug_bounds(name).is_some();
+        wait("no button", &shows("files-connect"), cx);
+        let button = cx.debug_bounds("files-connect").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        wait(
+            "not in the folder of the pane",
+            &shows("remote-one.txt"),
+            cx,
+        );
+
+        // The list goes along with the pane.
+        let data = format!("\x1b]7;file://{}\x07\r", second.display()).into_bytes();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait("did not follow", &shows("remote-two.txt"), cx);
+
+        // Files come from this computer, through the mux of this process.
+        let position = cx.debug_bounds("remote-files").unwrap().center();
+        let paths = gpui::ExternalPaths([dir.join("new.txt")].into_iter().collect());
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        wait("not copied", &shows("remote-new.txt"), cx);
+        let copied = std::fs::read(second.join("new.txt")).unwrap();
+        assert_eq!(copied, b"from here");
+        let Ok(Response::State { transfers, .. }) = client.call(Request::GetState) else {
+            panic!("no state");
+        };
+        assert_eq!(transfers, []);
+        assert_eq!(cx.update(|_, cx| crate::transfers::all(cx).len()), 1);
+
+        // Programs there can ask for copies without another `ssh`.
+        workspace.update_in(cx, |this, window, cx| {
+            let event = Event::CopyAsked {
+                pane,
+                direction: mux_protocol::Direction::Download,
+                path: "/etc/hosts".into(),
+            };
+            this.handle_event(&Some(event), window, cx);
+            assert!(this.panes[&pane].copy_asked.is_some());
+            // An `ssh` there leads on from there.
+            let ssh = vec!["ssh".into(), "nt-next".into()];
+            this.panes.get_mut(&pane).unwrap().program.ssh = vec![ssh];
+            let host = this.remote_host(cx).unwrap();
+            assert_eq!(host.name, "nt-there → ssh nt-next");
+            let argv = host.sftp_argv();
+            assert!(argv.contains(&"nt-there".to_owned()), "{argv:?}");
+            assert!(argv.last().unwrap().contains("nt-next"), "{argv:?}");
+        });
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

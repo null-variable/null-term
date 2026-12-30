@@ -4,7 +4,7 @@ use crate::{
     chrome::{RADIUS, Shades, button, main_button, panel_header, right_panel, text},
     file_panel::{Folder, WIDTH, read_folder, size_text},
     host_key::{self, HostKey},
-    password, remote, settings,
+    password, settings,
     transfers::{self, Transfers},
     workspace::short_path,
 };
@@ -49,6 +49,8 @@ pub struct RemoteFiles {
     only_copies: bool,
     /// The directory to show first.
     start: String,
+    /// The directory of the pane that the list last went to.
+    cwd: Option<String>,
     link: Link,
     /// Whether it has tried to connect.
     tried: bool,
@@ -176,8 +178,10 @@ impl RemoteFiles {
             }),
             only_copies: false,
             start: cwd
+                .clone()
                 .or_else(|| host.directory.clone())
                 .unwrap_or_else(|| HOME.into()),
+            cwd,
             host,
             link: Link::None,
             tried: false,
@@ -241,6 +245,20 @@ impl RemoteFiles {
     pub fn follow(&mut self, cx: &mut Context<Self>) {
         if !self.tried && !self.host.danger {
             self.connect(cx);
+        }
+    }
+
+    /// Shows the directory of a pane on the host, unless the list already went there. The user may
+    /// have gone on from it.
+    pub fn go_to(&mut self, cwd: &Path, cx: &mut Context<Self>) {
+        let Some(cwd) = cwd.to_str().filter(|cwd| self.cwd.as_deref() != Some(cwd)) else {
+            return;
+        };
+        self.cwd = Some(cwd.into());
+        self.start = cwd.into();
+        if self.is_connected() && !self.only_copies {
+            self.problem = None;
+            self.list(cwd.into(), false, cx);
         }
     }
 
@@ -408,8 +426,7 @@ impl RemoteFiles {
             Ok(_) => {}
             Err(problem) => match scp.filter(|_| lacks_sftp(&problem)) {
                 Some(scp) => this.connect_with(scp, None, cx),
-                // shortcut: in a window of another machine, `ssh` runs there, out of reach.
-                None if host_key::is_refused(&problem) && !remote::is_remote(cx) => {
+                None if host_key::is_refused(&problem) => {
                     this.ask_about_key(problem, cx);
                 }
                 None => {
