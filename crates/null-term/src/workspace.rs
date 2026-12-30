@@ -6190,52 +6190,10 @@ exec cat
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Has one file, for the user `me` with the password `secret`.
-    fn serve_ftp(stream: std::net::TcpStream) {
-        use std::io::{BufRead, BufReader, Write};
-        let mut output = stream.try_clone().unwrap();
-        let mut say = |line: &str| output.write_all(format!("{line}\r\n").as_bytes());
-        let mut data = None::<std::net::TcpListener>;
-        say("220 ready").unwrap();
-        for line in BufReader::new(stream).lines() {
-            let Ok(line) = line else { return };
-            let answer = match line.split_once(' ').unwrap_or((&line, "")) {
-                ("USER", "me") => "331 password".into(),
-                ("PASS", "secret") => "230 welcome".into(),
-                ("PASS", _) => "530 Wrong password".into(),
-                ("NOOP" | "TYPE", _) => "200 ok".into(),
-                ("PWD", _) => "257 \"/\"".into(),
-                ("CWD", "/") => "250 ok".into(),
-                ("PASV", _) => {
-                    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                    let port = listener.local_addr().unwrap().port();
-                    data = Some(listener);
-                    format!("227 ok (127,0,0,1,{},{})", port >> 8, port & 255)
-                }
-                ("MLSD", _) => {
-                    say("150 here").unwrap();
-                    let (mut data, _) = data.take().unwrap().accept().unwrap();
-                    let file = b"type=file;size=5;modify=20201105000000; hello.txt\r\n";
-                    data.write_all(file).unwrap();
-                    "226 done".into()
-                }
-                _ => "502 not here".into(),
-            };
-            if say(&answer).is_err() {
-                return;
-            }
-        }
-    }
-
     #[gpui::test]
     fn an_ftp_server_opens_in_the_file_panel(cx: &mut TestAppContext) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                thread::spawn(move || serve_ftp(stream.unwrap()));
-            }
-        });
+        let (server, port) = crate::ftp_server::Server::start(false);
+        server.put("/home/hello.txt", b"hello");
         let dir = std::env::temp_dir().join(format!("nt-ftp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.toml");
@@ -6286,6 +6244,99 @@ exec cat
         assert!(cx.debug_bounds("files-password").is_none());
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(!saved.contains("secret"), "{saved}");
+        // A file opens in a tab, and every save goes back.
+        let until = |what: &str,
+                     cx: &mut VisualTestContext,
+                     is_so: &dyn Fn(&mut VisualTestContext) -> bool| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while !is_so(cx) {
+                assert!(begin.elapsed() < PATIENCE, "{what}");
+                thread::sleep(Duration::from_millis(10));
+                cx.executor().advance_clock(settings::SETTLE);
+                cx.run_until_parked();
+            }
+        };
+        let content = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| {
+                this.files.shown().map(|file| file.read(cx).content(cx).1)
+            })
+        };
+        let open = |text: &str, cx: &mut VisualTestContext| {
+            click("remote-hello.txt", cx);
+            click("files-open", cx);
+            until("the file did not open", cx, &|cx| {
+                content(cx).as_deref() == Some(text)
+            });
+        };
+        let is_there = |text: &str| server.get("/home/hello.txt").unwrap() == text.as_bytes();
+        let save = key("cmd-s", "ctrl-s");
+        let close = key("cmd-w", "ctrl-shift-w");
+        // The question waits for what is still on its way.
+        let answer = |answer: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(close);
+            until("nobody asked", cx, &|cx| cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        };
+        let is_closed = |cx: &mut VisualTestContext| content(cx).is_none();
+        open("hello", cx);
+        cx.simulate_input("1");
+        cx.simulate_keystrokes(save);
+        until("the save did not reach the server", cx, &|_| {
+            is_there("1hello")
+        });
+        // It closes on its own once the server has it.
+        cx.simulate_input("2");
+        answer("Save", cx);
+        until("the file did not close", cx, &is_closed);
+        assert!(is_there("12hello"));
+
+        // What did not arrive is not lost without a question.
+        open("12hello", cx);
+        server
+            .is_full
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.simulate_input("3");
+        cx.simulate_keystrokes(save);
+        until("nobody told that it failed", cx, &|cx| {
+            cx.debug_bounds("file-send-again").is_some()
+        });
+        // Nor once its line is gone from the list.
+        cx.update(|_, cx| crate::transfers::clear(cx));
+        answer("Cancel", cx);
+        assert_eq!(content(cx).as_deref(), Some("312hello"));
+        answer("Close Anyway", cx);
+        until("the file did not close", cx, &is_closed);
+        assert!(is_there("12hello"));
+
+        // Given up means that the file comes from the server again.
+        open("12hello", cx);
+        cx.simulate_input("4");
+        cx.simulate_keystrokes(save);
+        until("nobody told that it failed", cx, &|cx| {
+            cx.debug_bounds("file-send-again").is_some()
+        });
+        server
+            .is_full
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        answer("Try Again", cx);
+        until("the file did not close", cx, &is_closed);
+        assert!(is_there("412hello"));
+
+        // Somebody else wrote the file in the meantime.
+        open("412hello", cx);
+        server.put("/home/hello.txt", b"theirs");
+        cx.simulate_input("5");
+        cx.simulate_keystrokes(save);
+        until("nobody told about the conflict", cx, &|cx| {
+            cx.debug_bounds("file-send-anyway").is_some()
+        });
+        assert!(is_there("theirs"));
+        answer("Overwrite", cx);
+        until("the file did not close", cx, &is_closed);
+        assert!(is_there("5412hello"));
+
         // It has no terminal, and its tab leads back to the files of the pane.
         wait_for(&workspace, cx, &[1], (0, 0));
         click("panel-files", cx);

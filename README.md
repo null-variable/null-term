@@ -43,7 +43,7 @@ A click on a file of this computer in the file panel opens it in a tab above the
 
 `Preview` shows a Markdown file as it is meant to look, with what you typed so far. A click on a link there opens the web page or the file.
 
-A double click on a file in the file panel of a host, or `Open` there, opens it in a tab as well, over SFTP and FTP and on Teleport nodes. Every save goes back to the host. If the file there has changed in the meantime, the tab asks before it overwrites it, and it tells when the host could not be reached. Pictures, PDF files and videos of hosts can have up to 64 MB.
+A double click on a file in the file panel of a host, or `Open` there, opens it in a tab as well, over SFTP and FTP and on Teleport nodes. Every save goes back to the host. If the file there has changed in the meantime, the tab asks before it overwrites it, and it tells when the host could not be reached. Closing the tab then asks first, as what you saved would be lost. Pictures, PDF files and videos of hosts can have up to 64 MB.
 
 Files opened from Changes and Commits show only the parts that changed and cannot be edited. `Side by Side` puts the old lines next to the new ones, and `Open File` opens the file itself.
 

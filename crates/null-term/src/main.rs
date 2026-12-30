@@ -9,6 +9,9 @@ mod eyedropper;
 mod file_panel;
 mod file_view;
 mod font_picker;
+#[cfg(all(test, unix))]
+#[path = "../../transfer/tests/ftp_server/mod.rs"]
+mod ftp_server;
 mod gui;
 mod host_form;
 mod host_key;

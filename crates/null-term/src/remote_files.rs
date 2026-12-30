@@ -86,6 +86,8 @@ struct Edit {
     theirs: Option<RemoteFile>,
     /// The state of the copy that came from the host or was last sent there.
     saved: Option<Stamp>,
+    /// Whether the host lacks what was last saved here.
+    is_unsent: bool,
     /// Whether something is under way, after which the copy is looked at again.
     busy: bool,
     /// With whether it was among all transfers yet. Cancelled ones vanish from there.
@@ -641,6 +643,10 @@ impl RemoteFiles {
         replace: bool,
         cx: &mut Context<Self>,
     ) {
+        // Until the answer, or it would look as if nothing was under way.
+        if let Some(edit) = self.edits.iter_mut().find(|edit| edit.local == local) {
+            edit.busy = true;
+        }
         let request = FilesRequest::Copy {
             remote,
             direction,
@@ -723,19 +729,37 @@ impl RemoteFiles {
             Some(last) if matches!(last.state, TransferState::Exists { .. }) => {
                 Sent::Conflict(last.clone())
             }
-            Some(last) if last.state != TransferState::Done => Sent::No,
-            _ if edit.saved.is_none() || edit.saved != stamp(local) => Sent::No,
+            _ if edit.is_unsent || edit.saved != stamp(local) => Sent::No,
             _ => Sent::Yes,
         }
     }
 
-    /// Tries once more what did not reach the host.
-    pub fn send_again(&mut self, local: &Path, cx: &mut Context<Self>) {
+    /// Sends the copy now if it was just saved, without waiting for the disk to tell.
+    pub fn send_saved(&mut self, local: &Path, cx: &mut Context<Self>) {
+        let edit = self.edits.iter().find(|edit| edit.local == local);
+        if let Some(path) = edit.map(|edit| edit.path.clone()) {
+            self.send_edit(&path, cx);
+        }
+    }
+
+    /// Gives up what did not reach the host. The file comes from there again the next time.
+    pub fn discard(&mut self, local: &Path, cx: &mut Context<Self>) {
+        self.dismiss_failed(local, cx);
+        self.edits.retain(|edit| edit.local != local);
+        cx.notify();
+    }
+
+    fn dismiss_failed(&self, local: &Path, cx: &mut Context<Self>) {
         let all = transfers::all(cx).iter();
         let failed = all.filter(|one| one.local == local && one.state.is_over());
         for id in failed.map(|one| one.id).collect::<Vec<_>>() {
             transfers::dismiss(id, cx);
         }
+    }
+
+    /// Tries once more what did not reach the host.
+    pub fn send_again(&mut self, local: &Path, cx: &mut Context<Self>) {
+        self.dismiss_failed(local, cx);
         if let Some(edit) = self.edits.iter_mut().find(|edit| edit.local == local) {
             edit.saved = None;
             let path = edit.path.clone();
@@ -787,6 +811,7 @@ impl RemoteFiles {
                 local: dir.join(local_name(&file.name)),
                 theirs: None,
                 saved: None,
+                is_unsent: false,
                 busy: false,
                 transfer: None,
                 watching: None,
@@ -859,6 +884,11 @@ impl RemoteFiles {
         cx: &mut Context<Self>,
     ) {
         let Link::Ready(remote) = self.link else {
+            if let Some(edit) = self.find_edit(path) {
+                edit.busy = false;
+                // The next save tries again.
+                edit.saved = None;
+            }
             return;
         };
         let Some(edit) = self.find_edit(path) else {
@@ -911,6 +941,7 @@ impl RemoteFiles {
                     transfers::dismiss(id, cx);
                     if let Some(edit) = self.find_edit(&path) {
                         edit.busy = true;
+                        edit.is_unsent = false;
                     }
                     self.look(path, cx, move |this, path, found, cx| {
                         if let Some(edit) = this.find_edit(path) {
@@ -933,6 +964,7 @@ impl RemoteFiles {
             return;
         };
         edit.saved = stamp(&edit.local);
+        edit.is_unsent = false;
         let local = edit.local.clone();
         if edit.watching.is_none() {
             let (sender, mut changes) = mpsc::unbounded();
@@ -972,6 +1004,7 @@ impl RemoteFiles {
             return;
         }
         edit.saved = now;
+        edit.is_unsent = true;
         edit.busy = true;
         self.look(path.into(), cx, |this, path, found, cx| {
             this.copy_edit(path, Direction::Upload, found, cx);

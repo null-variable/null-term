@@ -4,7 +4,7 @@ use super::Workspace;
 use crate::{
     chrome::{SIDE_ITEM, Shades, text},
     file_view::{FileView, OpenFile, Source},
-    remote_files::RemoteFiles,
+    remote_files::{RemoteFiles, Sent},
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
@@ -122,41 +122,99 @@ impl Workspace {
         self.show_active(window, cx);
     }
 
-    /// Asks first if something is not saved.
+    /// Asks first if something is not saved, or does not reach its host.
     pub(super) fn close_file(
         &mut self,
         file: Entity<FileView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !file.read(cx).is_edited() {
+        // What is on its way mostly arrives before anybody could answer.
+        let arriving = file.update(cx, |file, cx| file.settles(cx));
+        let Some(arriving) = arriving else {
+            return self.ask_to_close(file, window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            arriving.await;
+            let _ = this.update_in(cx, |this, window, cx| this.ask_to_close(file, window, cx));
+        })
+        .detach();
+    }
+
+    fn ask_to_close(
+        &mut self,
+        file: Entity<FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = file.read(cx);
+        let (name, is_edited, sent) = (view.source.name(), view.is_edited(), view.sent(cx));
+        if !is_edited && matches!(sent, Sent::Yes) {
             self.forget_file(&file, window, cx);
             return;
         }
-        if self.asking {
+        // It may be closed since.
+        if self.asking || !self.files.open.contains(&file) {
             return;
         }
         self.asking = true;
-        let title = format!("Save the changes to {}?", file.read(cx).source.name());
-        let answers = ["Save", "Don't Save", "Cancel"];
-        let detail = "They are lost if you don't save them.";
+        let (title, detail, first) = if is_edited {
+            let detail = "They are lost if you don't save them.";
+            (format!("Save the changes to {name}?"), detail, "Save")
+        } else {
+            let title = format!("{name} has not reached the host. Close it anyway?");
+            let lost = "What you saved is lost if you close it.";
+            match sent {
+                Sent::Conflict(_) => {
+                    let detail = "The file there has changed in the meantime. What you saved is \
+                                  lost if you close it.";
+                    (title, detail, "Overwrite")
+                }
+                Sent::Sending => (title, "It is still on its way.", "Keep Waiting"),
+                Sent::Yes | Sent::No => (title, lost, "Try Again"),
+            }
+        };
+        let second = if is_edited {
+            "Don't Save"
+        } else {
+            "Close Anyway"
+        };
+        let answers = [first, second, "Cancel"];
         let answer = window.prompt(PromptLevel::Warning, &title, Some(detail), &answers, cx);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, _| this.asking = false);
-            let is_done = match answer {
-                Ok(0) => {
+            match answer {
+                Ok(0) if is_edited => {
                     let saving = file.update(cx, |file, cx| file.save(false, cx));
                     // If it fails, the file tells why.
-                    saving.await
+                    if !saving.await {
+                        return;
+                    }
                 }
-                answer => answer == Ok(1),
-            };
-            if is_done {
-                let _ = this.update_in(cx, |this, window, cx| this.forget_file(&file, window, cx));
+                Ok(0) => file.update(cx, |file, cx| file.send_anyway(cx)),
+                Ok(1) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.discard_file(&file, window, cx);
+                    });
+                    return;
+                }
+                _ => return,
             }
+            let _ = this.update_in(cx, |this, window, cx| this.close_file(file, window, cx));
         })
         .detach();
+    }
+
+    /// Closes a file along with what is not saved.
+    fn discard_file(
+        &mut self,
+        file: &Entity<FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        file.update(cx, |file, cx| file.discard(cx));
+        self.forget_file(file, window, cx);
     }
 
     /// Goes on if the user agrees to lose what is not saved in this window.
@@ -188,7 +246,7 @@ impl Workspace {
                 let edited = this.files.open.iter();
                 let edited = edited.filter(|file| file.read(cx).is_unsaved(cx)).cloned();
                 for file in edited.collect::<Vec<_>>() {
-                    this.forget_file(&file, window, cx);
+                    this.discard_file(&file, window, cx);
                 }
             });
             if is_agreed {

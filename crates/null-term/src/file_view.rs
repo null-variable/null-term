@@ -24,11 +24,15 @@ use std::{
     fs, io,
     path::{Component, Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 actions!(file, [SaveFile]);
 
+/// How often to look whether a file has reached its host.
+const SENDING: Duration = Duration::from_millis(50);
+/// How long closing a file waits for it to reach its host before it asks.
+const PATIENCE: Duration = Duration::from_secs(3);
 const CONTEXT: &str = "FileView";
 /// The editor becomes slow with more.
 const MAX_TEXT: u64 = 5 * 1024 * 1024;
@@ -390,10 +394,47 @@ impl FileView {
         self.is_edited || !matches!(self.sent(cx), Sent::Yes)
     }
 
-    fn sent(&self, cx: &App) -> Sent {
+    pub fn sent(&self, cx: &App) -> Sent {
         match (&self.source, &self.remote) {
             (Source::Remote { local, .. }, Some(remote)) => remote.read(cx).sent(local, cx),
             _ => Sent::Yes,
+        }
+    }
+
+    /// Waits until it is known whether the host got what was saved, but not for long. `None` if
+    /// nothing is on its way.
+    pub fn settles(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        if !matches!(self.sent(cx), Sent::Sending) {
+            return None;
+        }
+        let begin = Instant::now();
+        Some(cx.spawn(async move |this, cx| {
+            let is_sending = |this: &Self, cx: &App| matches!(this.sent(cx), Sent::Sending);
+            while begin.elapsed() < PATIENCE && this.read_with(cx, is_sending).unwrap_or(false) {
+                cx.background_executor().timer(SENDING).await;
+            }
+        }))
+    }
+
+    /// Sends what was saved to the host, over what is there now.
+    pub fn send_anyway(&self, cx: &mut Context<Self>) {
+        let (Source::Remote { local, .. }, Some(remote)) = (&self.source, &self.remote) else {
+            return;
+        };
+        let sent = self.sent(cx);
+        remote.update(cx, |remote, cx| match sent {
+            Sent::Conflict(transfer) => remote.overwrite(transfer, cx),
+            Sent::No => remote.send_again(local, cx),
+            Sent::Yes | Sent::Sending => {}
+        });
+    }
+
+    /// Gives up what did not reach the host.
+    pub fn discard(&self, cx: &mut Context<Self>) {
+        if let (Source::Remote { local, .. }, Some(remote)) = (&self.source, &self.remote)
+            && !matches!(self.sent(cx), Sent::Yes)
+        {
+            remote.update(cx, |remote, cx| remote.discard(local, cx));
         }
     }
 
@@ -569,6 +610,11 @@ impl FileView {
                 if result.is_ok() {
                     this.loaded = Some(Loaded::Text(text));
                     this.compare(&editor, cx);
+                    if let (Source::Remote { local, .. }, Some(remote)) =
+                        (&this.source, &this.remote)
+                    {
+                        remote.update(cx, |remote, cx| remote.send_saved(local, cx));
+                    }
                 }
                 cx.notify();
                 result.is_ok()
