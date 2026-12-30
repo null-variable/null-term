@@ -1,7 +1,11 @@
 //! Keeps the layout, directories and output of the panes in files, so that the next mux can open
 //! them again after this one was cut off, for example by a restart of the computer.
 
-use crate::{Mux, Run, pane::Pane};
+use crate::{
+    Mux, Run,
+    old::{self, OldTab},
+    pane::Pane,
+};
 use anyhow::{Result, ensure};
 use mux_protocol::{FORWARD_HOST, FrameVersion, GridSize, PaneId, Tab, WindowState};
 use serde::{Deserialize, Serialize};
@@ -17,6 +21,8 @@ use term::Terminal;
 
 /// Raise with any change to what is saved, that of a terminal included.
 const FORMAT: u16 = 7;
+/// That of null-term 0.1.0, which differs only in the tabs.
+const OLD_FORMAT: u16 = 6;
 /// How much a sudden end can lose at most.
 const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 const LAYOUT: &str = "layout";
@@ -30,9 +36,9 @@ pub struct Sessions {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Layout {
+struct Layout<T = Tab> {
     next_id: u64,
-    tabs: Vec<Tab>,
+    tabs: Vec<T>,
     windows: Vec<WindowState>,
     panes: Vec<SavedPane>,
 }
@@ -114,6 +120,15 @@ impl Sessions {
             bytes => bytes?,
         };
         let (format, rest) = postcard::take_from_bytes::<u16>(&bytes)?;
+        if format == OLD_FORMAT {
+            let layout: Layout<OldTab> = postcard::from_bytes(rest)?;
+            return Ok(Some(Layout {
+                next_id: layout.next_id,
+                tabs: old::renew(layout.tabs),
+                windows: layout.windows,
+                panes: layout.panes,
+            }));
+        }
         ensure!(format == FORMAT, "they have format {format}");
         Ok(Some(postcard::from_bytes(rest)?))
     }
@@ -270,5 +285,29 @@ impl Mux {
         for start in starts {
             start(self);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sessions_of_the_first_release_are_read() {
+        let dir = std::env::temp_dir().join(format!("nt-old-sessions-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let sessions = Sessions::new(dir.clone());
+        let layout = Layout {
+            next_id: 6,
+            tabs: vec![old::tab()],
+            windows: Vec::new(),
+            panes: Vec::new(),
+        };
+        let bytes = postcard::to_stdvec(&(OLD_FORMAT, layout)).unwrap();
+        fs::write(dir.join(LAYOUT), bytes).unwrap();
+        let layout = sessions.load().unwrap().unwrap();
+        assert_eq!(layout.next_id, 6);
+        assert_eq!(layout.tabs, old::renew(vec![old::tab()]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

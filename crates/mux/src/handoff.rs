@@ -7,6 +7,7 @@
 
 use crate::{
     Mux, Settings, State,
+    old::{self, OldTab},
     pane::{Pane, SavedPane},
     run_mux,
 };
@@ -45,6 +46,8 @@ const RESUME: [&str; 2] = ["mux", "--resume"];
 
 /// Raise with any change to what is saved, that of a terminal included.
 const FORMAT: u16 = 22;
+/// That of null-term 0.1.0, which differs only in the tabs.
+const OLD_FORMAT: u16 = 21;
 /// How many descriptors go into one message. Linux allows 253.
 const BATCH: usize = 64;
 /// How long programs may take to read their input, and the parsers to catch up.
@@ -52,10 +55,10 @@ const HOLD_LIMIT: Duration = Duration::from_secs(2);
 const CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize)]
-struct Saved {
+struct Saved<T = Tab> {
     socket: PathBuf,
     next_id: u64,
-    tabs: Vec<Tab>,
+    tabs: Vec<T>,
     windows: Vec<WindowState>,
     fallback: Option<Vec<String>>,
     settings: Settings,
@@ -237,6 +240,19 @@ fn read(mut input: impl Read) -> Result<Saved> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes)?;
     let (format, rest) = postcard::take_from_bytes::<u16>(&bytes)?;
+    if format == OLD_FORMAT {
+        let saved: Saved<OldTab> = postcard::from_bytes(rest)?;
+        return Ok(Saved {
+            socket: saved.socket,
+            next_id: saved.next_id,
+            tabs: old::renew(saved.tabs),
+            windows: saved.windows,
+            fallback: saved.fallback,
+            settings: saved.settings,
+            colors: saved.colors,
+            panes: saved.panes,
+        });
+    }
     ensure!(format == FORMAT, "the state has format {format}");
     Ok(postcard::from_bytes(rest)?)
 }
@@ -300,6 +316,26 @@ pub unsafe fn resume(socket: RawFd, grace: Duration) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_state_of_the_first_release_is_read() {
+        let saved = Saved {
+            socket: "/tmp/mux.sock".into(),
+            next_id: 6,
+            tabs: vec![old::tab()],
+            windows: Vec::new(),
+            fallback: None,
+            settings: Settings::default(),
+            colors: None,
+            panes: Vec::new(),
+        };
+        let bytes = postcard::to_stdvec(&(OLD_FORMAT, saved)).unwrap();
+        let saved = read(&bytes[..]).unwrap();
+        assert_eq!(saved.next_id, 6);
+        assert_eq!(saved.tabs, old::renew(vec![old::tab()]));
+        let bytes = postcard::to_stdvec(&(OLD_FORMAT - 1, ())).unwrap();
+        assert!(read(&bytes[..]).is_err());
+    }
 
     #[test]
     fn descriptors_arrive_in_order_over_several_messages() {

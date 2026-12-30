@@ -9,6 +9,7 @@ mod files;
 #[cfg(unix)]
 pub mod handoff;
 mod mcp;
+mod old;
 mod pairs;
 mod pane;
 mod permission;
