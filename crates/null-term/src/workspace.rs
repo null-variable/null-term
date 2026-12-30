@@ -3733,6 +3733,27 @@ mod tests {
         rows.join("\n").trim_end().into()
     }
 
+    /// Waits until the window has `text` as well, which comes later than in the mux.
+    fn wait_until_shown(
+        workspace: &Entity<Workspace>,
+        pane: PaneId,
+        text: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        let start = Instant::now();
+        loop {
+            let shown = workspace.read_with(cx, |this, cx| this.panes[&pane].view.read(cx).text());
+            if shown.contains(text) {
+                return;
+            }
+            assert!(start.elapsed() < PATIENCE, "{text} is not shown:\n{shown}");
+            thread::sleep(Duration::from_millis(10));
+            // Nothing else draws in tests, and the view fetches once per frame.
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
     /// Waits until the screen of `pane` shows `text`, and returns how far up it is scrolled.
     fn wait_for_text(client: &Client, pane: PaneId, text: &str, cx: &mut VisualTestContext) -> u32 {
         let start = Instant::now();
@@ -5259,15 +5280,12 @@ exec cat
         // More than the mux tells at once, all but the first in few lines.
         let script = "clear; echo old-Z; i=0; while [ $i -lt 40 ]; do i=$((i+1)); \
                       printf 'Z%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
-                      21 22 23 24 25 26 27 28 29 30; echo; done; echo do''ne\n";
+                      21 22 23 24 25 26 27 28 29 30; echo; done; echo all-''shown\n";
         let data = script.into();
         client.call(Request::Input { pane, data }).unwrap();
-        wait_for_text(&client, pane, "done", cx);
-        for _ in 0..10 {
-            thread::sleep(Duration::from_millis(10));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
+        // Not in the command itself, which shows first.
+        wait_for_text(&client, pane, "all-shown", cx);
+        wait_until_shown(&workspace, pane, "all-shown", cx);
         cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
         cx.simulate_input("Z");
         let current = |cx: &mut VisualTestContext| {
@@ -5276,7 +5294,11 @@ exec cat
         let until = |expected: (usize, usize), cx: &mut VisualTestContext| {
             let start = Instant::now();
             while current(cx) != expected {
-                assert!(start.elapsed() < PATIENCE, "{:?}", current(cx));
+                assert!(
+                    start.elapsed() < PATIENCE,
+                    "{:?}, not {expected:?}",
+                    current(cx)
+                );
                 thread::sleep(Duration::from_millis(10));
                 cx.update(|window, cx| window.simulate_next_frame(cx));
                 cx.executor().advance_clock(Duration::from_millis(300));
@@ -5318,11 +5340,7 @@ exec cat
         let data = b"i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo row-$i-; done\n".to_vec();
         client.call(Request::Input { pane, data }).unwrap();
         wait_for_text(&client, pane, "row-300-", cx);
-        for _ in 0..10 {
-            thread::sleep(Duration::from_millis(10));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
+        wait_until_shown(&workspace, pane, "row-300-", cx);
         let top = |cx: &mut VisualTestContext| {
             let selected =
                 workspace.read_with(cx, |this, cx| this.panes[&pane].view.read(cx).selected());
