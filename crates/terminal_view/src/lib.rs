@@ -75,7 +75,10 @@ pub struct AskAgent {
 const LINES_PER_WHEEL_NOTCH: f32 = 3.;
 /// Pause before searching again while the program prints.
 const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
-/// The most matches the mux sends.
+/// Between two steps of scrolling while a selection is dragged past the pane.
+const DRAG_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_DRAG_LINES: f32 = 10.;
+/// The most matches the mux sends at once.
 const MAX_MATCHES: usize = 1000;
 
 pub fn init(cx: &mut App) {
@@ -131,6 +134,10 @@ pub struct TerminalView {
     /// Waits for the next frame of the animated pictures.
     animation: Option<Task<()>>,
     drag: Option<Drag>,
+    /// Scrolls while a selection is dragged past the pane, also while the pointer rests there.
+    drag_scroll: Option<Task<()>>,
+    /// Where the pointer was last during such a drag.
+    dragged_to: Point<Pixels>,
     /// Cell last reported to a program that follows the mouse.
     reported: Option<(u16, u16)>,
     fetch: Fetch,
@@ -165,6 +172,16 @@ enum Guard {
     Agreed,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    /// The user asked for something else, so the nearest match is shown.
+    New,
+    /// The screen changed.
+    Again,
+    /// The user goes past the oldest known match.
+    Older,
+}
+
 /// Lasts while the find bar is open.
 struct Search {
     bar: Entity<FindBar>,
@@ -172,6 +189,12 @@ struct Search {
     running: Option<Task<()>>,
     /// The screen changed after the running search was sent.
     stale: bool,
+    /// How often the mux was asked for older matches, each time for `MAX_MATCHES`.
+    pages: usize,
+    /// Whether there may be matches that are older than the known ones.
+    more: bool,
+    /// Whether `running` gets older ones.
+    loading: bool,
     _events: Subscription,
 }
 
@@ -224,6 +247,8 @@ impl TerminalView {
             blink: None,
             animation: None,
             drag: None,
+            drag_scroll: None,
+            dragged_to: Point::default(),
             reported: None,
             fetch: Fetch::Idle,
             scroll_remainder: 0.,
@@ -379,7 +404,7 @@ impl TerminalView {
         let search = self.search.get_or_insert_with(|| {
             let bar = cx.new(FindBar::new);
             let events = cx.subscribe_in(&bar, window, |view, _, event, window, cx| match event {
-                FindEvent::Changed => view.start_search(None, cx),
+                FindEvent::Changed => view.start_search(Look::New, cx),
                 FindEvent::Older => view.step_match(1, cx),
                 FindEvent::Newer => view.step_match(-1, cx),
                 FindEvent::Close => {
@@ -393,6 +418,9 @@ impl TerminalView {
                 bar,
                 running: None,
                 stale: false,
+                pages: 1,
+                more: false,
+                loading: false,
                 _events: events,
             }
         });
@@ -408,61 +436,103 @@ impl TerminalView {
         if search.running.is_some() {
             search.stale = true;
         } else {
-            self.start_search(Some(SEARCH_INTERVAL), cx);
+            self.start_search(Look::Again, cx);
         }
     }
 
-    /// With a delay this is a refresh. Without one the user asked, so the nearest match is shown.
-    // shortcut: knows only the newest `MAX_MATCHES` matches. Going past them needs more searches
-    // that start from the oldest known one.
-    fn start_search(&mut self, delay: Option<Duration>, cx: &mut Context<Self>) {
+    fn start_search(&mut self, look: Look, cx: &mut Context<Self>) {
+        let last = self.grid.matches.last().map(|found| found.start);
         let Some(search) = &mut self.search else {
             return;
         };
-        search.stale = false;
+        // What this replaces may have been about to follow the screen.
+        search.stale = look == Look::Older && search.running.is_some();
+        search.loading = look == Look::Older;
+        if look == Look::New {
+            search.pages = 1;
+        }
         if search.bar.read(cx).query(cx).is_empty() {
             search.running = None;
+            search.more = false;
             self.show_matches(Ok(Vec::new()), false, cx);
             return;
         }
+        let first = last.filter(|_| look == Look::Older);
         search.running = Some(cx.spawn(async move |view, cx| {
-            if let Some(delay) = delay {
-                cx.background_executor().timer(delay).await;
+            if look == Look::Again {
+                cx.background_executor().timer(SEARCH_INTERVAL).await;
+                let _ = view.update(cx, |view, _| {
+                    if let Some(search) = &mut view.search {
+                        search.stale = false;
+                    }
+                });
             }
-            let (reply, response) = oneshot::channel();
-            let sent = view.update(cx, |view, cx| {
-                let Some(search) = &mut view.search else {
+            let (mut found, mut more) = (Ok(Vec::new()), true);
+            let mut left = 1;
+            while more && left > 0 {
+                let Ok(matches) = &mut found else { break };
+                let from = matches
+                    .last()
+                    .map(|found: &TextRange| found.start)
+                    .or(first);
+                let (reply, response) = oneshot::channel();
+                let sent = view.update(cx, |view, cx| {
+                    let Some(search) = &view.search else { return };
+                    if look == Look::Again && matches.is_empty() {
+                        left = search.pages;
+                    }
+                    let bar = search.bar.read(cx);
+                    let request = Request::Search {
+                        pane: view.pane,
+                        pattern: bar.query(cx).to_owned(),
+                        regex: bar.regex,
+                        case: bar.case,
+                        from,
+                        dir: SearchDir::Backward,
+                    };
+                    view.client.request(request, move |result| {
+                        let _ = reply.send(result);
+                    });
+                });
+                // Without an answer the pane or the mux is gone, which arrives as an event.
+                let (Ok(()), Ok(result)) = (sent, response.await) else {
                     return;
                 };
-                search.stale = false;
-                let bar = search.bar.read(cx);
-                let request = Request::Search {
-                    pane: view.pane,
-                    pattern: bar.query(cx).to_owned(),
-                    regex: bar.regex,
-                    case: bar.case,
-                    from: None,
-                    dir: SearchDir::Backward,
-                };
-                view.client.request(request, move |result| {
-                    let _ = reply.send(result);
-                });
-            });
-            // Without an answer the pane or the mux is gone, which arrives as an event.
-            let (Ok(()), Ok(result)) = (sent, response.await) else {
-                return;
-            };
+                left -= 1;
+                match result {
+                    Ok(Response::Matches(page)) => {
+                        more = page.len() == MAX_MATCHES;
+                        matches.extend(page);
+                    }
+                    Ok(_) => more = false,
+                    Err(error) => {
+                        more = false;
+                        found = Err(error);
+                    }
+                }
+            }
             let _ = view.update(cx, |view, cx| {
                 let Some(search) = &mut view.search else {
                     return;
                 };
                 search.running = None;
-                let stale = search.stale;
-                let result = result.map(|response| match response {
-                    Response::Matches(matches) => matches,
-                    _ => Vec::new(),
-                });
-                view.show_matches(result, delay.is_none(), cx);
+                search.loading = false;
+                let mut stale = search.stale;
+                if look != Look::Older {
+                    search.more = more;
+                    view.show_matches(found, look == Look::New, cx);
+                } else if view.grid.matches.last().map(|found| found.start) == first {
+                    search.more = more;
+                    let older = found.unwrap_or_default();
+                    if !older.is_empty() {
+                        search.pages += 1;
+                        view.grid.matches.extend(older);
+                    }
+                    view.step_match(1, cx);
+                } else {
+                    // The lines have other numbers by now.
+                    stale = true;
+                }
                 if stale {
                     view.refresh_search(cx);
                 }
@@ -499,7 +569,7 @@ impl TerminalView {
                 _ if bar.query(cx).is_empty() => "".into(),
                 _ if failed => "Invalid pattern".into(),
                 0 => "No matches".into(),
-                MAX_MATCHES => format!("{current}/{count}+").into(),
+                _ if search.more => format!("{current}/{count}+").into(),
                 _ => format!("{current}/{count}").into(),
             };
             cx.notify();
@@ -522,13 +592,24 @@ impl TerminalView {
         }
     }
 
-    /// Positive steps go to older matches. Wraps around at both ends.
+    /// Positive steps go to older matches. Wraps around at both ends, but from the newest one only
+    /// to the oldest that is known.
     fn step_match(&mut self, step: isize, cx: &mut Context<Self>) {
         let count = self.grid.matches.len() as isize;
         if count == 0 {
             return;
         }
-        let next = (self.grid.current_match as isize + step).rem_euclid(count);
+        let next = self.grid.current_match as isize + step;
+        if next >= count
+            && let Some(search) = &self.search
+            && search.more
+        {
+            if !search.loading {
+                self.start_search(Look::Older, cx);
+            }
+            return;
+        }
+        let next = next.rem_euclid(count);
         self.grid.current_match = next as usize;
         self.show_status(false, cx);
         self.show_current_match();
@@ -821,33 +902,70 @@ impl TerminalView {
                     self.report_mouse(Mouse::Move, None, event.position, event.modifiers);
                 }
             }
+            Some(Drag::Select) if !event.dragging() => {
+                // The button went up where the window did not hear of it.
+                self.drag = None;
+                self.drag_scroll = None;
+            }
             Some(Drag::Select) => {
-                let (Some(at), Some(mut selection)) =
-                    (self.cells_at(event.position), self.grid.selection)
-                else {
-                    return;
-                };
-                let head = self.grid.span_at(at, selection.unit);
-                if selection.head != head {
-                    selection.head = head;
-                    self.grid.selection = Some(selection);
-                    cx.notify();
+                self.dragged_to = event.position;
+                self.extend_selection(cx);
+                if self.drag_lines() == 0 {
+                    self.drag_scroll = None;
+                } else if self.drag_scroll.is_none() {
+                    self.scroll_with_drag(cx);
                 }
-                // shortcut: scrolls only while the pointer moves. A timer would keep going while
-                // it rests outside the window.
-                let lines = if event.position.y < bounds.top() {
-                    1
-                } else if event.position.y > bounds.bottom() {
-                    -1
-                } else {
-                    return;
-                };
-                self.send(Request::Scroll {
-                    pane: self.pane,
-                    to: ScrollTo::Delta(lines),
-                });
             }
         }
+    }
+
+    /// Moves the end of the selection to where the pointer is.
+    fn extend_selection(&mut self, cx: &mut Context<Self>) {
+        let at = self.cells_at(self.dragged_to);
+        let (Some(at), Some(mut selection)) = (at, self.grid.selection) else {
+            return;
+        };
+        let head = self.grid.span_at(at, selection.unit);
+        if selection.head != head {
+            selection.head = head;
+            self.grid.selection = Some(selection);
+            cx.notify();
+        }
+    }
+
+    /// How far to scroll at once: more the further the pointer is from the pane.
+    fn drag_lines(&self) -> i32 {
+        let Some((bounds, cell)) = self.layout else {
+            return 0;
+        };
+        let y = self.dragged_to.y;
+        let lines = |past: Pixels| (past / cell.height).ceil().clamp(1., MAX_DRAG_LINES) as i32;
+        if y < bounds.top() {
+            lines(bounds.top() - y)
+        } else if y > bounds.bottom() {
+            -lines(y - bounds.bottom())
+        } else {
+            0
+        }
+    }
+
+    fn scroll_with_drag(&mut self, cx: &mut Context<Self>) {
+        self.drag_scroll = Some(cx.spawn(async move |view, cx| {
+            loop {
+                let step = view.update(cx, |view, cx| {
+                    // What the last step brought into view.
+                    view.extend_selection(cx);
+                    view.send(Request::Scroll {
+                        pane: view.pane,
+                        to: ScrollTo::Delta(view.drag_lines()),
+                    });
+                });
+                if step.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(DRAG_INTERVAL).await;
+            }
+        }));
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -859,6 +977,7 @@ impl TerminalView {
             }
             Some(Drag::Select) if event.button == MouseButton::Left => {
                 self.drag = None;
+                self.drag_scroll = None;
                 if self.grid.selected().is_none() {
                     self.grid.selection = None;
                 }
@@ -972,6 +1091,11 @@ impl TerminalView {
             },
         });
         cx.stop_propagation();
+    }
+
+    /// Which match is shown, and how many are known.
+    pub fn matches(&self) -> (usize, usize) {
+        (self.grid.current_match, self.grid.matches.len())
     }
 
     pub fn selected(&self) -> Option<TextRange> {

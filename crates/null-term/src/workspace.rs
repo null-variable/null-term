@@ -5249,6 +5249,114 @@ exec cat
     }
 
     #[gpui::test]
+    fn the_find_bar_goes_past_the_newest_matches(cx: &mut TestAppContext) {
+        let (client, mux) = start("find-many", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        // More than the mux tells at once, all but the first in few lines.
+        let script = "clear; echo old-Z; i=0; while [ $i -lt 40 ]; do i=$((i+1)); \
+                      printf 'Z%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
+                      21 22 23 24 25 26 27 28 29 30; echo; done; echo do''ne\n";
+        let data = script.into();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "done", cx);
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(10));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes(key("cmd-f", "ctrl-shift-f"));
+        cx.simulate_input("Z");
+        let current = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| this.panes[&pane].view.read(cx).matches())
+        };
+        let until = |expected: (usize, usize), cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            while current(cx) != expected {
+                assert!(start.elapsed() < PATIENCE, "{:?}", current(cx));
+                thread::sleep(Duration::from_millis(10));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.executor().advance_clock(Duration::from_millis(300));
+                cx.run_until_parked();
+            }
+        };
+        until((0, 1000), cx);
+        cx.simulate_keystrokes("shift-enter");
+        until((999, 1000), cx);
+        cx.simulate_keystrokes("enter");
+        let start = Instant::now();
+        while current(cx).1 == 1000 {
+            assert!(start.elapsed() < PATIENCE, "older ones come");
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        let (at, count) = current(cx);
+        assert_eq!(at, 1000);
+        assert!((1201..1300).contains(&count), "{count}");
+        // They stay when the screen changes.
+        let data = b"echo Z\n".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        // Only what is in view tells of a change.
+        let to = mux_protocol::ScrollTo::Bottom;
+        client.call(Request::Scroll { pane, to }).unwrap();
+        until((1000 + 2, count + 2), cx);
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn dragging_past_the_pane_keeps_scrolling(cx: &mut TestAppContext) {
+        let (client, mux) = start("drag-scroll", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.tabs.active().unwrap().focused);
+        let data = b"i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo row-$i-; done\n".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "row-300-", cx);
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(10));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let top = |cx: &mut VisualTestContext| {
+            let selected =
+                workspace.read_with(cx, |this, cx| this.panes[&pane].view.read(cx).selected());
+            selected.map(|range| range.start.line)
+        };
+        let at = |y: f32| point(gpui::px(LEFT + 100.), gpui::px(y));
+        cx.simulate_mouse_down(at(TOP + 60.), MouseButton::Left, Modifiers::none());
+        // The pointer rests above the pane from now on.
+        cx.simulate_mouse_move(at(1.), MouseButton::Left, Modifiers::none());
+        let began = top(cx).unwrap();
+        let start = Instant::now();
+        while top(cx).unwrap() + 50 > began {
+            assert!(start.elapsed() < PATIENCE, "{:?} of {began}", top(cx));
+            thread::sleep(Duration::from_millis(5));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(at(1.), MouseButton::Left, Modifiers::none());
+        thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+        let ended = top(cx);
+        for _ in 0..5 {
+            thread::sleep(Duration::from_millis(10));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        assert_eq!(top(cx), ended);
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
     fn the_find_bar_moves_between_matches(cx: &mut TestAppContext) {
         let (client, mux) = start("find", cx);
         let window = wait_for_windows(cx, 1)[0];
