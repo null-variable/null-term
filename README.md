@@ -19,6 +19,14 @@ Packages are on the [releases page](https://github.com/null-variable/null-term/r
 - **macOS**: open null-term once and dismiss the warning, then choose **Open Anyway** in System Settings → Privacy & Security.
 - **Windows**: if SmartScreen appears, choose **More info** → **Run anyway**.
 
+With Homebrew on macOS:
+
+```sh
+brew tap null-variable/tap
+brew trust --cask null-variable/tap/null-term
+brew install --cask null-variable/tap/null-term
+```
+
 ## Pictures
 
 Programs can show pictures in a pane with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) or sixel, also over SSH. With the former, they have to send the data itself, as PNG, RGB or RGBA: null-term does not open files that a program names. Animations, cut-outs and layers work as well. Unicode placeholders and places relative to another picture are not supported.
