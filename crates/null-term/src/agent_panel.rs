@@ -137,7 +137,7 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn chat<'a>(&self, cx: &'a App) -> Option<&'a Chat> {
+    fn chat<'a>(&self, cx: &'a App) -> Option<&'a Arc<Chat>> {
         let id = self.shown?;
         chats::all(cx).iter().find(|chat| chat.id == id)
     }
@@ -571,7 +571,6 @@ impl AgentPanel {
 impl Render for AgentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shades = Shades::new(&terminal_view::appearance(cx).colors);
-        // shortcut: copies the conversation for each frame. Share it if long ones get slow.
         let chat = self.chat(cx).cloned();
         let (header, content) = match (&chat, &self.review) {
             (Some(chat), Some(review)) => (
