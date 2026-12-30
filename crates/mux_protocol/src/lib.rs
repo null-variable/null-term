@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 64;
-pub const MIN_PROTOCOL: u16 = 64;
+pub const PROTOCOL: u16 = 65;
+pub const MIN_PROTOCOL: u16 = 65;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -841,6 +841,8 @@ pub struct Transfer {
     pub done_bytes: u64,
     /// 0 until known.
     pub total_bytes: u64,
+    /// When the host says an uploaded file changed, in seconds since 1970. Set once it is done.
+    pub modified: Option<u32>,
     pub state: TransferState,
 }
 

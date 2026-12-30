@@ -8,7 +8,7 @@ use mux_protocol::{
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -277,6 +277,7 @@ impl Mux {
                         path,
                         done_bytes: 0,
                         total_bytes: 0,
+                        modified: None,
                         state: TransferState::Waiting,
                     };
                     let job = Job {
@@ -362,6 +363,7 @@ impl Mux {
                 cancel: job.cancel.clone(),
                 pause: job.pause.clone(),
                 resume: job.kept.take(),
+                written: OnceLock::new(),
             };
             let connection = job.connection.clone();
             (connection, job.transfer.clone(), job.replace, control)
@@ -399,7 +401,10 @@ impl Mux {
             let _ = connection.remote.discard(&kept).await;
         }
         let mut state = self.state.lock().unwrap();
-        state.update_transfer(id, |transfer| transfer.state = end);
+        state.update_transfer(id, |transfer| {
+            transfer.modified = control.written.get().copied();
+            transfer.state = end;
+        });
     }
 
     /// `None` if it was paused before its turn.

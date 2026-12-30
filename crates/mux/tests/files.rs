@@ -220,6 +220,10 @@ fn files_go_both_ways_and_only_the_gui_may_ask() {
     let sent = copy(Direction::Upload, "a", "b");
     assert_eq!(sent.state, TransferState::Done);
     assert_eq!((sent.done_bytes, sent.total_bytes), (1_000_000, 1_000_000));
+    // The same as in a listing, so that a client notices when somebody else writes the file.
+    let modified = fs::metadata(dir.join("b")).unwrap().modified().unwrap();
+    let modified = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(sent.modified, Some(modified.as_secs() as u32));
     assert_eq!(
         copy(Direction::Download, "c", "b").state,
         TransferState::Done

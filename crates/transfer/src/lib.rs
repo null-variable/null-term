@@ -18,7 +18,7 @@ use std::{
     io::SeekFrom,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, UNIX_EPOCH},
 };
 use tokio::{
@@ -155,6 +155,8 @@ pub struct Control {
     pub pause: CancellationToken,
     /// The copy starts over if this no longer fits.
     pub resume: Option<Kept>,
+    /// Set by an upload to when the host says the new file changed, as in a listing.
+    pub written: OnceLock<u32>,
 }
 
 /// What a paused copy left behind.
@@ -528,11 +530,14 @@ impl Sftp {
             if let Some(wanted) = wanted {
                 target.set_metadata(mode(wanted & 0o777)).await?;
             }
-            let written = target.metadata().await?.size;
+            let written = target.metadata().await?;
             ensure!(
-                written.is_none_or(|written| written == copied),
+                written.size.is_none_or(|size| size == copied),
                 "the host kept only a part of the file"
             );
+            if let Some(time) = written.mtime {
+                let _ = control.written.set(time);
+            }
             target.close().await?;
             if !exists {
                 self.rename(&part, &to).await?;

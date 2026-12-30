@@ -398,6 +398,7 @@ mod tests {
                 path: "/srv/a.txt".into(),
                 done_bytes: 0,
                 total_bytes: 0,
+                modified: None,
                 state,
             };
             describe_transfer(&transfer, is_last)

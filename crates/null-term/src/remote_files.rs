@@ -800,7 +800,7 @@ impl RemoteFiles {
                 ended.push((
                     edit.path.clone(),
                     *id,
-                    done.map(|done| (done.direction, done.done_bytes)),
+                    done.map(|done| (done.direction, done.done_bytes, done.modified)),
                 ));
                 edit.transfer = None;
                 edit.busy = false;
@@ -808,11 +808,11 @@ impl RemoteFiles {
         }
         for (path, id, done) in ended {
             match done {
-                Some((Direction::Download, _)) => {
+                Some((Direction::Download, ..)) => {
                     transfers::dismiss(id, cx);
                     self.open_edit(&path, cx);
                 }
-                Some((Direction::Upload, sent)) => {
+                Some((Direction::Upload, sent, modified)) => {
                     // Or every save would leave a line in the list.
                     transfers::dismiss(id, cx);
                     if let Some(edit) = self.find_edit(&path) {
@@ -821,9 +821,8 @@ impl RemoteFiles {
                     self.look(path, cx, move |this, path, found, cx| {
                         if let Some(edit) = this.find_edit(path) {
                             // Somebody else may have written the file since, which the user has
-                            // not seen. A link does not tell the size of the file.
-                            // shortcut: another file of the same size is not noticed.
-                            edit.theirs = found.filter(|file| file.is_link || file.size == sent);
+                            // not seen.
+                            edit.theirs = found.filter(|file| is_sent(file, sent, modified));
                             edit.busy = false;
                         }
                         this.send_edit(path, cx);
@@ -1661,6 +1660,13 @@ fn stamp(file: &Path) -> Option<Stamp> {
     Some((data.modified().ok()?, data.len()))
 }
 
+/// Whether `file` is still the one that was sent, as far as the host tells.
+fn is_sent(file: &RemoteFile, size: u64, modified: Option<u32>) -> bool {
+    let is_same_time = modified.is_none() || file.modified.is_none() || file.modified == modified;
+    // Some servers tell the size and time of the link itself.
+    file.is_link || file.size == size && is_same_time
+}
+
 /// Whether it is the copy of a file on a host that is open in an editor.
 pub fn is_edited(local: &Path) -> bool {
     let dir = local.parent().and_then(Path::file_name);
@@ -1976,6 +1982,28 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_somebody_else_wrote_is_not_the_sent_one() {
+        let file = |size, modified, is_link| RemoteFile {
+            name: "a".into(),
+            is_dir: false,
+            is_link,
+            size,
+            modified,
+            mode: None,
+        };
+        for (found, modified, expected) in [
+            (file(5, Some(10), false), Some(10), true),
+            (file(5, Some(11), false), Some(10), false),
+            (file(6, Some(10), false), Some(10), false),
+            (file(5, Some(11), false), None, true),
+            (file(5, None, false), Some(10), true),
+            (file(1, Some(11), true), Some(10), true),
+        ] {
+            assert_eq!(is_sent(&found, 5, modified), expected, "{found:?}");
+        }
+    }
 
     #[test]
     fn copies_stay_in_their_folder() {

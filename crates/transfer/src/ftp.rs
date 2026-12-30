@@ -314,6 +314,12 @@ impl Ftp {
             if let Some(mode) = mode {
                 let _ = reply(ftp.site(format!("CHMOD {mode} {part}"))).await;
             }
+            // Not with MDTM, as listings of servers without MLST have less exact times.
+            if let Ok(line) = reply(ftp.mlst(Some(&part))).await
+                && let Some(time) = fact(&line, "modify").and_then(mlsd_time)
+            {
+                let _ = control.written.set(time);
+            }
             match reply(ftp.rename(part.as_str(), to)).await {
                 Err(FtpError::UnexpectedResponse(_)) if exists => {
                     // The server cannot do it in one step.

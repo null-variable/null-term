@@ -1,5 +1,5 @@
 {
-  "protocol": 64,
+  "protocol": 65,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -2835,6 +2835,15 @@
             "description": "0 until known.",
             "type": "integer",
             "format": "uint64",
+            "minimum": 0
+          },
+          "modified": {
+            "description": "When the host says an uploaded file changed, in seconds since 1970. Set once it is done.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
             "minimum": 0
           },
           "state": {
