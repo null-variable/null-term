@@ -21,7 +21,7 @@ Packages will be on the [releases page](https://github.com/null-variable/null-te
 
 ## Pictures
 
-Programs can show pictures in a pane with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) or sixel, also over SSH. With the former, they have to send the data itself, as PNG, RGB or RGBA: null-term does not open files that a program names. Animations play as well. Cut-outs and layers are not supported.
+Programs can show pictures in a pane with the [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) or sixel, also over SSH. With the former, they have to send the data itself, as PNG, RGB or RGBA: null-term does not open files that a program names. Animations, cut-outs and layers work as well. Unicode placeholders and places relative to another picture are not supported.
 
 ## Sidebar
 

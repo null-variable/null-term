@@ -1,7 +1,7 @@
 //! Sixel: pictures as columns of six pixels, drawn one color after the other.
 //!
-//! shortcut: pixels are always square, and what is not drawn shows the background. The mode that
-//! draws at the top of the screen (DECSDM) is left out.
+//! shortcut: pixels are square unless the program asks for something else, although the first terminals
+//! made them twice as high. Programs that count on that say so.
 
 use flate2::{Compression, write::ZlibEncoder};
 use mux_protocol::{Image, ImageFormat};
@@ -42,8 +42,31 @@ pub(crate) fn data(sequence: &[u8]) -> Option<&[u8]> {
     (rest[at] == b'q').then(|| &rest[at + 1..])
 }
 
+/// Whether what is not drawn shows what was there before.
+pub(crate) fn keeps_background(sequence: &[u8]) -> bool {
+    parameters(sequence)[1] == 1
+}
+
+fn parameters(sequence: &[u8]) -> [u32; 5] {
+    numbers(&mut sequence.strip_prefix(START).unwrap_or_default())
+}
+
+/// How often to repeat columns and rows for pixels of this height and width.
+fn stretch(high: u32, wide: u32) -> (usize, usize) {
+    let (high, wide) = (high.clamp(1, 100), wide.clamp(1, 100));
+    let times = |long: u32, short: u32| ((long + short / 2) / short).max(1) as usize;
+    (times(wide, high), times(high, wide))
+}
+
 /// `None` if there is nothing to see, or too much.
-pub(crate) fn decode(mut data: &[u8]) -> Option<Image> {
+pub(crate) fn decode(sequence: &[u8]) -> Option<Image> {
+    let mut data = data(sequence)?;
+    let mut stretched = match parameters(sequence)[0] {
+        2 => (1, 5),
+        3 | 4 => (1, 3),
+        1 | 5 | 6 => (1, 2),
+        _ => (1, 1),
+    };
     let mut registers = vec![[0, 0, 0, 255]; REGISTERS];
     for (register, color) in registers.iter_mut().zip(COLORS) {
         *register = rgb(color);
@@ -61,7 +84,10 @@ pub(crate) fn decode(mut data: &[u8]) -> Option<Image> {
         match byte {
             b'!' => repeat = numbers(&mut data)[0].max(1) as usize,
             b'"' => {
-                let [_, _, cols, lines, _] = numbers(&mut data);
+                let [high, wide, cols, lines, _] = numbers(&mut data);
+                if high > 0 && wide > 0 {
+                    stretched = stretch(high, wide);
+                }
                 width = width.max(cols as usize);
                 height = height.max(lines as usize);
             }
@@ -107,7 +133,8 @@ pub(crate) fn decode(mut data: &[u8]) -> Option<Image> {
             _ => {}
         }
     }
-    if width == 0 || height == 0 || !fits(width, height) {
+    let (wide, high) = stretched;
+    if width == 0 || height == 0 || !fits(width, height) || !fits(width * wide, height * high) {
         return None;
     }
     // Without compression, large ones would not fit into a message to the GUI.
@@ -115,13 +142,21 @@ pub(crate) fn decode(mut data: &[u8]) -> Option<Image> {
     rows.resize_with(height, Vec::new);
     for mut row in rows {
         row.resize(width, [0; 4]);
-        encoder.write_all(row.as_flattened()).ok()?;
+        if wide > 1 {
+            let pixels = row
+                .iter()
+                .flat_map(|pixel| std::iter::repeat_n(*pixel, wide));
+            row = pixels.collect();
+        }
+        for _ in 0..high {
+            encoder.write_all(row.as_flattened()).ok()?;
+        }
     }
     Some(Image {
         format: ImageFormat::Rgba,
         is_compressed: true,
-        width: width as u32,
-        height: height as u32,
+        width: (width * wide) as u32,
+        height: (height * high) as u32,
         data: encoder.finish().ok()?,
     })
 }
@@ -182,7 +217,11 @@ mod tests {
     const NONE: [u8; 4] = [0; 4];
 
     fn pixels(data: &str) -> (u32, u32, Vec<[u8; 4]>) {
-        let image = decode(data.as_bytes()).unwrap();
+        pixels_of(&format!("\x1bPq{data}"))
+    }
+
+    fn pixels_of(sequence: &str) -> (u32, u32, Vec<[u8; 4]>) {
+        let image = decode(sequence.as_bytes()).unwrap();
         let mut pixels = Vec::new();
         let mut decoder = ZlibDecoder::new(&image.data[..]);
         decoder.read_to_end(&mut pixels).unwrap();
@@ -224,10 +263,38 @@ mod tests {
             "\"1;1;4294967295;4294967295",
             &again,
         ] {
-            assert!(decode(data.as_bytes()).is_none(), "{:.40}", data);
+            assert!(
+                decode(format!("\x1bPq{data}").as_bytes()).is_none(),
+                "{:.40}",
+                data
+            );
         }
         let deep = format!("{}@", "-".repeat(MAX_SIDE));
-        assert!(decode(deep.as_bytes()).is_none());
+        assert!(decode(format!("\x1bPq{deep}").as_bytes()).is_none());
+    }
+
+    #[test]
+    fn pixels_can_be_higher_or_wider() {
+        for (sequence, size) in [
+            ("\x1bPq~", (1, 6)),
+            ("\x1bP0;1q~", (1, 6)),
+            ("\x1bP2q~", (1, 30)),
+            ("\x1bP9q~", (1, 6)),
+            // This counts more.
+            ("\x1bP2q\"1;1~", (1, 6)),
+            ("\x1bPq\"2;1~", (1, 12)),
+            ("\x1bPq\"1;3~", (3, 6)),
+            ("\x1bPq\"4294967295;1;1;1@", (1, 100)),
+        ] {
+            let (width, height, _) = pixels_of(sequence);
+            assert_eq!((width, height), size, "{sequence:?}");
+        }
+        let (_, _, wide) = pixels("\"1;2#1;2;100;0;0@#2;2;0;0;100@");
+        assert_eq!(wide[..4], [RED, RED, BLUE, BLUE]);
+        // Large only once stretched.
+        let sequence = "\x1bP2q\"100;1;9999;800@";
+        assert!(decode(sequence.as_bytes()).is_none());
+        assert!(keeps_background(b"\x1bP0;1q~") && !keeps_background(b"\x1bPq~"));
     }
 
     #[test]

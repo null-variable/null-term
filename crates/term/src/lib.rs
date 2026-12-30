@@ -550,9 +550,20 @@ impl Terminal {
                 self.draw(&sequence);
                 return None;
             }
-            osc::Mark::Sixel(data) => {
-                self.draw_sixel(&data);
+            osc::Mark::Sixel(sequence) => {
+                self.draw_sixel(&sequence);
                 return None;
+            }
+            osc::Mark::SixelAtTop(at_top) => {
+                self.graphics.sixel_at_top = at_top;
+                return None;
+            }
+            osc::Mark::Reset => {
+                self.graphics.sixel_at_top = false;
+                return Some(TermEvent::Status(agent::Report {
+                    id: String::new(),
+                    status: None,
+                }));
             }
         }
         self.set_link(link);
@@ -584,17 +595,25 @@ impl Terminal {
             outcome.clears_screen || outcome.is_changed || outcome.place.is_some();
     }
 
-    fn draw_sixel(&mut self, data: &[u8]) {
+    fn draw_sixel(&mut self, sequence: &[u8]) {
         if self.sync_deadline().is_some() {
             self.parser.stop_sync(&mut self.term);
         }
-        let Some(place) = self.graphics.sixel(data, self.size.cell_px) else {
+        let Some(place) = self.graphics.sixel(sequence, self.size.cell_px) else {
             return;
         };
-        let column = self.term.grid().cursor.point.column;
+        let before = self.term.grid().cursor.point;
+        if place.keeps_cursor {
+            self.term.grid_mut().cursor.point = Point::new(Line(0), Column(0));
+        }
         self.place(&place);
-        // Below where it was, unlike with the kitty protocol.
-        self.term.grid_mut().cursor.point.column = column;
+        let cursor = &mut self.term.grid_mut().cursor.point;
+        if place.keeps_cursor {
+            *cursor = before;
+        } else {
+            // Below where it was, unlike with the kitty protocol.
+            cursor.column = before.column;
+        }
         self.has_new_graphics = true;
     }
 
@@ -611,8 +630,21 @@ impl Terminal {
             if line.0 >= self.size.rows as i32 {
                 break;
             }
-            let mark = graphics::mark(place, row);
-            self.term.grid_mut()[line][start.column].set_hyperlink(Some(mark));
+            let cells = &mut self.term.grid_mut()[line];
+            if place.clears {
+                let first = start.column.0;
+                let end = (first + usize::from(place.cols)).min(cells.len());
+                let is_half = |cell: &Cell| cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+                // Characters that are half covered go as well.
+                let from = first - usize::from(first > 0 && is_half(&cells[Column(first)]));
+                let past = end < cells.len() && is_half(&cells[Column(end)]);
+                for cell in &mut cells[Column(from)..Column(end + usize::from(past))] {
+                    *cell = Cell::default();
+                }
+            }
+            let cell = &mut cells[start.column];
+            let mark = graphics::mark(place, row, cell.hyperlink().as_ref());
+            cell.set_hyperlink(Some(mark));
             if !place.keeps_cursor && row + 1 < place.rows {
                 self.term.linefeed();
             }
@@ -1158,12 +1190,13 @@ impl Terminal {
         let mut images = Vec::new();
         for col in 0..self.size.cols as usize {
             let cell = &line[col];
-            let slice = cell.hyperlink();
-            let slice = slice.and_then(|link| graphics::slice(&link, col as u16));
-            images.extend(slice.and_then(|slice| {
-                let version = self.graphics.version(slice.key)?;
-                Some(ImageSlice { version, ..slice })
-            }));
+            if let Some(link) = cell.hyperlink() {
+                let slices = graphics::slices(&link, col as u16).into_iter();
+                images.extend(slices.filter_map(|slice| {
+                    let version = self.graphics.version(slice.key)?;
+                    Some(ImageSlice { version, ..slice })
+                }));
+            }
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
@@ -1377,6 +1410,55 @@ mod tests {
 
     fn text(row: &Row) -> String {
         row.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+
+    #[test]
+    fn sixel_pictures_replace_text_and_can_go_to_the_top() {
+        let shown = |term: &Terminal| {
+            let rows = term.frame(0).changed.into_iter();
+            rows.map(|(_, row)| {
+                let text: String = row.runs.iter().map(|run| run.text.as_str()).collect();
+                let images = row.images.iter().map(|slice| (slice.col, slice.row));
+                (text, images.collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>()
+        };
+        let draw = |term: &mut Terminal, start: &str| {
+            term.advance("abcdefghij\r\n한글한글\x1b[1;2H".as_bytes());
+            // As large as two cells.
+            let (width, bands) = (16, "~-".repeat(5));
+            let data = bands.replace('~', &format!("!{width}~"));
+            term.advance(format!("{start}{data}\x1b\\").as_bytes());
+        };
+        let mut term = terminal(12, 4);
+        draw(&mut term, "\x1bPq");
+        let cols = usize::from(term.frame(0).changed[0].1.images[0].cols);
+        let rows = shown(&term);
+        assert!(
+            !rows[0].0.contains('b') && rows[0].0.starts_with('a'),
+            "{rows:?}"
+        );
+        assert_eq!(rows[0].0.trim_end().len(), 10, "{cols}: {rows:?}");
+        assert_eq!(rows[0].1, [(1, 0)]);
+        // Both halves of a character go.
+        assert!(!rows[1].0.starts_with('한'), "{rows:?}");
+
+        let mut term = terminal(12, 4);
+        draw(&mut term, "\x1bP0;1q");
+        assert_eq!(shown(&term)[0].0, "abcdefghij");
+
+        let mut term = terminal(12, 4);
+        term.advance(b"\x1b[?25;80h\r\n");
+        draw(&mut term, "\x1b[3;5H\x1bP0;1q");
+        assert_eq!(shown(&term)[0].1, [(0, 0)]);
+        let cursor = term.frame(0).cursor.unwrap();
+        assert_eq!((cursor.row, cursor.col), (2, 4));
+        let mut term = Terminal::restore(&term.save()).unwrap();
+        for back in ["\x1b[?80l", "\x1b[?80h\x1bc"] {
+            term.advance(format!("\x1b[2J{back}").as_bytes());
+            draw(&mut term, "\x1bP0;1q");
+            assert_eq!(shown(&term)[0].1, [(1, 0)], "{back:?}");
+        }
     }
 
     #[test]

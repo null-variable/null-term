@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 65;
-pub const MIN_PROTOCOL: u16 = 65;
+pub const PROTOCOL: u16 = 66;
+pub const MIN_PROTOCOL: u16 = 66;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -1023,6 +1023,10 @@ pub struct ImageSlice {
     /// The cells that the whole picture has to fit into.
     pub cols: u16,
     pub rows: u16,
+    /// What to show of the picture: left, top, width and height in its pixels.
+    pub area: [u32; 4],
+    /// Higher ones cover lower ones. Those below 0 are behind the text.
+    pub layer: i32,
 }
 
 /// Frames count from 0. The first one is the picture itself.

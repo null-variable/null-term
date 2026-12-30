@@ -16,6 +16,11 @@ const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
 /// Stands for a full reset among the sequences found. None of them can contain an escape.
 const RESET: &[u8] = b"\x1bc";
+/// The same for DECSDM, which `alacritty_terminal` does not know.
+const SIXEL_AT_TOP: &[u8] = b"\x1b[?80h";
+const SIXEL_AT_CURSOR: &[u8] = b"\x1b[?80l";
+/// In bytes, for a list of modes.
+const MAX_MODES: usize = 64;
 
 /// Follows the output next to the real parser, which does not report unknown sequences.
 #[derive(Default, Serialize, Deserialize)]
@@ -32,6 +37,8 @@ enum State {
     Osc,
     Apc,
     Dcs,
+    /// Only as long as it can be about modes.
+    Csi,
 }
 
 impl Scanner {
@@ -65,12 +72,38 @@ impl Scanner {
                         b']' => State::Osc,
                         b'_' => State::Apc,
                         b'P' => State::Dcs,
+                        b'[' => State::Csi,
                         ESC => State::Escape,
                         _ => State::Ground,
                     };
                     self.text.clear();
                     if let Some(start) = self.picture_start() {
                         self.text.extend_from_slice(start);
+                    }
+                    1
+                }
+                State::Csi => {
+                    let byte = bytes[0];
+                    let is_other = self.text.is_empty() != (byte == b'?');
+                    self.state = match byte {
+                        ESC => State::Escape,
+                        _ if is_other || self.text.len() == MAX_MODES => State::Ground,
+                        b'?' | b'0'..=b'9' | b';' => {
+                            self.text.push(byte);
+                            State::Csi
+                        }
+                        _ => State::Ground,
+                    };
+                    let mode = match byte {
+                        b'h' => Some(SIXEL_AT_TOP),
+                        b'l' => Some(SIXEL_AT_CURSOR),
+                        _ => None,
+                    };
+                    let modes = self.text.strip_prefix(b"?").unwrap_or_default();
+                    if let Some(mode) = mode
+                        && modes.split(|byte| *byte == b';').any(|mode| mode == b"80")
+                    {
+                        found(mode, len - bytes.len() + 1);
                     }
                     1
                 }
@@ -128,21 +161,25 @@ pub(crate) enum Mark {
     StatusQuery,
     /// A picture, or something about one.
     Graphics(Vec<u8>),
+    /// The whole sequence.
     Sixel(Vec<u8>),
+    /// Whether such pictures go to the top of the screen from now on.
+    SixelAtTop(bool),
+    Reset,
 }
 
 pub(crate) fn mark(osc: &[u8]) -> Option<Mark> {
     if osc == RESET {
-        return Some(Mark::Status(agent::Report {
-            id: String::new(),
-            status: None,
-        }));
+        return Some(Mark::Reset);
+    }
+    if osc == SIXEL_AT_TOP || osc == SIXEL_AT_CURSOR {
+        return Some(Mark::SixelAtTop(osc == SIXEL_AT_TOP));
     }
     if let Some(sequence) = osc.strip_prefix(graphics::START) {
         return Some(Mark::Graphics(sequence.to_vec()));
     }
-    if let Some(data) = sixel::data(osc) {
-        return Some(Mark::Sixel(data.to_vec()));
+    if sixel::data(osc).is_some() {
+        return Some(Mark::Sixel(osc.to_vec()));
     }
     if agent::is_query(osc) {
         return Some(Mark::StatusQuery);

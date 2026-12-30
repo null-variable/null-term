@@ -18,6 +18,7 @@ use mux_protocol::{
 };
 use std::{
     collections::HashMap,
+    ops::Range,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -160,6 +161,9 @@ impl Slide {
     }
 }
 
+/// Pictures in lower layers are behind colored cells.
+const BEHIND_CELLS: i64 = -1_073_741_824;
+
 #[derive(Default, Clone)]
 struct Line {
     row: Row,
@@ -212,29 +216,44 @@ impl Grid {
         slices.map(|slice| (slice.key, slice.version)).collect()
     }
 
-    /// Each line draws its own part, as the lines can be apart.
-    fn paint_images(&self, origin: Point<Pixels>, cell: Cell, window: &mut Window) {
-        for (row, line) in self.lines.iter().enumerate() {
-            for slice in &line.row.images {
-                let Some(image) = self.images.get(&slice.key).and_then(Shown::frame) else {
-                    continue;
-                };
-                let cols = slice.cols.min(self.cols.saturating_sub(slice.col));
-                let part =
-                    cell.bounds(origin, (slice.col, row as u16), cols, window.scale_factor());
-                let top = origin.y + cell.height * (row as f32 - f32::from(slice.row));
-                let room = size(
-                    cell.width * f32::from(slice.cols),
-                    cell.height * f32::from(slice.rows),
-                );
-                let pixels = image.size(0).map(|side| side.0 as f32);
-                let zoom = (room.width / px(pixels.width)).min(room.height / px(pixels.height));
-                let whole =
-                    Bounds::new(point(part.left(), top), pixels.map(|side| px(side * zoom)));
-                // One that does not fit into the memory of the GPU is left out.
-                let _ =
-                    window.paint_image(part, whole, Default::default(), image.clone(), 0, false);
-            }
+    /// Those whose layer is in `layers`, the lowest first. Each line draws its own part, as the lines
+    /// can be apart.
+    fn paint_images(
+        &self,
+        layers: Range<i64>,
+        origin: Point<Pixels>,
+        cell: Cell,
+        window: &mut Window,
+    ) {
+        let rows = self.lines.iter().enumerate();
+        let slices = rows.flat_map(|(row, line)| line.row.images.iter().map(move |it| (row, it)));
+        let mut slices: Vec<_> = slices
+            .filter(|(_, slice)| layers.contains(&slice.layer.into()))
+            .collect();
+        slices.sort_by_key(|(_, slice)| (slice.layer, slice.key));
+        for (row, slice) in slices {
+            let Some(image) = self.images.get(&slice.key).and_then(Shown::frame) else {
+                continue;
+            };
+            let cols = slice.cols.min(self.cols.saturating_sub(slice.col));
+            let part = cell.bounds(origin, (slice.col, row as u16), cols, window.scale_factor());
+            let top = origin.y + cell.height * (row as f32 - f32::from(slice.row));
+            let room = size(
+                cell.width * f32::from(slice.cols),
+                cell.height * f32::from(slice.rows),
+            );
+            let pixels = image.size(0).map(|side| side.0 as f32);
+            let [left, above, width, height] = slice.area.map(|side| side as f32);
+            let zoom = (room.width / px(width)).min(room.height / px(height));
+            let start = point(part.left(), top);
+            let area = Bounds::new(start, size(px(width * zoom), px(height * zoom)));
+            let whole = Bounds::new(
+                start - point(px(left * zoom), px(above * zoom)),
+                pixels.map(|side| px(side * zoom)),
+            );
+            let part = part.intersect(&area);
+            // One that does not fit into the memory of the GPU is left out.
+            let _ = window.paint_image(part, whole, Default::default(), image.clone(), 0, false);
         }
     }
 
@@ -474,13 +493,16 @@ impl Grid {
                     .clone()
             })
             .collect();
+        // The protocol of kitty puts the lowest ones behind colored cells too.
+        let (lowest, highest) = (i64::from(i32::MIN), i64::from(i32::MAX) + 1);
+        self.paint_images(lowest..BEHIND_CELLS, origin, cell, window);
         for (row, layout) in layouts.iter().enumerate() {
             for (col, cols, color) in &layout.backgrounds {
                 let bounds = cell.bounds(origin, (*col, row as u16), *cols, scale);
                 window.paint_quad(fill(bounds, *color));
             }
         }
-        self.paint_images(origin, cell, window);
+        self.paint_images(BEHIND_CELLS..0, origin, cell, window);
         // In the padding next to the prompts, as far as there is any.
         let padding = appearance.window.padding[1];
         let blocks = &appearance.command_blocks;
@@ -526,6 +548,7 @@ impl Grid {
                 paint_decorations(style, *color, bounds, window);
             }
         }
+        self.paint_images(0..highest, origin, cell, window);
         let Some(cursor) = self.cursor else { return };
         match preedit {
             Some(text) => {

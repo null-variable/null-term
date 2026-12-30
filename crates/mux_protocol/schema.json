@@ -1,5 +1,5 @@
 {
-  "protocol": 65,
+  "protocol": 66,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -3527,6 +3527,22 @@
             "format": "uint16",
             "minimum": 0,
             "maximum": 65535
+          },
+          "area": {
+            "description": "What to show of the picture: left, top, width and height in its pixels.",
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "layer": {
+            "description": "Higher ones cover lower ones. Those below 0 are behind the text.",
+            "type": "integer",
+            "format": "int32"
           }
         },
         "required": [
@@ -3535,7 +3551,9 @@
           "version",
           "row",
           "cols",
-          "rows"
+          "rows",
+          "area",
+          "layer"
         ]
       },
       "Cursor": {

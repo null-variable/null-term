@@ -1,7 +1,7 @@
 //! The kitty graphics protocol: pictures that programs send with the output.
 //!
-//! shortcut: only data inside the output, without cut-outs and layers. Programs are told so and can
-//! fall back. Files stay unread, as a remote program could name any.
+//! shortcut: only data inside the output, without places that follow text or other pictures. Programs
+//! are told so and can fall back. Files stay unread, as a remote program could name any.
 
 use crate::sixel;
 use alacritty_terminal::term::cell::Hyperlink;
@@ -34,6 +34,8 @@ const MAX_STEPS: usize = 10_000;
 /// In milliseconds, as the protocol says.
 const DEFAULT_GAP: u32 = 40;
 const URI: &str = "null-term:image";
+/// For pictures that start in the same cell.
+const MAX_LAYERS: usize = 8;
 
 const BASE64: GeneralPurpose = GeneralPurpose::new(
     &STANDARD,
@@ -49,6 +51,8 @@ pub(crate) struct Graphics {
     /// The names of those that programs only gave a number, by the number.
     numbers: BTreeMap<u32, u32>,
     last: u32,
+    /// Whether sixel pictures go to the top of the screen and leave the cursor alone (DECSDM).
+    pub sixel_at_top: bool,
     /// Waits for the rest of its data.
     pending: Option<(Command, Vec<u8>)>,
 }
@@ -73,6 +77,7 @@ struct Command {
     area: (u32, u32),
     /// Another place, or how to draw a frame.
     other: (u32, u32),
+    /// How long to show a frame, or the layer of a picture.
     gap: i32,
 }
 
@@ -82,7 +87,12 @@ pub(crate) struct Place {
     pub key: u32,
     pub cols: u16,
     pub rows: u16,
+    /// As in `ImageSlice`.
+    pub area: [u32; 4],
+    pub layer: i32,
     pub keeps_cursor: bool,
+    /// Whether the text goes that was there.
+    pub clears: bool,
 }
 
 #[derive(Default)]
@@ -259,10 +269,17 @@ impl Graphics {
     }
 
     /// Programs get no answer about these, even if one is broken.
-    pub fn sixel(&mut self, data: &[u8], cell_px: (u16, u16)) -> Option<Place> {
-        let image = sixel::decode(data).filter(|image| image.data.len() <= MAX_BYTES)?;
+    pub fn sixel(&mut self, sequence: &[u8], cell_px: (u16, u16)) -> Option<Place> {
+        let image = sixel::decode(sequence).filter(|image| image.data.len() <= MAX_BYTES)?;
         let key = self.add(image);
-        self.place(&Command::default(), key, cell_px).ok()
+        let place = self.place(&Command::default(), key, cell_px).ok()?;
+        Some(Place {
+            // Text that comes later replaces the picture.
+            layer: -1,
+            keeps_cursor: self.sixel_at_top,
+            clears: !sixel::keeps_background(sequence),
+            ..place
+        })
     }
 
     fn finish(
@@ -273,8 +290,7 @@ impl Graphics {
         outcome: &mut Outcome,
     ) -> Result<(), &'static str> {
         let action = command.action.unwrap_or('t');
-        let is_cut = command.at != (0, 0) || command.area != (0, 0);
-        if (command.is_unsupported || is_cut) && matches!(action, 'T' | 'p') {
+        if command.is_unsupported && matches!(action, 'T' | 'p') {
             return Err("EINVAL:not supported");
         }
         if command.id == 0 && !matches!(action, 't' | 'T' | 'q') {
@@ -403,7 +419,15 @@ impl Graphics {
         cell_px: (u16, u16),
     ) -> Result<Place, &'static str> {
         let image = self.images.get(&key).ok_or("ENOENT:no such picture")?;
-        let (width, height) = (f64::from(image.width), f64::from(image.height));
+        // As much of the area as there is.
+        let within = |at: u32, size: u32, side: u32| {
+            let rest = side.checked_sub(at).filter(|rest| *rest > 0)?;
+            Some(if size == 0 { rest } else { size.min(rest) })
+        };
+        let (at, area) = (command.at, command.area);
+        let area = within(at.0, area.0, image.width).zip(within(at.1, area.1, image.height));
+        let area = area.ok_or("EINVAL:the area is outside the picture")?;
+        let (width, height) = (f64::from(area.0), f64::from(area.1));
         let cell = (f64::from(cell_px.0.max(1)), f64::from(cell_px.1.max(1)));
         let (cols, rows) = match command.cells {
             (0, 0) => (width / cell.0, height / cell.1),
@@ -422,7 +446,10 @@ impl Graphics {
             key,
             cols: count(cols),
             rows: count(rows),
+            area: [at.0, at.1, area.0, area.1],
+            layer: command.gap,
             keeps_cursor: command.keeps_cursor,
+            clears: false,
         })
     }
 }
@@ -554,34 +581,56 @@ fn copy(picture: &mut Picture, command: &Command) -> Result<(), &'static str> {
 
 /// Marks the first cell of each line a picture covers. As a link, the mark stays with the cell
 /// wherever the grid moves it, and goes when something else is written there.
-pub(crate) fn mark(place: &Place, row: u16) -> Hyperlink {
+///
+/// Pictures in other layers that already start in the cell stay there.
+/// shortcut: a new one replaces the old one of the same layer, even where it is see-through.
+pub(crate) fn mark(place: &Place, row: u16, before: Option<&Hyperlink>) -> Hyperlink {
     let Place {
         key, cols, rows, ..
     } = place;
-    Hyperlink::new(Some(format!("{key}/{row}/{cols}/{rows}")), URI.into())
+    let ([x, y, width, height], layer) = (place.area, place.layer);
+    let mut marks = vec![format!(
+        "{key}/{row}/{cols}/{rows}/{x}/{y}/{width}/{height}/{layer}"
+    )];
+    let old = before.filter(|link| is_mark(link));
+    let old = old.into_iter().flat_map(|link| link.id().split(' '));
+    let others = old.filter(|mark| slice(mark, 0).is_some_and(|slice| slice.layer != layer));
+    marks.extend(others.take(MAX_LAYERS - 1).map(str::to_owned));
+    Hyperlink::new(Some(marks.join(" ")), URI.into())
 }
 
 pub(crate) fn is_mark(link: &Hyperlink) -> bool {
     link.uri() == URI
 }
 
-/// The part of a picture that starts at a marked cell. Does not know the version.
-pub(crate) fn slice(link: &Hyperlink, col: u16) -> Option<ImageSlice> {
+/// The parts of pictures that start at a marked cell. They do not know the version.
+pub(crate) fn slices(link: &Hyperlink, col: u16) -> Vec<ImageSlice> {
     if !is_mark(link) {
-        return None;
+        return Vec::new();
     }
-    // Programs can use the same address with anything else.
-    let mut parts = link.id().split('/');
+    let marks = link.id().split(' ').take(MAX_LAYERS);
+    marks.filter_map(|mark| slice(mark, col)).collect()
+}
+
+/// Programs can use the same address with anything else.
+fn slice(mark: &str, col: u16) -> Option<ImageSlice> {
+    let mut parts = mark.split('/');
     let key = parts.next()?.parse().ok()?;
     let mut count = || parts.next()?.parse::<u16>().ok();
     let (row, cols, rows) = (count()?, count()?, count()?);
-    (row < rows && cols > 0).then_some(ImageSlice {
+    let mut pixels = || parts.next()?.parse::<u32>().ok();
+    let area = [pixels()?, pixels()?, pixels()?, pixels()?];
+    let layer = parts.next()?.parse().ok()?;
+    let is_there = row < rows && cols > 0 && area[2] > 0 && area[3] > 0;
+    is_there.then_some(ImageSlice {
         col,
         key,
         version: 0,
         row,
         cols,
         rows,
+        area,
+        layer,
     })
 }
 
@@ -767,17 +816,70 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_picture_can_be_shown() {
+        let mut graphics = Graphics::default();
+        run(&mut graphics, "a=t,f=24,s=40,v=80,i=1", &[7; 40 * 80 * 3]);
+        for (control, cells, area) in [
+            ("a=p,i=1", (4, 4), [0, 0, 40, 80]),
+            ("a=p,i=1,x=10,y=20,w=20,h=20", (2, 1), [10, 20, 20, 20]),
+            // As far as the picture goes.
+            ("a=p,i=1,x=30,h=20", (1, 1), [30, 0, 10, 20]),
+            ("a=p,i=1,y=60,w=99,h=99", (4, 1), [0, 60, 40, 20]),
+            ("a=p,i=1,w=20,h=20,c=8", (8, 4), [0, 0, 20, 20]),
+        ] {
+            let place = run(&mut graphics, control, b"").place.unwrap();
+            assert_eq!(
+                ((place.cols, place.rows), place.area),
+                (cells, area),
+                "{control}"
+            );
+        }
+        for outside in ["a=p,i=1,x=40", "a=p,i=1,y=4294967295,h=2"] {
+            let outcome = run(&mut graphics, outside, b"");
+            assert!(outcome.place.is_none() && outcome.reply.unwrap().contains("EINVAL"));
+        }
+    }
+
+    #[test]
     fn marks_tell_the_part_and_nothing_else_does() {
-        let place = Place {
-            key: 9,
+        let place = |key, layer| Place {
+            key,
             cols: 4,
             rows: 3,
+            area: [1, 2, 30, 40],
+            layer,
             keeps_cursor: false,
+            clears: false,
         };
-        let slice_of = |link: &Hyperlink| slice(link, 2).map(|part| (part.key, part.row));
-        assert_eq!(slice_of(&mark(&place, 1)), Some((9, 1)));
-        for id in ["", "9", "9/3/4/3", "9/0/0/3", "x/0/4/3"] {
-            assert_eq!(slice_of(&Hyperlink::new(Some(id), URI.into())), None);
+        let slices_of = |link: &Hyperlink| {
+            let slices = slices(link, 2).into_iter();
+            slices
+                .map(|part| (part.key, part.row, part.layer))
+                .collect::<Vec<_>>()
+        };
+        let first = mark(&place(9, 0), 1, None);
+        assert_eq!(slices_of(&first), [(9, 1, 0)]);
+        assert_eq!(slices(&first, 2)[0].area, [1, 2, 30, 40]);
+        let both = mark(&place(10, -5), 0, Some(&first));
+        assert_eq!(slices_of(&both), [(10, 0, -5), (9, 1, 0)]);
+        // The same layer has only one.
+        let again = mark(&place(11, 0), 0, Some(&both));
+        assert_eq!(slices_of(&again), [(11, 0, 0), (10, 0, -5)]);
+        let mut many = again;
+        for layer in 1..20 {
+            many = mark(&place(12, layer), 0, Some(&many));
+        }
+        assert_eq!(slices_of(&many).len(), MAX_LAYERS);
+        for id in [
+            "",
+            "9",
+            "9/0/4/3",
+            "9/3/4/3/0/0/1/1/0",
+            "9/0/0/3/0/0/1/1/0",
+            "9/0/4/3/0/0/0/1/0",
+            "x/0/4/3/0/0/1/1/0",
+        ] {
+            assert_eq!(slices_of(&Hyperlink::new(Some(id), URI.into())), [], "{id}");
         }
     }
 }
