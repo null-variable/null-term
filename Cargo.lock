@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "regex",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "glob",
@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "headless"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ipc",
@@ -3852,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "ipc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "interprocess",
  "mux_protocol",
@@ -4603,7 +4603,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mux"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "agent",
  "agent-client-protocol",
@@ -4631,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "mux_protocol"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "schemars 1.2.3",
@@ -4797,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "null-term"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -5987,7 +5987,7 @@ dependencies = [
 
 [[package]]
 name = "pty"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -7543,7 +7543,7 @@ dependencies = [
 
 [[package]]
 name = "term"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "agent",
  "alacritty_terminal",
@@ -7569,7 +7569,7 @@ dependencies = [
 
 [[package]]
 name = "terminal_view"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -7906,7 +7906,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "transfer"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -8080,7 +8080,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
