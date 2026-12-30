@@ -38,8 +38,7 @@ pub enum Kind {
     Text,
     /// Like `#88c0d0`.
     Color,
-    /// Separated by commas.
-    // shortcut: a value with a comma in it can only be written in the file.
+    /// Separated by commas. See `join_texts`.
     Texts,
     Numbers,
 }
@@ -122,10 +121,7 @@ pub fn save_setting(
         }
         Kind::Number => number(text)?.into(),
         Kind::Choice(_) | Kind::Text | Kind::Color => text.into(),
-        Kind::Texts => {
-            let texts = text.split(',').map(str::trim);
-            Array::from_iter(texts.filter(|text| !text.is_empty())).into()
-        }
+        Kind::Texts => Array::from_iter(split_texts(text)?).into(),
         Kind::Numbers => {
             let numbers: Result<Vec<_>, _> = text.split(',').map(number).collect();
             Array::from_iter(numbers?).into()
@@ -405,15 +401,69 @@ fn json_text(value: &Json) -> String {
         Json::Number(number) => number
             .as_f64()
             .map_or_else(|| number.to_string(), |number| number.to_string()),
+        Json::Array(values) if values.iter().all(Json::is_string) => {
+            join_texts(values.iter().filter_map(Json::as_str))
+        }
         Json::Array(values) => values.iter().map(json_text).collect::<Vec<_>>().join(", "),
         value => value.to_string(),
     }
+}
+
+/// Puts those in quotes that would not come back the same from `split_texts`.
+pub fn join_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    let texts = texts.into_iter().map(|text| {
+        let is_plain = !text.is_empty() && text.trim() == text && !text.contains([',', '"']);
+        match is_plain {
+            true => text.to_owned(),
+            false => format!("\"{}\"", text.replace('"', "\"\"")),
+        }
+    });
+    texts.collect::<Vec<_>>().join(", ")
+}
+
+/// Takes values that are separated by commas. One in double quotes can have commas, and two double
+/// quotes stand for one.
+pub fn split_texts(text: &str) -> Result<Vec<String>, String> {
+    let mut texts = Vec::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let mut value = String::new();
+            let mut chars = quoted.char_indices().peekable();
+            let end = loop {
+                match chars.next() {
+                    Some((_, '"')) if chars.next_if(|(_, next)| *next == '"').is_some() => {
+                        value.push('"');
+                    }
+                    Some((at, '"')) => break at + 1,
+                    Some((_, char)) => value.push(char),
+                    None => return Err(format!("A quote is not closed: {text}")),
+                }
+            };
+            rest = quoted[end..].trim_start();
+            if !rest.is_empty() && !rest.starts_with(',') {
+                return Err(format!("A comma is missing after \"{value}\""));
+            }
+            texts.push(value);
+            rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        } else {
+            let (value, after) = rest.split_once(',').unwrap_or((rest, ""));
+            if !value.trim().is_empty() {
+                texts.push(value.trim().to_owned());
+            }
+            rest = after.trim_start();
+        }
+    }
+    Ok(texts)
 }
 
 fn toml_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Float(number) => number.to_string(),
+        Value::Array(values) if values.iter().all(Value::is_str) => {
+            join_texts(values.iter().filter_map(Value::as_str))
+        }
         Value::Array(values) => values.iter().map(toml_text).collect::<Vec<_>>().join(", "),
         value => value.to_string(),
     }
@@ -472,6 +522,27 @@ mod tests {
             assert_eq!(new.text, old.text);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn values_of_a_list_can_have_commas() {
+        for (texts, shown) in [
+            (&["a", "b c"][..], "a, b c"),
+            (&["a,b", "c"], "\"a,b\", c"),
+            (
+                &["say \"hi\"", "", " x"],
+                "\"say \"\"hi\"\"\", \"\", \" x\"",
+            ),
+            (&[], ""),
+        ] {
+            assert_eq!(join_texts(texts.iter().copied()), shown);
+            assert_eq!(split_texts(shown).unwrap(), texts);
+        }
+        assert_eq!(split_texts(" a ,, b,").unwrap(), ["a", "b"]);
+        assert_eq!(split_texts("5\" disk").unwrap(), ["5\" disk"]);
+        for wrong in ["\"a", "\"a\" b", "a, \"b,"] {
+            assert!(split_texts(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

@@ -284,11 +284,15 @@ impl SettingsForm {
             let Some(setting) = setting.cloned() else {
                 return;
             };
-            let is_list = setting.kind == Kind::Texts && !setting.text.is_empty();
-            let text = match is_list {
-                true if setting.text.split(", ").any(|it| it == name.as_ref()) => return,
-                true => format!("{}, {name}", setting.text),
-                false => name.to_string(),
+            let text = if setting.kind == Kind::Texts {
+                let mut names = config::split_texts(&setting.text).unwrap_or_default();
+                if names.iter().any(|it| it == name.as_ref()) {
+                    return;
+                }
+                names.push(name.to_string());
+                config::join_texts(names.iter().map(String::as_str))
+            } else {
+                name.to_string()
             };
             this.choose(&setting, Some(&text), cx);
         })

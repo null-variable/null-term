@@ -17,8 +17,8 @@ use encoding_rs::Encoding;
 pub use entries::{Entry, FieldKind, List, ListField, entries, save_entry, save_keys};
 pub use export::export_theme;
 pub use form::{
-    Kind, Setting, add_profile, remove_profile, rename_profile, reset_setting, save_setting,
-    settings,
+    Kind, Setting, add_profile, join_texts, remove_profile, rename_profile, reset_setting,
+    save_setting, settings, split_texts,
 };
 pub use hosts::{Host, HostKind, all_hosts};
 pub use import::import_theme;
