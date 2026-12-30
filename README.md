@@ -39,7 +39,11 @@ A right click on a session renames or closes it. `Tab: Rename` in the command pa
 
 ## Files
 
-A click on a file of this computer in the file panel opens it in a tab above the terminals; `Terminal` there, or a click on a session, brings the terminals back. Text can be edited, and `Cmd+S` (`Ctrl+S` on Linux and Windows) saves it. If another program changed the file in the meantime, null-term asks before it overwrites it. Closing the tab, the window or the app asks about files that are not saved. Pictures are shown as such. For other files, and text over 5 MB, there is a button that opens them in another app.
+A click on a file of this computer in the file panel opens it in a tab above the terminals; `Terminal` there, or a click on a session, brings the terminals back. Text can be edited, and `Cmd+S` (`Ctrl+S` on Linux and Windows) saves it. If another program changed the file in the meantime, null-term asks before it overwrites it. Closing the tab, the window or the app asks about files that are not saved. Pictures and PDF files are shown as such, and so are videos on macOS, as far as its player knows them. For other files, and text over 5 MB, there is a button that opens them in another app.
+
+`Preview` shows a Markdown file as it is meant to look, with what you typed so far. A click on a link there opens the web page or the file.
+
+A double click on a file in the file panel of a host, or `Open` there, opens it in a tab as well, over SFTP and FTP and on Teleport nodes. Every save goes back to the host. If the file there has changed in the meantime, the tab asks before it overwrites it, and it tells when the host could not be reached. Pictures, PDF files and videos of hosts can have up to 64 MB.
 
 Files opened from Changes and Commits show only the parts that changed and cannot be edited. `Side by Side` puts the old lines next to the new ones, and `Open File` opens the file itself.
 
@@ -77,7 +81,7 @@ Up to three files are copied at the same time over one connection, and the other
 
 ## Editing files on a host
 
-`Edit` in the file panel opens the selected file in the text editor of your computer, and every save goes back to the host while the panel is connected. If the file on the host has changed in the meantime, the panel asks before it overwrites it. The copy stays in the temporary directory of the system, where only you can read it.
+`Edit in Another App` in the file panel opens the selected file in the text editor of your computer, and every save goes back to the host while the panel is connected. If the file on the host has changed in the meantime, the panel asks before it overwrites it. The copy stays in the temporary directory of the system, where only you can read it.
 
 ## FTP
 

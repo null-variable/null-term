@@ -20,6 +20,7 @@ mod menus;
 mod notifications;
 mod palette;
 mod password;
+mod pdf_view;
 mod permissions;
 mod picture;
 mod play;
@@ -40,6 +41,8 @@ mod theme_editor;
 mod transfers;
 mod tray;
 mod update;
+#[cfg(target_os = "macos")]
+mod video_view;
 mod windows;
 mod workspace;
 mod worktree_form;

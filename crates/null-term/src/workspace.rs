@@ -22,7 +22,7 @@ use crate::{
     picture,
     quick::{self, Order},
     remote,
-    remote_files::RemoteFiles,
+    remote_files::{OpenCopy, RemoteFiles},
     settings::{self, Settings},
     settings_form::SettingsForm,
     settings_screen::{OpenSettingsPage, Page, settings_screen},
@@ -40,10 +40,10 @@ use crate::{
 use config::{Appearance, Host, HostKind, Titlebar};
 use futures::channel::oneshot;
 use gpui::{
-    Action, App, AppContext, Background, ClipboardItem, Context, Decorations, DragMoveEvent, Empty,
-    Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PromptLevel, Render, ResizeEdge,
-    Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    Action, AnyWindowHandle, App, AppContext, Background, ClipboardItem, Context, Decorations,
+    DragMoveEvent, Empty, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PromptLevel, Render,
+    ResizeEdge, Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, actions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px, relative, rgb,
 };
@@ -277,6 +277,8 @@ pub fn spawn_shell(target: SpawnTarget, cwd_from: Option<PaneId>) -> Request {
 }
 
 pub struct Workspace {
+    /// Its own, for what happens without one at hand.
+    handle: AnyWindowHandle,
     client: Arc<Client>,
     id: WindowId,
     /// What the window was opened with.
@@ -493,6 +495,7 @@ impl Workspace {
         cx.subscribe(&host_search, |_, _, _: &TextChanged, cx| cx.notify())
             .detach();
         let mut this = Self {
+            handle: window.window_handle(),
             client,
             id,
             titlebar,
@@ -1288,6 +1291,22 @@ impl Workspace {
             let client = remote::files(cx).unwrap_or_else(|| self.client.clone());
             let name = host.name.clone();
             let files = cx.new(|cx| RemoteFiles::new(client, host, cwd.as_deref(), cx));
+            cx.subscribe(&files, |this, files, copy: &OpenCopy, cx| {
+                let source = FileSource::Remote {
+                    host: files.read(cx).host().name.clone(),
+                    path: copy.path.clone(),
+                    local: copy.local.clone(),
+                };
+                let (handle, this) = (this.handle, cx.weak_entity());
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.open_file_of(source, Some(files), window, cx);
+                        })
+                    });
+                });
+            })
+            .detach();
             self.remote_files.insert(name, files.clone());
             cx.notify();
             files
@@ -2183,7 +2202,7 @@ impl Workspace {
     /// Closes the panes instead, after which the mux's layout closes the window. The last window
     /// leaves them running if the settings say so.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.files.has_edited(cx) {
+        if self.files.has_unsaved(cx) {
             let this = cx.weak_entity();
             self.ask_about_files(window, cx, move |window, cx| {
                 let closes = this.update(cx, |this, cx| this.should_close(window, cx));
@@ -3478,7 +3497,7 @@ mod tests {
         windows,
     };
     use config::{Command, Config};
-    use gpui::{AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
     use mux_protocol::{SplitTree, TextPoint, TextRange};
     use std::{
         thread,

@@ -4,6 +4,7 @@ use super::Workspace;
 use crate::{
     chrome::{SIDE_ITEM, Shades, text},
     file_view::{FileView, OpenFile, Source},
+    remote_files::RemoteFiles,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
@@ -23,8 +24,8 @@ impl Files {
         self.shown.as_ref()
     }
 
-    pub fn has_edited(&self, cx: &App) -> bool {
-        self.open.iter().any(|file| file.read(cx).is_edited())
+    pub fn has_unsaved(&self, cx: &App) -> bool {
+        self.open.iter().any(|file| file.read(cx).is_unsaved(cx))
     }
 }
 
@@ -37,7 +38,7 @@ pub fn after_files(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         let edited = windows.find(|window| {
             window
                 .read(cx)
-                .is_ok_and(|workspace| workspace.files.has_edited(cx))
+                .is_ok_and(|workspace| workspace.files.has_unsaved(cx))
         });
         let Some(window) = edited else {
             return then(cx);
@@ -51,10 +52,21 @@ pub fn after_files(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
 
 impl Workspace {
     pub fn open_file(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_of(source, None, window, cx);
+    }
+
+    /// `remote` sends the file back if it is one of a host.
+    pub(super) fn open_file_of(
+        &mut self,
+        source: Source,
+        remote: Option<Entity<RemoteFiles>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut open = self.files.open.iter();
         let file = open.find(|file| file.read(cx).source == source).cloned();
         let file = file.unwrap_or_else(|| {
-            let file = cx.new(|cx| FileView::new(source, window, cx));
+            let file = cx.new(|cx| FileView::new(source, remote, window, cx));
             cx.observe(&file, |_, _, cx| cx.notify()).detach();
             cx.subscribe_in(&file, window, |this, _, open: &OpenFile, window, cx| {
                 this.open_file(Source::File(open.0.clone()), window, cx);
@@ -71,7 +83,7 @@ impl Workspace {
         self.files.shown = file;
         for file in &self.files.open {
             let is_shown = self.files.shown.as_ref() == Some(file);
-            file.update(cx, |file, _| file.is_shown = is_shown);
+            file.update(cx, |file, cx| file.set_shown(is_shown, cx));
         }
         cx.notify();
     }
@@ -159,7 +171,7 @@ impl Workspace {
         }
         self.asking = true;
         let edited = self.files.open.iter().map(|file| file.read(cx));
-        let names = edited.filter(|file| file.is_edited());
+        let names = edited.filter(|file| file.is_unsaved(cx));
         let names: Vec<_> = names.map(|file| file.source.name()).collect();
         let title = "Some files are not saved. Close them anyway?";
         let detail = names.join("\n");
@@ -174,7 +186,7 @@ impl Workspace {
                     return;
                 }
                 let edited = this.files.open.iter();
-                let edited = edited.filter(|file| file.read(cx).is_edited()).cloned();
+                let edited = edited.filter(|file| file.read(cx).is_unsaved(cx)).cloned();
                 for file in edited.collect::<Vec<_>>() {
                     this.forget_file(&file, window, cx);
                 }
@@ -245,8 +257,9 @@ impl Workspace {
                     cx.stop_propagation();
                 }));
             let kind = match &view.source {
-                Source::File(_) => "",
-                Source::Changes { .. } => " (changes)",
+                Source::File(_) => String::new(),
+                Source::Remote { host, .. } => format!(" ({})", agent::visible(host)),
+                Source::Changes { .. } => " (changes)".into(),
             };
             let name = format!("{}{kind}", view.source.name());
             tab(index + 1, name, is_shown)

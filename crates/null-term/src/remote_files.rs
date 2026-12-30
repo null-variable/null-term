@@ -14,10 +14,11 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    PathPromptOptions, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Task, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
+    App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, PathPromptOptions, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, relative,
+    uniform_list,
 };
 use ipc::Client;
 use mux_protocol::{
@@ -91,6 +92,25 @@ struct Edit {
     transfer: Option<(TransferId, bool)>,
     /// Set once the copy is there.
     watching: Option<Task<()>>,
+    /// Whether null-term shows it, instead of the editor of the system.
+    in_tab: bool,
+}
+
+/// The copy of a file of the host is there, and the user wants to see it.
+pub struct OpenCopy {
+    pub path: String,
+    pub local: PathBuf,
+}
+
+impl EventEmitter<OpenCopy> for RemoteFiles {}
+
+/// Whether the host has what was saved here.
+pub enum Sent {
+    Yes,
+    Sending,
+    /// The file on the host has changed in the meantime.
+    Conflict(Transfer),
+    No,
 }
 
 type Stamp = (SystemTime, u64);
@@ -656,7 +676,7 @@ impl RemoteFiles {
     }
 
     /// Copies again what found another file in its place.
-    fn overwrite(&mut self, old: Transfer, cx: &mut Context<Self>) {
+    pub fn overwrite(&mut self, old: Transfer, cx: &mut Context<Self>) {
         transfers::dismiss(old.id, cx);
         self.copy(old.remote, old.direction, old.local, old.path, true, cx);
     }
@@ -687,17 +707,72 @@ impl RemoteFiles {
         self.copy(old.remote, old.direction, local, path, false, cx);
     }
 
+    /// About the copy of a file of the host.
+    pub fn sent(&self, local: &Path, cx: &App) -> Sent {
+        let Some(edit) = self.edits.iter().find(|edit| edit.local == local) else {
+            return Sent::Yes;
+        };
+        if edit.busy {
+            return Sent::Sending;
+        }
+        let mut uploads = transfers::all(cx)
+            .iter()
+            .rev()
+            .filter(|transfer| transfer.local == local && transfer.direction == Direction::Upload);
+        match uploads.next() {
+            Some(last) if matches!(last.state, TransferState::Exists { .. }) => {
+                Sent::Conflict(last.clone())
+            }
+            Some(last) if last.state != TransferState::Done => Sent::No,
+            _ if edit.saved.is_none() || edit.saved != stamp(local) => Sent::No,
+            _ => Sent::Yes,
+        }
+    }
+
+    /// Tries once more what did not reach the host.
+    pub fn send_again(&mut self, local: &Path, cx: &mut Context<Self>) {
+        let all = transfers::all(cx).iter();
+        let failed = all.filter(|one| one.local == local && one.state.is_over());
+        for id in failed.map(|one| one.id).collect::<Vec<_>>() {
+            transfers::dismiss(id, cx);
+        }
+        if let Some(edit) = self.edits.iter_mut().find(|edit| edit.local == local) {
+            edit.saved = None;
+            let path = edit.path.clone();
+            self.send_edit(&path, cx);
+        }
+    }
+
+    fn show_copy(&self, path: &str, cx: &mut Context<Self>) {
+        let Some(edit) = self.edits.iter().find(|edit| edit.path == path) else {
+            return;
+        };
+        let local = edit.local.clone();
+        if edit.in_tab {
+            let path = path.to_owned();
+            cx.emit(OpenCopy { path, local });
+        } else {
+            open_in_editor(local, cx);
+        }
+    }
+
     fn find_edit(&mut self, path: &str) -> Option<&mut Edit> {
         self.edits.iter_mut().find(|edit| edit.path == path)
     }
 
-    /// Opens the selected file in an editor, and sends it back whenever it is saved.
-    fn edit(&mut self, cx: &mut Context<Self>) {
+    /// Opens the selected file in a tab or in an editor, and sends it back whenever it is saved.
+    fn edit(&mut self, in_tab: bool, cx: &mut Context<Self>) {
         let Some((file, path)) = self.selected().filter(|(file, _)| !file.is_dir) else {
             return;
         };
         let file = file.clone();
         self.problem = None;
+        if in_tab && !file.is_link && file.size > crate::file_view::most(Path::new(&file.name)) {
+            let size = size_text(file.size);
+            self.fail(format!("{} is too large to show ({size})", file.name));
+            cx.notify();
+            return;
+        }
         if self.find_edit(&path).is_none() {
             let dir = match private_dir() {
                 Ok(dir) => dir,
@@ -715,16 +790,18 @@ impl RemoteFiles {
                 busy: false,
                 transfer: None,
                 watching: None,
+                in_tab,
             });
         }
         let Some(edit) = self.find_edit(&path) else {
             return;
         };
+        edit.in_tab = in_tab;
         let now = stamp(&edit.local);
         let is_changed = now.is_some() && now != edit.saved;
         let is_current = now.is_some() && edit.theirs.as_ref() == Some(&file);
         if edit.watching.is_some() && (edit.busy || is_changed || is_current) {
-            open_in_editor(edit.local.clone(), cx);
+            self.show_copy(&path, cx);
         } else if !edit.busy {
             edit.busy = true;
             self.look(path, cx, |this, path, found, cx| {
@@ -869,20 +946,20 @@ impl RemoteFiles {
                     return;
                 }
             };
-            let path = path.to_owned();
+            let watched = path.to_owned();
             edit.watching = Some(cx.spawn(async move |this, cx| {
                 let _watcher = watcher;
                 while changes.next().await.is_some() {
                     cx.background_executor().timer(settings::SETTLE).await;
                     while let Some(Some(())) = changes.next().now_or_never() {}
-                    let sent = this.update(cx, |this, cx| this.send_edit(&path, cx));
+                    let sent = this.update(cx, |this, cx| this.send_edit(&watched, cx));
                     if sent.is_err() {
                         return;
                     }
                 }
             }));
         }
-        open_in_editor(local, cx);
+        self.show_copy(path, cx);
     }
 
     /// Sends the copy to the host if it was saved since the last time.
@@ -1266,8 +1343,12 @@ impl RemoteFiles {
                             .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
                     )
                     .child(
-                        tool("files-edit", "Edit")
-                            .on_click(cx.listener(|this, _, _, cx| this.edit(cx))),
+                        tool("files-open", "Open")
+                            .on_click(cx.listener(|this, _, _, cx| this.edit(true, cx))),
+                    )
+                    .child(
+                        tool("files-edit", "Edit in Another App")
+                            .on_click(cx.listener(|this, _, _, cx| this.edit(false, cx))),
                     )
             })
             .when(selected.is_some(), |tools| {
@@ -1521,11 +1602,14 @@ impl RemoteFiles {
                         cx.new(|_| DragLabel(label))
                     })
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     if is_dir {
                         this.open(path.clone(), cx);
                     } else {
                         this.select(name.clone(), cx);
+                        if event.click_count() == 2 {
+                            this.edit(true, cx);
+                        }
                     }
                 }))
                 // A click opens a directory, so this is how to rename or delete one.

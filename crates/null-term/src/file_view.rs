@@ -1,6 +1,12 @@
 //! A file in place of the terminals: text to edit, what changed in it, or a picture.
 
-use crate::chrome::{Shades, button, main_button, text};
+#[cfg(target_os = "macos")]
+use crate::video_view::{Player, VideoView};
+use crate::{
+    chrome::{Shades, button, main_button, text},
+    pdf_view::{self, PdfView},
+    remote_files::{RemoteFiles, Sent},
+};
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Global, Image, ImageFormat, InteractiveElement, IntoElement, KeyBinding, ObjectFit,
@@ -11,12 +17,14 @@ use gpui_component::{
     Theme, ThemeMode,
     diff::{Diff, DiffFile, DiffMode, DiffState},
     input::{self, Editor, EditorState, InputEvent},
+    text::TextView,
 };
+use percent_encoding::percent_decode_str;
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 actions!(file, [SaveFile]);
@@ -92,6 +100,12 @@ pub fn apply_theme(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     File(PathBuf),
+    /// The copy of a file of a host, which is sent back when it is saved.
+    Remote {
+        host: String,
+        path: String,
+        local: PathBuf,
+    },
     /// What changed in a file since the last commit, or in that commit.
     Changes {
         root: PathBuf,
@@ -105,7 +119,7 @@ impl Source {
     pub fn name(&self) -> String {
         let path = match self {
             Self::File(path) => path.as_path(),
-            Self::Changes { path, .. } => Path::new(path),
+            Self::Remote { path, .. } | Self::Changes { path, .. } => Path::new(path),
         };
         let name = path.file_name().unwrap_or(path.as_os_str());
         agent::visible(&name.to_string_lossy()).to_string()
@@ -114,7 +128,7 @@ impl Source {
     /// The file as it is now, which may be gone.
     fn file(&self) -> PathBuf {
         match self {
-            Self::File(path) => path.clone(),
+            Self::File(path) | Self::Remote { local: path, .. } => path.clone(),
             Self::Changes { root, path, .. } => {
                 agent::worktree::root(root).unwrap_or(root).join(path)
             }
@@ -124,7 +138,7 @@ impl Source {
     /// Reads the disk and may run git.
     fn read(&self) -> Loaded {
         let loaded = match self {
-            Self::File(path) => read_file(path),
+            Self::File(path) | Self::Remote { local: path, .. } => read_file(path),
             Self::Changes { root, commit, path } => {
                 agent::diff::patch(root, commit.as_deref(), path).map(Loaded::Changes)
             }
@@ -138,6 +152,9 @@ enum Loaded {
     Text(String),
     Changes(String),
     Picture(ImageFormat, Vec<u8>),
+    Pdf(Vec<u8>),
+    /// With when it was written, as the player reads it.
+    Video(Option<SystemTime>),
     /// Why it is not shown.
     Other(String),
 }
@@ -157,19 +174,58 @@ fn picture_format(path: &Path) -> Option<ImageFormat> {
     })
 }
 
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    extension.is_some_and(|own| extensions.iter().any(|one| own.eq_ignore_ascii_case(one)))
+}
+
+fn is_markdown(path: &Path) -> bool {
+    has_extension(path, &["md", "markdown"])
+}
+
+fn is_video(path: &Path) -> bool {
+    has_extension(path, &["mp4", "m4v", "mov", "webm", "mkv", "avi"])
+}
+
+/// How large the file may be to be shown.
+pub fn most(path: &Path) -> u64 {
+    match picture_format(path).is_some() || has_extension(path, &["pdf"]) || is_video(path) {
+        true => MAX_PICTURE,
+        false => MAX_TEXT,
+    }
+}
+
+/// Where a link or picture of a Markdown file in `dir` leads to, if that is a file.
+fn linked_file(dir: &Path, link: &str) -> Option<PathBuf> {
+    let link = link.split(['#', '?']).next()?;
+    let link = percent_decode_str(link).decode_utf8().ok()?;
+    // On Windows, a path can lead to a server, which even looking for the file would contact.
+    let mut parts = Path::new(&*link).components();
+    if parts.any(|part| matches!(part, Component::Prefix(_) | Component::RootDir)) {
+        return None;
+    }
+    let path = dir.join(&*link);
+    // Reading a pipe may never end.
+    (!link.is_empty() && path.is_file()).then_some(path)
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let data = fs::metadata(path).ok()?;
+    Some((data.modified().ok()?, data.len()))
+}
+
 fn read_file(path: &Path) -> io::Result<Loaded> {
     let data = fs::metadata(path)?;
     // Reading a pipe may never end.
     if !data.is_file() {
         return Ok(Loaded::Other("This is not a file.".into()));
     }
+    // The player only reads what it needs.
+    if is_video(path) {
+        return Ok(Loaded::Video(data.modified().ok()));
+    }
     let format = picture_format(path);
-    let most = if format.is_some() {
-        MAX_PICTURE
-    } else {
-        MAX_TEXT
-    };
-    if data.len() > most {
+    if data.len() > most(path) {
         let size = crate::file_panel::size_text(data.len());
         return Ok(Loaded::Other(format!(
             "This file is too large to show ({size})."
@@ -178,6 +234,9 @@ fn read_file(path: &Path) -> io::Result<Loaded> {
     let bytes = fs::read(path)?;
     if let Some(format) = format {
         return Ok(Loaded::Picture(format, bytes));
+    }
+    if has_extension(path, &["pdf"]) {
+        return Ok(Loaded::Pdf(bytes));
     }
     Ok(match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => Loaded::Text(text),
@@ -213,6 +272,9 @@ enum Content {
     Text(Entity<EditorState>),
     Changes(Entity<DiffState>),
     Picture(Arc<Image>),
+    Pdf(Entity<PdfView>),
+    #[cfg(target_os = "macos")]
+    Video(Entity<VideoView>),
     Note(SharedString),
 }
 
@@ -231,8 +293,14 @@ pub struct FileView {
     has_conflict: bool,
     problem: Option<SharedString>,
     is_split: bool,
+    /// Whether Markdown is shown as it is meant to look.
+    is_preview: bool,
+    /// Sends the copy of a file of a host back.
+    remote: Option<Entity<RemoteFiles>>,
+    /// Of a large file when it was last read, which is not read again before it changes.
+    stamp: Option<(SystemTime, u64)>,
     /// Whether it is in view, as only then it follows the disk.
-    pub is_shown: bool,
+    is_shown: bool,
     _check: Task<()>,
 }
 
@@ -241,29 +309,53 @@ impl EventEmitter<OpenFile> for FileView {}
 impl Focusable for FileView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.content {
-            Content::Text(editor) => editor.focus_handle(cx),
+            Content::Text(editor) if !self.is_preview => editor.focus_handle(cx),
             Content::Changes(diff) => diff.focus_handle(cx),
+            #[cfg(target_os = "macos")]
+            Content::Video(video) => video.focus_handle(cx),
             _ => self.focus.clone(),
         }
     }
 }
 
 impl FileView {
-    pub fn new(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        source: Source,
+        remote: Option<Entity<RemoteFiles>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if let Some(remote) = &remote {
+            cx.observe(remote, |_, _, cx| cx.notify()).detach();
+        }
         let check = cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(source) = this.update(cx, |this, _| {
                     let is_first = this.loaded.is_none();
                     let follows = this.is_shown && !this.is_edited && !this.is_saving;
-                    (is_first || follows).then(|| this.source.clone())
+                    (is_first || follows).then(|| (this.source.clone(), this.stamp))
                 }) else {
                     return;
                 };
-                if let Some(source) = source {
-                    let reading = async move { source.read() };
-                    let loaded = cx.background_executor().spawn(reading).await;
-                    let taken =
-                        this.update_in(cx, |this, window, cx| this.take(loaded, window, cx));
+                if let Some((source, before)) = source {
+                    let reading = async move {
+                        let now = stamp(&source.file());
+                        let is_same = before.is_some() && before == now;
+                        (!is_same).then(|| (source.read(), now))
+                    };
+                    let read = cx.background_executor().spawn(reading).await;
+                    let Some((loaded, now)) = read else {
+                        cx.background_executor().timer(CHECK_INTERVAL).await;
+                        continue;
+                    };
+                    let is_large = matches!(
+                        loaded,
+                        Loaded::Picture(..) | Loaded::Pdf(_) | Loaded::Video(_)
+                    );
+                    let taken = this.update_in(cx, |this, window, cx| {
+                        this.stamp = now.filter(|_| is_large);
+                        this.take(loaded, window, cx);
+                    });
                     if taken.is_err() {
                         return;
                     }
@@ -281,6 +373,9 @@ impl FileView {
             has_conflict: false,
             problem: None,
             is_split: false,
+            is_preview: false,
+            remote,
+            stamp: None,
             is_shown: true,
             _check: check,
         }
@@ -288,6 +383,25 @@ impl FileView {
 
     pub fn is_edited(&self) -> bool {
         self.is_edited
+    }
+
+    /// Whether something is lost if the app quits now.
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        self.is_edited || !matches!(self.sent(cx), Sent::Yes)
+    }
+
+    fn sent(&self, cx: &App) -> Sent {
+        match (&self.source, &self.remote) {
+            (Source::Remote { local, .. }, Some(remote)) => remote.read(cx).sent(local, cx),
+            _ => Sent::Yes,
+        }
+    }
+
+    /// Switches between Markdown and what it looks like.
+    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_preview = !self.is_preview;
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
     }
 
     /// What kind of view it is, and its text.
@@ -298,6 +412,9 @@ impl FileView {
             Content::Text(editor) => ("text", editor.read(cx).value().to_string()),
             Content::Changes(_) => ("changes", String::new()),
             Content::Picture(_) => ("picture", String::new()),
+            #[cfg(target_os = "macos")]
+            Content::Video(_) => ("video", String::new()),
+            Content::Pdf(pdf) => ("pdf", pdf.read(cx).drawn().to_string()),
             Content::Note(note) => ("note", note.to_string()),
         }
     }
@@ -359,6 +476,40 @@ impl FileView {
             (Loaded::Picture(format, bytes), _) => {
                 Content::Picture(Arc::new(Image::from_bytes(*format, bytes.clone())))
             }
+            (Loaded::Pdf(bytes), _) => {
+                let bytes = bytes.clone();
+                let opening = cx.background_spawn(async move { pdf_view::open(bytes) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let pdf = opening.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if !matches!(this.loaded, Some(Loaded::Pdf(_))) {
+                            return;
+                        }
+                        this.forget_picture(cx);
+                        this.content = match pdf {
+                            Some(pdf) => {
+                                let pdf = cx.new(|_| PdfView::new(pdf));
+                                cx.observe(&pdf, |_, _, cx| cx.notify()).detach();
+                                Content::Pdf(pdf)
+                            }
+                            None => {
+                                Content::Note("This PDF file is broken or needs a password.".into())
+                            }
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+                Content::Loading
+            }
+            #[cfg(target_os = "macos")]
+            (Loaded::Video(_), _) => match Player::new(&name) {
+                Some(player) => Content::Video(cx.new(|cx| VideoView::new(player, cx))),
+                None => Content::Note("This video cannot be shown.".into()),
+            },
+            // shortcut: only macOS has a player that comes with the system and that GPUI can show.
+            #[cfg(not(target_os = "macos"))]
+            (Loaded::Video(_), _) => Content::Note("Videos play in another app.".into()),
             (Loaded::Other(reason), _) => Content::Note(reason.clone().into()),
         };
         self.loaded = Some(loaded);
@@ -382,8 +533,11 @@ impl FileView {
 
     /// Whether it worked. `anyway` replaces what others wrote meanwhile.
     pub fn save(&mut self, anyway: bool, cx: &mut Context<Self>) -> Task<bool> {
-        let (Source::File(path), Content::Text(editor), Some(Loaded::Text(before))) =
-            (&self.source, &self.content, &self.loaded)
+        let path = match &self.source {
+            Source::File(path) | Source::Remote { local: path, .. } => path,
+            Source::Changes { .. } => return Task::ready(false),
+        };
+        let (Content::Text(editor), Some(Loaded::Text(before))) = (&self.content, &self.loaded)
         else {
             return Task::ready(false);
         };
@@ -453,10 +607,24 @@ impl FileView {
         cx.notify();
     }
 
+    /// A video goes on only while it is in view.
+    pub fn set_shown(&mut self, is_shown: bool, _cx: &mut Context<Self>) {
+        self.is_shown = is_shown;
+        #[cfg(target_os = "macos")]
+        if let Content::Video(video) = &self.content
+            && !is_shown
+        {
+            video.update(_cx, |video, cx| video.pause(cx));
+        }
+    }
+
     /// Frees the picture. Call before the view goes away.
     pub fn forget_picture(&self, cx: &mut App) {
         if let Content::Picture(picture) = &self.content {
             picture.clone().remove_asset(cx);
+        }
+        if let Content::Pdf(pdf) = &self.content {
+            pdf.update(cx, |pdf, cx| pdf.forget(cx));
         }
     }
 
@@ -472,6 +640,9 @@ impl FileView {
         let place = agent::visible(&file.to_string_lossy()).to_string();
         let about = match &self.source {
             Source::File(_) => place,
+            Source::Remote { host, path, .. } => {
+                agent::visible(&format!("{host}:{path}")).to_string()
+            }
             Source::Changes { commit: None, .. } => format!("{place} (changes)"),
             Source::Changes {
                 commit: Some(id), ..
@@ -485,6 +656,21 @@ impl FileView {
             };
             small("file-split", label).on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx)))
         });
+        let can_preview = matches!(self.content, Content::Text(_)) && is_markdown(&file);
+        let preview = can_preview.then(|| {
+            let label = if self.is_preview { "Edit" } else { "Preview" };
+            small("file-preview", label)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
+        });
+        let place = match &self.content {
+            Content::Pdf(pdf) => {
+                let (page, all) = pdf.read(cx).place();
+                Some(text(11.5, shades.muted, format!("{page} / {all}")).flex_none())
+            }
+            _ => None,
+        };
+        let is_sending = matches!(self.sent(cx), Sent::Sending);
+        let sending = is_sending.then(|| text(11.5, shades.muted, "Sending…").flex_none());
         let open = matches!(self.source, Source::Changes { .. }).then(|| {
             let file = file.clone();
             small("file-open", "Open File")
@@ -494,8 +680,12 @@ impl FileView {
             small("file-save", "Save")
                 .on_click(cx.listener(|this, _, _, cx| this.save(false, cx).detach()))
         });
-        let reveal = small("file-reveal", "Show in Folder")
-            .on_click(move |_: &ClickEvent, _, cx| cx.reveal_path(&file));
+        // Not for the copy of a file of a host, which is only there for a while.
+        let is_remote = matches!(self.source, Source::Remote { .. });
+        let reveal = (!is_remote).then(|| {
+            small("file-reveal", "Show in Folder")
+                .on_click(move |_: &ClickEvent, _, cx| cx.reveal_path(&file))
+        });
         div()
             .flex()
             .flex_none()
@@ -511,14 +701,57 @@ impl FileView {
                     .min_w_0()
                     .truncate(),
             )
+            .children(place)
+            .children(sending)
             .children(save)
+            .children(preview)
             .children(split)
             .children(open)
-            .child(reveal)
+            .children(reveal)
     }
 
     fn problem(&self, shades: &Shades, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let problem = self.problem.clone()?;
+        let row = |problem: SharedString| {
+            div()
+                .debug_selector(|| "file-problem".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(6.))
+                .bg(shades.raised)
+                .child(text(12., shades.red, problem).flex_1().min_w_0().truncate())
+        };
+        let Some(problem) = self.problem.clone() else {
+            let (Source::Remote { host, local, .. }, Some(remote)) = (&self.source, &self.remote)
+            else {
+                return None;
+            };
+            let (remote, local) = (remote.clone(), local.clone());
+            return match self.sent(cx) {
+                Sent::Yes | Sent::Sending => None,
+                Sent::Conflict(transfer) => {
+                    let replace = button("file-send-anyway", "Overwrite", shades)
+                        .debug_selector(|| "file-send-anyway".into())
+                        .on_click(move |_, _, cx| {
+                            let transfer = transfer.clone();
+                            remote.update(cx, |remote, cx| remote.overwrite(transfer, cx));
+                        });
+                    let problem = format!("The file on {host} has changed in the meantime.");
+                    Some(row(problem.into()).child(replace))
+                }
+                Sent::No => {
+                    let again = button("file-send-again", "Try Again", shades)
+                        .debug_selector(|| "file-send-again".into())
+                        .on_click(move |_, _, cx| {
+                            remote.update(cx, |remote, cx| remote.send_again(&local, cx));
+                        });
+                    let problem = format!("What you saved has not reached {host}.");
+                    Some(row(problem.into()).child(again))
+                }
+            };
+        };
         let choices = self.has_conflict.then(|| {
             let reload = button("file-reload", "Discard Mine", shades)
                 .debug_selector(|| "file-reload".into())
@@ -533,22 +766,43 @@ impl FileView {
                 .child(reload)
                 .child(replace)
         });
-        Some(
-            div()
-                .debug_selector(|| "file-problem".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .px(px(14.))
-                .py(px(6.))
-                .bg(shades.raised)
-                .child(text(12., shades.red, problem).flex_1().min_w_0().truncate())
-                .children(choices),
-        )
+        Some(row(problem).children(choices))
     }
 
-    fn body(&self, shades: &Shades, cx: &App) -> AnyElement {
+    fn markdown(&self, source: String, cx: &mut Context<Self>) -> AnyElement {
+        let dir = self
+            .source
+            .file()
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_owned();
+        let pictures = dir.clone();
+        let this = cx.weak_entity();
+        let view = TextView::markdown("markdown", source)
+            .scrollable(true)
+            .image_source(move |link| match linked_file(&pictures, link.as_ref()) {
+                Some(path) => path.into(),
+                None => link.clone().into(),
+            })
+            .on_link_click(move |link, _, _, cx| {
+                // The file may come from anywhere, so other kinds of links do nothing.
+                let is_web = ["https://", "http://", "mailto:"];
+                if is_web.iter().any(|start| link.starts_with(start)) {
+                    cx.open_url(link);
+                } else if let Some(path) = linked_file(&dir, link) {
+                    let _ = this.update(cx, |_, cx| cx.emit(OpenFile(path)));
+                }
+            });
+        div()
+            .debug_selector(|| "file-markdown".into())
+            .size_full()
+            .px(px(24.))
+            .py(px(12.))
+            .child(view)
+            .into_any_element()
+    }
+
+    fn body(&self, shades: &Shades, cx: &mut Context<Self>) -> AnyElement {
         let middle = || {
             div()
                 .size_full()
@@ -562,6 +816,13 @@ impl FileView {
             Content::Loading => middle()
                 .child(text(12., shades.muted, "Loading…"))
                 .into_any_element(),
+            Content::Text(editor) if self.is_preview => {
+                let source = editor.read(cx).value().to_string();
+                self.markdown(source, cx)
+            }
+            Content::Pdf(pdf) => pdf.clone().into_any_element(),
+            #[cfg(target_os = "macos")]
+            Content::Video(video) => video.clone().into_any_element(),
             Content::Text(editor) => Editor::new(editor)
                 .appearance(false)
                 .bordered(false)
@@ -588,13 +849,18 @@ impl FileView {
                 .into_any_element(),
             Content::Note(note) => {
                 let file = self.source.file();
+                // The system would run some files of the host instead of showing them.
+                let is_safe = !matches!(self.source, Source::Remote { .. })
+                    || is_video(&file)
+                    || has_extension(&file, &["pdf"]);
+                let open = is_safe.then(|| {
+                    main_button("file-external", "Open in Another App", shades)
+                        .on_click(move |_, _, cx| cx.open_with_system(&file))
+                });
                 middle()
                     .debug_selector(|| "file-note".into())
                     .child(text(12.5, shades.muted, note.clone()))
-                    .child(
-                        main_button("file-external", "Open in Another App", shades)
-                            .on_click(move |_, _, cx| cx.open_with_system(&file)),
-                    )
+                    .children(open)
                     .into_any_element()
             }
         }
@@ -652,6 +918,26 @@ mod tests {
         assert!(matches!(Source::File(dir.clone()).read(), Loaded::Other(_)));
         let gone = Source::File(dir.join("gone"));
         assert!(matches!(gone.read(), Loaded::Other(_)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn links_only_lead_to_files() {
+        let dir = std::env::temp_dir().join(format!("nt-file-links-{}", std::process::id()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let file = dir.join("a b.md");
+        fs::write(&file, "").unwrap();
+        assert_eq!(linked_file(&dir, "a%20b.md#part"), Some(file));
+        for link in [
+            "sub",
+            "gone.md",
+            "#part",
+            "https://example.com",
+            "/etc/hosts",
+            "//host/a.md",
+        ] {
+            assert_eq!(linked_file(&dir, link), None);
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
