@@ -179,6 +179,8 @@ impl Host {
         if forwards(typed) && !forwards(&self) {
             self.ssh_options.push(FORWARD_AGENT.into());
         }
+        // The name may be what `ssh` connects to.
+        self.target = Some(self.target().to_owned());
         for hop in hops {
             self.name = format!("{} → {}", self.name, hop.name);
         }
@@ -576,6 +578,10 @@ mod tests {
             Host::of_ssh(&argv, None).unwrap()
         };
         let hops = [hop("ssh -i my'key db"), hop("ssh -p 22 deep")];
+        // Without a target, the name is the address, and it changes.
+        let plain = host("name = 'web'");
+        let argv = plain.clone().through(&plain, &hops).sftp_argv();
+        assert!(argv.contains(&"web".to_owned()), "{argv:?}");
         let last = web.through(&first, &hops);
         assert_eq!(last.name, "web → ssh -i my'key db → ssh -p 22 deep");
         assert_eq!(last.directory, None);
