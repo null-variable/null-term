@@ -102,12 +102,11 @@ impl TextArea {
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let state = if forward {
-            self.history.redo(&self.text, self.caret)
+            self.history.redo(&mut self.text, self.caret)
         } else {
-            self.history.undo(&self.text, self.caret)
+            self.history.undo(&mut self.text, self.caret)
         };
-        if let Some((text, caret)) = state {
-            self.text = text;
+        if let Some(caret) = state {
             self.move_to(caret, false, cx);
         }
     }
