@@ -10,11 +10,11 @@ A GPU-native, AI-ready terminal built with [GPUI](https://www.gpui.rs) in Rust.
 - **Remote and files**: SSH and Teleport hosts, SFTP and FTP/FTPS file panel in one app, with your own files next to it if you like, with `scp` for single files on hosts without SFTP. From the next start, the SSH and FTP hosts used last come first in the sidebar; in the command palette they do at once. The search above them finds hosts by name and tag, and Teleport nodes by name and label.
 - **Customizable**: themes, fonts, cursor, backgrounds, and per-host appearance rules.
 
-> Status: early development. No release yet.
+> Status: early development.
 
 ## Install
 
-Packages will be on the [releases page](https://github.com/null-variable/null-term/releases). They are not signed with an Apple or Microsoft certificate yet, so the first start needs one more step:
+Packages are on the [releases page](https://github.com/null-variable/null-term/releases). They are not signed with an Apple or Microsoft certificate yet, so the first start needs one more step:
 
 - **macOS**: open null-term once and dismiss the warning, then choose **Open Anyway** in System Settings → Privacy & Security.
 - **Windows**: if SmartScreen appears, choose **More info** → **Run anyway**.
