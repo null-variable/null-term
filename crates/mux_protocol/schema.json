@@ -1,5 +1,5 @@
 {
-  "protocol": 66,
+  "protocol": 67,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -218,11 +218,27 @@
             "additionalProperties": false
           },
           {
-            "description": "Replaces what all panes tell programs that ask for a color which none of them has set.",
+            "description": "Replaces what a pane tells programs that ask for a color which none of them has set. Without\na pane, it is for all, also for later ones.",
             "type": "object",
             "properties": {
               "SetColors": {
-                "$ref": "#/$defs/ThemeColors"
+                "type": "object",
+                "properties": {
+                  "pane": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "colors": {
+                    "$ref": "#/$defs/ThemeColors"
+                  }
+                },
+                "required": [
+                  "colors"
+                ]
               }
             },
             "required": [

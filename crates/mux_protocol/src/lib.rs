@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 66;
-pub const MIN_PROTOCOL: u16 = 66;
+pub const PROTOCOL: u16 = 67;
+pub const MIN_PROTOCOL: u16 = 67;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -94,8 +94,12 @@ pub enum Request {
         /// How many files are copied at the same time over one connection.
         parallel_transfers: u32,
     },
-    /// Replaces what all panes tell programs that ask for a color which none of them has set.
-    SetColors(ThemeColors),
+    /// Replaces what a pane tells programs that ask for a color which none of them has set. Without
+    /// a pane, it is for all, also for later ones.
+    SetColors {
+        pane: Option<PaneId>,
+        colors: ThemeColors,
+    },
     /// Changes what the program in a pane writes and reads. `None` goes back to the user's setting.
     SetEncoding {
         pane: PaneId,

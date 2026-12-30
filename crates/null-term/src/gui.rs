@@ -157,16 +157,17 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     teleport::init(cx);
 }
 
-/// Tells the mux the colors of the theme, now and whenever they change.
+/// Tells the mux the colors of the theme, now and whenever they change. Panes that look different
+/// tell theirs after that.
 fn send_colors(client: Arc<Client>, cx: &mut App) {
     let mut sent = None;
     let mut send = move |cx: &mut App| {
-        let colors = terminal_view::theme_colors(cx);
+        let colors = terminal_view::theme_colors(&terminal_view::appearance(cx).colors);
         if sent.as_ref() == Some(&colors) {
             return;
         }
         sent = Some(colors.clone());
-        client.request(Request::SetColors(colors), |result| {
+        client.request(Request::SetColors { pane: None, colors }, |result| {
             if let Err(error) = result {
                 eprintln!("could not tell the colors: {error}");
             }

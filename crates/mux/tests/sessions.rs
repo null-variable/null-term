@@ -502,14 +502,16 @@ fn settings_apply_to_open_and_new_panes() {
 fn programs_hear_the_colors_of_the_theme() {
     let (socket, _mux) = start("colors", Duration::from_secs(60));
     let (client, _events) = attach(&socket);
-    let set = |len, background| {
-        client.call(Request::SetColors(mux_protocol::ThemeColors {
+    let set_in = |pane, len, background| {
+        let colors = mux_protocol::ThemeColors {
             indexed: vec![[0; 3]; len],
             foreground: [0xff; 3],
             background,
             cursor: [0xff; 3],
-        }))
+        };
+        client.call(Request::SetColors { pane, colors })
     };
+    let set = |len, background| set_in(None, len, background);
     let script = "stty -echo -icanon; echo ready; while head -c 1 > /dev/null; do \
                   printf '\\033]11;?\\007'; head -c 24 | tr '\\033\\007' 'E.'; echo; done";
     let open = spawn(&client, &["/bin/sh", "-c", script]);
@@ -529,6 +531,72 @@ fn programs_hear_the_colors_of_the_theme() {
     set(256, [0xee; 3]).unwrap();
     ask(open);
     wait_for_text(&client, open, "E]11;rgb:eeee/eeee/eeee.");
+
+    // One pane can look different.
+    set_in(Some(open), 256, [0x44; 3]).unwrap();
+    ask(open);
+    wait_for_text(&client, open, "E]11;rgb:4444/4444/4444.");
+    client
+        .call(Request::Input {
+            pane: new,
+            data: b"x".to_vec(),
+        })
+        .unwrap();
+    wait_for_text(&client, new, "E]11;rgb:eeee/eeee/eeee.");
+    assert!(set_in(Some(999), 256, [0; 3]).is_err());
+}
+
+#[test]
+fn a_client_that_does_not_read_misses_events() {
+    let (socket, _mux) = start("stuck", Duration::from_secs(60));
+    let (client, _events) = attach(&socket);
+    let mut stuck = UnixStream::connect(&socket).unwrap();
+    stuck.set_read_timeout(Some(PATIENCE)).unwrap();
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        app_version: "test".into(),
+        role: ClientRole::Cli,
+    };
+    let subscribe = Request::Subscribe {
+        panes: PaneFilter::All,
+        events: vec![EventKind::TitleChanged],
+    };
+    for (id, body) in [(1, hello), (2, subscribe)] {
+        write_message(&mut stuck, &Envelope::Request { id, body }).unwrap();
+        let answer = read_message(&mut stuck).unwrap();
+        assert!(
+            matches!(answer, Envelope::Response { body: Ok(_), .. }),
+            "{answer:?}"
+        );
+    }
+    let script = "read x; i=0; while [ $i -lt 30000 ]; do i=$((i+1)); \
+                  printf '\\033]2;t%s\\007' $i; done; echo all; read x; \
+                  printf '\\033]2;last\\007'; exec cat";
+    let pane = spawn(&client, &["/bin/sh", "-c", script]);
+    let enter = || {
+        let data = b"\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+    };
+    enter();
+    wait_for_text(&client, pane, "all");
+    let (mut count, mut last_seq, mut has_gap) = (0, 0, false);
+    let mut is_asked = false;
+    loop {
+        let Envelope::Event { seq, body } = read_message(&mut stuck).unwrap() else {
+            panic!("not an event");
+        };
+        count += 1;
+        has_gap |= seq != last_seq + 1;
+        last_seq = seq;
+        if count == 10_000 && !is_asked {
+            is_asked = true;
+            enter();
+        }
+        if matches!(&body, Event::TitleChanged { title, .. } if title == "last") {
+            break;
+        }
+    }
+    assert!(has_gap && count < 30_000, "{count}");
 }
 
 #[test]

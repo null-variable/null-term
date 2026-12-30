@@ -15,7 +15,7 @@ pub use text_area::TextArea;
 pub use text_input::{TextChanged, TextInput};
 pub use theme::{appearance, set_appearance, theme_colors};
 
-use config::{Appearance, Config, ConfirmPaste, FONT_SIZES};
+use config::{Appearance, Colors, Config, ConfirmPaste, FONT_SIZES};
 use find::{FindBar, FindEvent};
 use futures::channel::oneshot;
 use gpui::{
@@ -134,6 +134,8 @@ pub struct TerminalView {
     /// Waits for the next frame of the animated pictures.
     animation: Option<Task<()>>,
     drag: Option<Drag>,
+    /// The colors of the theme and those of this pane, as the mux knows them.
+    told_colors: Option<(Colors, Colors)>,
     /// Scrolls while a selection is dragged past the pane, also while the pointer rests there.
     drag_scroll: Option<Task<()>>,
     /// Where the pointer was last during such a drag.
@@ -247,6 +249,7 @@ impl TerminalView {
             blink: None,
             animation: None,
             drag: None,
+            told_colors: None,
             drag_scroll: None,
             dragged_to: Point::default(),
             reported: None,
@@ -1093,6 +1096,11 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
+    /// What the screen shows.
+    pub fn text(&self) -> String {
+        self.grid.text()
+    }
+
     /// Which match is shown, and how many are known.
     pub fn matches(&self) -> (usize, usize) {
         (self.grid.current_match, self.grid.matches.len())
@@ -1117,6 +1125,23 @@ impl TerminalView {
             self.look = Arc::new(look);
             cx.notify();
         }
+        // The mux gives all panes the colors of the theme when that changes, so this one's go again.
+        let theme = appearance(cx);
+        let told = (theme.colors.clone(), self.look.colors.clone());
+        if self.told_colors.as_ref() == Some(&told) {
+            return;
+        }
+        let was_own = self
+            .told_colors
+            .as_ref()
+            .is_some_and(|(all, own)| all != own);
+        if was_own || theme.colors != self.look.colors {
+            self.send(Request::SetColors {
+                pane: Some(self.pane),
+                colors: theme_colors(&self.look.colors),
+            });
+        }
+        self.told_colors = Some(told);
     }
 
     /// A dangerous pane asks before the first input, and refuses to paste.

@@ -121,7 +121,9 @@ fn sessions_go_on_in_another_program() {
         background: [0x11, 0x22, 0x33],
         cursor: [0xff; 3],
     };
-    client.call(Request::SetColors(colors)).unwrap();
+    client
+        .call(Request::SetColors { pane: None, colors })
+        .unwrap();
     let start = RecordingRequest::Start { pane };
     client.call(Request::Recording(start)).unwrap();
 

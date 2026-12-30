@@ -34,6 +34,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Sender},
     },
     thread,
@@ -284,10 +285,18 @@ impl State {
                 Event::Bell { pane } => Some((pane, Held::Bell)),
                 _ => None,
             };
+            let is_held = held.is_some();
             if held.is_some_and(|held| !client.held.insert(held)) {
                 continue;
             }
+            // The client sees from the numbers that some are missing, and asks for the state.
+            // shortcut: only once another event comes.
             client.seq += 1;
+            // There is only one of each held event, and without it a pane would stay as it is.
+            if !is_held && client.waiting.load(Ordering::Relaxed) >= MAX_WAITING {
+                continue;
+            }
+            client.waiting.fetch_add(1, Ordering::Relaxed);
             let _ = client.outgoing.send(Envelope::Event {
                 seq: client.seq,
                 body: event.clone(),
@@ -323,12 +332,15 @@ enum Run {
     Script(String),
 }
 
+/// Events for a client that does not read. More of them are left out.
+const MAX_WAITING: usize = 10_000;
+
 struct Client {
     role: ClientRole,
-    // shortcut: unbounded, so a stuck client that never reads can pile up title changes.
-    // Upgrade to a bounded queue when clients other than the local GUI subscribe to events.
     outgoing: Sender<Envelope>,
     seq: u64,
+    /// How many events the client has not taken yet.
+    waiting: Arc<AtomicUsize>,
     panes: PaneFilter,
     events: Vec<EventKind>,
     /// Events held back until the client asks for the pane's next frame.
@@ -458,10 +470,15 @@ impl Mux {
         let stream = Arc::new(stream);
         let writer = stream.clone();
         let (outgoing, messages) = mpsc::channel::<Envelope>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = waiting.clone();
         let sending = thread::spawn(move || {
             for message in messages {
                 if write_message(&mut &*writer, &message).is_err() {
                     break;
+                }
+                if matches!(message, Envelope::Event { .. }) {
+                    left.fetch_sub(1, Ordering::Relaxed);
                 }
             }
         });
@@ -521,6 +538,7 @@ impl Mux {
                     role,
                     outgoing: outgoing.clone(),
                     seq: 0,
+                    waiting,
                     panes: PaneFilter::All,
                     events: Vec::new(),
                     held: HashSet::new(),
@@ -758,7 +776,7 @@ impl Mux {
                 }
                 Ok(Response::Ok)
             }
-            Request::SetColors(colors) => {
+            Request::SetColors { pane, colors } => {
                 if colors.indexed.len() != 256 {
                     return Err(MuxError::InvalidArgument {
                         field: "indexed".into(),
@@ -767,10 +785,18 @@ impl Mux {
                 }
                 let mut state = self.state.lock().unwrap();
                 // Under the state lock, so that the latest colors win in every pane.
-                for pane in state.panes.values() {
-                    pane.term.lock().set_theme(colors.clone());
+                match pane {
+                    Some(pane) => {
+                        let pane = state.panes.get(&pane).ok_or(MuxError::NotFound { pane })?;
+                        pane.term.lock().set_theme(colors);
+                    }
+                    None => {
+                        for pane in state.panes.values() {
+                            pane.term.lock().set_theme(colors.clone());
+                        }
+                        state.colors = Some(colors);
+                    }
                 }
-                state.colors = Some(colors);
                 Ok(Response::Ok)
             }
             Request::SetEncoding { pane, encoding } => {

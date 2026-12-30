@@ -20,9 +20,7 @@ pub fn set_appearance(appearance: Arc<Appearance>, cx: &mut App) {
 }
 
 /// What programs hear when they ask for colors.
-// shortcut: the same for all panes, even where the rules in the settings change how one looks.
-pub fn theme_colors(cx: &App) -> ThemeColors {
-    let colors = &cx.global::<Current>().0.colors;
+pub fn theme_colors(colors: &Colors) -> ThemeColors {
     let parts = |color: u32| {
         let [_, r, g, b] = color.to_be_bytes();
         [r, g, b]
