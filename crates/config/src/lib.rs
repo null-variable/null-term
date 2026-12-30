@@ -16,7 +16,10 @@ pub use edit::{
 use encoding_rs::Encoding;
 pub use entries::{Entry, FieldKind, List, ListField, entries, save_entry, save_keys};
 pub use export::export_theme;
-pub use form::{Kind, Setting, add_profile, reset_setting, save_setting, settings};
+pub use form::{
+    Kind, Setting, add_profile, remove_profile, rename_profile, reset_setting, save_setting,
+    settings,
+};
 pub use hosts::{Host, HostKind, all_hosts};
 pub use import::import_theme;
 pub use schema::schema;
@@ -37,7 +40,8 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, TableLike,
 
 /// The name of the file with the settings.
 pub const FILE: &str = "config.toml";
-const DEFAULT_PROFILE: &str = "default";
+/// Always exists, even without a table in the file.
+pub const DEFAULT_PROFILE: &str = "default";
 const AUTO_SHELL: &str = "auto";
 const DEFAULT_FAMILY: &str = if cfg!(target_os = "macos") {
     "Menlo"

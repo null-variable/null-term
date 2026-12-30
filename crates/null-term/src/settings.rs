@@ -240,6 +240,16 @@ pub fn add_profile(name: &str, cx: &mut App) -> Result<(), String> {
     change(cx, |dir, _, check| config::add_profile(dir, name, check))
 }
 
+/// Renames the profile in use, also where other profiles and rules name it.
+pub fn rename_profile(name: &str, cx: &mut App) -> Result<(), String> {
+    change(cx, |dir, _, check| config::rename_profile(dir, name, check))
+}
+
+/// Deletes the profile in use, and uses the one it inherits from.
+pub fn remove_profile(cx: &mut App) -> Result<(), String> {
+    change(cx, |dir, _, check| config::remove_profile(dir, check))
+}
+
 /// The entries of a list for a form, as the file has them now.
 pub fn entries(list: &config::List, cx: &App) -> Result<Vec<config::Entry>, String> {
     let settings = cx.try_global::<Settings>();

@@ -42,12 +42,22 @@ pub struct SettingsForm {
     /// Of the page, below its settings.
     list: Option<Entity<ListEditor>>,
     keymap: Option<Entity<KeymapEditor>>,
-    /// The name for a new profile.
-    new_profile: Entity<TextInput>,
+    /// The name for a new profile, or the new name of the one in use.
+    profile_name: Entity<TextInput>,
+    profile_step: ProfileStep,
     /// The fonts for the setting with this `id`.
     fonts: Option<(String, Entity<FontPicker>)>,
     /// Has the keyboard while no field does.
     home: FocusHandle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ProfileStep {
+    /// Nothing but the field for a new one.
+    Add,
+    Rename,
+    /// The next click deletes it.
+    Delete,
 }
 
 struct Field {
@@ -69,7 +79,8 @@ impl SettingsForm {
             problem: None,
             list: None,
             keymap: None,
-            new_profile: cx.new(|cx| TextInput::new("New profile", cx)),
+            profile_name: cx.new(|cx| TextInput::new("New profile", cx)),
+            profile_step: ProfileStep::Add,
             fonts: None,
             home,
         };
@@ -81,8 +92,7 @@ impl SettingsForm {
         self.page = page;
         self.problem = None;
         self.fonts = None;
-        self.new_profile
-            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.reset_profile_step(cx);
         let home = self.home.clone();
         let list = page.list();
         self.list = list.map(|shown| cx.new(|cx| ListEditor::new(shown, home, cx)));
@@ -98,7 +108,14 @@ impl SettingsForm {
         }
         match settings::all(cx) {
             Ok(settings) => {
+                let was_in_use = self.profile_in_use().map(str::to_owned);
                 self.settings = settings;
+                // The step was about another profile.
+                if self.profile_step != ProfileStep::Add
+                    && self.profile_in_use() != was_in_use.as_deref()
+                {
+                    self.reset_profile_step(cx);
+                }
                 self.broken = None;
             }
             Err(problem) => self.broken = Some(problem.into()),
@@ -182,22 +199,63 @@ impl SettingsForm {
         cx.notify();
     }
 
-    fn add_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn profile_in_use(&self) -> Option<&str> {
+        let setting = self.settings.iter().find(|it| it.id() == PROFILE)?;
+        Some(&setting.text)
+    }
+
+    /// Adds a profile with the typed name, or gives that name to the one in use.
+    fn save_profile_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What was typed belongs to the profile in use until now.
         if !self.save_typed(cx) {
             return;
         }
-        let name = self.new_profile.read(cx).text().to_owned();
-        let result = settings::add_profile(&name, cx);
+        let name = self.profile_name.read(cx).text().to_owned();
+        let result = match self.profile_step {
+            ProfileStep::Rename if self.profile_in_use() == Some(name.trim()) => Ok(()),
+            ProfileStep::Rename => settings::rename_profile(&name, cx),
+            ProfileStep::Add | ProfileStep::Delete => settings::add_profile(&name, cx),
+        };
         if result.is_ok() {
-            self.clear_new_profile(window, cx);
+            self.leave_profile_name(window, cx);
         }
         self.tell(PROFILE.into(), result, cx);
     }
 
-    fn clear_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_profile
+    fn start_renaming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.profile_in_use().unwrap_or_default().to_owned();
+        self.profile_name
+            .update(cx, |input, cx| input.set_text(name, cx));
+        self.profile_step = ProfileStep::Rename;
+        self.problem.take_if(|(at, _)| at == PROFILE);
+        window.focus(&self.profile_name.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The first click only asks.
+    fn delete_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profile_step != ProfileStep::Delete {
+            self.profile_step = ProfileStep::Delete;
+            cx.notify();
+            return;
+        }
+        // Otherwise, it would end up in the profile that is used next.
+        if !self.save_typed(cx) {
+            return;
+        }
+        let result = settings::remove_profile(cx);
+        self.leave_profile_name(window, cx);
+        self.tell(PROFILE.into(), result, cx);
+    }
+
+    fn reset_profile_step(&mut self, cx: &mut Context<Self>) {
+        self.profile_step = ProfileStep::Add;
+        self.profile_name
             .update(cx, |input, cx| input.set_text(String::new(), cx));
+    }
+
+    fn leave_profile_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_profile_step(cx);
         self.problem.take_if(|(at, _)| at == PROFILE);
         window.focus(&self.home, cx);
         cx.notify();
@@ -412,7 +470,12 @@ impl SettingsForm {
                     })
                     .collect();
                 if id == PROFILE {
-                    choices.push(self.new_profile_field(shades, cx));
+                    if setting.text != config::DEFAULT_PROFILE
+                        && self.profile_step != ProfileStep::Rename
+                    {
+                        choices.push(self.profile_buttons(shades, cx));
+                    }
+                    choices.push(self.profile_name_field(shades, cx));
                 }
                 choices
             }
@@ -488,11 +551,36 @@ impl SettingsForm {
         }
     }
 
-    fn new_profile_field(&self, shades: &Shades, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// For the profile in use.
+    fn profile_buttons(&self, shades: &Shades, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let rename = button("profile-rename", "Rename", shades)
+            .aria_label("Rename the profile in use")
+            .debug_selector(|| "profile-rename".into())
+            .on_click(cx.listener(|this, _, window, cx| this.start_renaming(window, cx)));
+        let label = match self.profile_step {
+            ProfileStep::Delete => "Really Delete",
+            ProfileStep::Add | ProfileStep::Rename => "Delete",
+        };
+        let delete = button("profile-delete", label, shades)
+            .aria_label(format!("{label} the profile in use"))
+            .debug_selector(|| "profile-delete".into())
+            .text_color(shades.red)
+            .on_click(cx.listener(|this, _, window, cx| this.delete_profile(window, cx)));
+        div()
+            .flex()
+            .justify_end()
+            .gap(px(6.))
+            .w_full()
+            .child(rename)
+            .child(delete)
+            .into_any_element()
+    }
+
+    fn profile_name_field(&self, shades: &Shades, cx: &mut Context<Self>) -> gpui::AnyElement {
         let keys = cx.listener(|this, event: &KeyDownEvent, window, cx| {
             match event.keystroke.key.as_str() {
-                "enter" => this.add_profile(window, cx),
-                "escape" => this.clear_new_profile(window, cx),
+                "enter" => this.save_profile_name(window, cx),
+                "escape" => this.leave_profile_name(window, cx),
                 _ => return,
             }
             // Escape would close the settings.
@@ -509,18 +597,29 @@ impl SettingsForm {
             .border_color(shades.border)
             .bg(shades.background)
             .on_key_down(keys)
-            .child(div().h(px(18.)).child(self.new_profile.clone()));
-        let add = button("profile-add", "Add", shades)
-            .aria_label("Add the new profile")
+            .child(div().h(px(18.)).child(self.profile_name.clone()));
+        let is_renaming = self.profile_step == ProfileStep::Rename;
+        let (label, help) = match is_renaming {
+            true => ("Save", "Save the new name of the profile"),
+            false => ("Add", "Add the new profile"),
+        };
+        let save = button("profile-add", label, shades)
+            .aria_label(help)
             .debug_selector(|| "profile-add".into())
-            .on_click(cx.listener(|this, _, window, cx| this.add_profile(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.save_profile_name(window, cx)));
+        let cancel = is_renaming.then(|| {
+            button("profile-cancel", "Cancel", shades)
+                .debug_selector(|| "profile-cancel".into())
+                .on_click(cx.listener(|this, _, window, cx| this.leave_profile_name(window, cx)))
+        });
         div()
             .flex()
             .items_center()
             .gap(px(6.))
             .w_full()
             .child(input)
-            .child(add)
+            .children(cancel)
+            .child(save)
             .into_any_element()
     }
 }

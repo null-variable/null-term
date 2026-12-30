@@ -1,13 +1,13 @@
 //! The settings one by one, for a form that edits `config.toml`.
 
 use crate::{
-    Config, ConfigFile, DEFAULT_PROFILE, FILE, ProfileChoice, parse, profile, read, resolve,
+    Config, ConfigFile, DEFAULT_PROFILE, FILE, ProfileChoice, edit, parse, profile, read, resolve,
     save_checked, schema::schema_value, with_value, without_value,
 };
 use serde_json::Value as Json;
 use std::{path::Path, sync::LazyLock};
 use toml::{Table, Value};
-use toml_edit::Array;
+use toml_edit::{Array, Item, Key, TableLike};
 
 /// A value in `config.toml`. Tables with entries of their own, such as hosts, are not among them.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,20 +141,135 @@ pub fn add_profile(
     name: &str,
     check: impl FnOnce(&Config) -> Result<(), String>,
 ) -> Result<Config, String> {
+    let text = read(dir)?;
+    let name = free_name(&parse(&text, FILE)?, name)?;
+    let in_use = parse::<ConfigFile>(&text, FILE)?.appearance.profile;
+    let text = with_value(&text, &["appearance", "profile"], name)?;
+    let path = ["appearance", "profiles", name, "inherits"];
+    save_checked(dir, with_value(&text, &path, in_use)?, check)
+}
+
+fn free_name<'a>(file: &Table, name: &'a str) -> Result<&'a str, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("The profile needs a name".into());
     }
-    let text = read(dir)?;
-    let file: Table = parse(&text, FILE)?;
-    let path = ["appearance", "profiles", name];
-    if name == DEFAULT_PROFILE || at(&file, &path).is_some() {
+    if name == DEFAULT_PROFILE || at(file, &["appearance", "profiles", name]).is_some() {
         return Err(format!("There already is a profile \"{name}\""));
     }
-    let in_use = parse::<ConfigFile>(&text, FILE)?.appearance.profile;
-    let text = with_value(&text, &["appearance", "profile"], name)?;
-    let text = with_value(&text, &[&path[..], &["inherits"]].concat(), in_use)?;
+    Ok(name)
+}
+
+/// Renames the profile in use, also where other profiles and rules name it.
+pub fn rename_profile(
+    dir: &Path,
+    name: &str,
+    check: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<Config, String> {
+    let text = read(dir)?;
+    let name = free_name(&parse(&text, FILE)?, name)?;
+    let old = in_use_but_default(&text)?;
+    let text = edit(&text, |file| {
+        let appearance = file.get_mut("appearance");
+        let Some(appearance) = appearance.and_then(Item::as_table_like_mut) else {
+            return Ok(());
+        };
+        rename(appearance.get_mut("profile"), &old, name);
+        let profiles = appearance.get_mut("profiles");
+        if let Some(profiles) = profiles.and_then(Item::as_table_like_mut) {
+            rename_key(profiles, &old, name);
+            for (_, profile) in profiles.iter_mut() {
+                rename_parent(profile, &old, name);
+            }
+        }
+        let rules: Vec<&mut dyn TableLike> = match appearance.get_mut("rules") {
+            Some(Item::ArrayOfTables(rules)) => rules.iter_mut().map(|rule| rule as _).collect(),
+            Some(Item::Value(toml_edit::Value::Array(rules))) => rules
+                .iter_mut()
+                .filter_map(|rule| Some(rule.as_inline_table_mut()? as _))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for profile in rules.into_iter().filter_map(|rule| rule.get_mut("profile")) {
+            rename_parent(profile, &old, name);
+            rename(Some(profile), &old, name);
+        }
+        Ok(())
+    })?;
     save_checked(dir, text, check)
+}
+
+/// Deletes the profile in use, and uses the one it inherits from.
+pub fn remove_profile(
+    dir: &Path,
+    check: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<Config, String> {
+    let text = read(dir)?;
+    let old = in_use_but_default(&text)?;
+    let file: Table = parse(&text, FILE)?;
+    let names_it = |value: &Value| value.as_str() == Some(&old);
+    let inherits_it = |profile: &Value| profile.get("inherits").is_some_and(names_it);
+    let profiles = at(&file, &["appearance", "profiles"]).and_then(Value::as_table);
+    let mut profiles = profiles.into_iter().flatten();
+    if let Some((heir, _)) = profiles.find(|(_, profile)| inherits_it(profile)) {
+        return Err(format!("The profile \"{heir}\" inherits from \"{old}\""));
+    }
+    let rules = at(&file, &["appearance", "rules"]).and_then(Value::as_array);
+    let mut used = rules
+        .into_iter()
+        .flatten()
+        .filter_map(|it| it.get("profile"));
+    if used.any(|profile| names_it(profile) || inherits_it(profile)) {
+        return Err(format!("A rule uses the profile \"{old}\""));
+    }
+    let path = ["appearance", "profiles", &old];
+    let parent = at(&file, &[&path[..], &["inherits"]].concat()).and_then(Value::as_str);
+    let parent = parent.unwrap_or(DEFAULT_PROFILE);
+    let text = with_value(&text, &["appearance", "profile"], parent)?;
+    save_checked(dir, without_value(&text, &path)?, check)
+}
+
+/// `default` always exists, even without a table in the file.
+fn in_use_but_default(text: &str) -> Result<String, String> {
+    let name = parse::<ConfigFile>(text, FILE)?.appearance.profile;
+    match name == DEFAULT_PROFILE {
+        true => Err(format!("The profile \"{name}\" always stays")),
+        false => Ok(name),
+    }
+}
+
+fn rename_parent(profile: &mut Item, old: &str, new: &str) {
+    let profile = profile.as_table_like_mut();
+    rename(profile.and_then(|it| it.get_mut("inherits")), old, new);
+}
+
+fn rename(item: Option<&mut Item>, old: &str, new: &str) {
+    let value = item.and_then(Item::as_value_mut);
+    if let Some(value) = value.filter(|value| value.as_str() == Some(old)) {
+        let decor = value.decor().clone();
+        *value = new.into();
+        *value.decor_mut() = decor;
+    }
+}
+
+/// Puts all entries back one by one, since a new one goes to the end.
+fn rename_key(table: &mut dyn TableLike, old: &str, new: &str) {
+    let keys: Vec<Key> = table
+        .iter()
+        .filter_map(|(key, _)| table.key(key).cloned())
+        .collect();
+    for key in keys {
+        let Some(item) = table.remove(key.get()) else {
+            continue;
+        };
+        let key = match key.get() == old {
+            true => Key::new(new)
+                .with_leaf_decor(key.leaf_decor().clone())
+                .with_dotted_decor(key.dotted_decor().clone()),
+            false => key,
+        };
+        table.entry_format(&key).or_insert(item);
+    }
 }
 
 /// Takes the setting out of the file, so that the default or the inherited value applies.
@@ -388,6 +503,112 @@ mod tests {
             }
             assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), text);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_renamed_profile_keeps_its_place_and_whoever_names_it() {
+        let dir = env::temp_dir().join(format!("nt-form-rename-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = |_: &Config| Ok(());
+        for before in [
+            r#"# top
+[appearance]
+profile = "work" # in use
+
+# about work
+[appearance.profiles.work]
+font.size = 20 # big
+[appearance.profiles.work.window]
+padding = [3, 3]
+# about home
+[appearance.profiles.home]
+inherits = "work"
+
+[[appearance.rules]]
+when.focused = true
+profile = "work"
+[[appearance.rules]]
+when.focused = false
+profile = { inherits = "work", font.size = 9 }
+"#,
+            r#"# top
+appearance.profile = "work"
+# about work
+appearance.profiles.work.font.size = 20
+appearance.profiles.work.window.padding = [3, 3]
+# about home
+appearance.profiles.home.inherits = "work" # why
+appearance.rules = [{ when.focused = true, profile = "work" }]
+"#,
+            r#"[appearance]
+profile = "work"
+profiles = { work = { font = { size = 20 } }, home = { inherits = "work" } }
+"#,
+        ] {
+            fs::write(dir.join(FILE), before).unwrap();
+            let old = load(&dir).unwrap();
+            let new = rename_profile(&dir, " my job ", ok).unwrap();
+            assert_eq!(new.dark.font.size, old.dark.font.size);
+            let after = fs::read_to_string(dir.join(FILE)).unwrap();
+            let expected = before
+                .replace("\"work\"", "\"my job\"")
+                .replace("profiles.work", "profiles.\"my job\"")
+                .replace("{ work =", "{ \"my job\" =");
+            assert_eq!(after, expected);
+            for wrong in ["", "default", "home", "my job"] {
+                assert!(rename_profile(&dir, wrong, ok).is_err(), "{wrong:?}");
+            }
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), after);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_goes_unless_something_needs_it() {
+        let dir = env::temp_dir().join(format!("nt-form-remove-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = |_: &Config| Ok(());
+        let base = r#"[appearance]
+profile = "work"
+# stays
+[appearance.profiles.base]
+font.size = 20
+[appearance.profiles.work]
+inherits = "base"
+font.size = 30
+[appearance.profiles.work.window]
+padding = [3, 3]
+"#;
+        for (more, problem) in [
+            (
+                "[appearance.profiles.home]\ninherits = \"work\"\n",
+                "\"home\" inherits",
+            ),
+            (
+                "[[appearance.rules]]\nwhen.focused = true\nprofile = \"work\"\n",
+                "A rule",
+            ),
+            (
+                "[[appearance.rules]]\nwhen.focused = true\nprofile.inherits = \"work\"\n",
+                "A rule",
+            ),
+        ] {
+            let text = format!("{base}{more}");
+            fs::write(dir.join(FILE), &text).unwrap();
+            let error = remove_profile(&dir, ok).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), text);
+        }
+        fs::write(dir.join(FILE), base).unwrap();
+        assert_eq!(remove_profile(&dir, ok).unwrap().dark.font.size, 20.);
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("work") && text.contains("# stays"), "{text}");
+        remove_profile(&dir, ok).unwrap();
+        assert_eq!(find(&dir, "appearance", "profile").text, "default");
+        // That one always exists.
+        assert!(remove_profile(&dir, ok).is_err());
+        assert!(rename_profile(&dir, "mine", ok).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 

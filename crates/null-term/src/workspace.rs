@@ -6004,7 +6004,35 @@ exec cat
         assert!(cx.debug_bounds("setting-problem").is_none());
         assert!(saved().contains("profile = \"work\""), "{}", saved());
         assert_eq!(size(cx), 20.);
+        // Escape keeps the name.
+        click("profile-rename", cx);
+        cx.simulate_input("shop");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-screen").is_some());
+        assert!(saved().contains("profile = \"work\""), "{}", saved());
+        click("profile-rename", cx);
+        assert!(cx.debug_bounds("profile-delete").is_none());
+        cx.simulate_input("shop");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(saved().contains("profile = \"workshop\""), "{}", saved());
+        // Another profile takes the question back.
+        click("profile-delete", cx);
         click("setting-appearance.profile-default", cx);
+        assert!(cx.debug_bounds("profile-rename").is_none());
+        assert!(cx.debug_bounds("profile-delete").is_none());
+        click("setting-appearance.profile-workshop", cx);
+        click("profile-delete", cx);
+        assert!(saved().contains("workshop"), "{}", saved());
+        click("profile-delete", cx);
+        assert!(!saved().contains("workshop"), "{}", saved());
+        assert!(cx.debug_bounds("setting-problem").is_none());
+        assert!(
+            cx.debug_bounds("setting-appearance.profile-workshop")
+                .is_none()
+        );
+        assert_eq!(size(cx), 20.);
         click("page-Font", cx);
 
         // A mistake stays on the page until it is fixed.
