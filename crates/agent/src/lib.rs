@@ -2,6 +2,8 @@
 
 pub mod diff;
 mod guess;
+pub mod history;
+pub mod log;
 mod report;
 mod rules;
 pub mod worktree;

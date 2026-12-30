@@ -3,6 +3,8 @@
 
 mod review;
 
+pub use review::{diff_counts, diff_line, plural};
+
 use self::review::Review;
 use crate::{
     chats::{self, Chats},

@@ -32,7 +32,7 @@ const NAMED_KEYS: [&str; 15] = [
 ];
 
 /// The actions in the command palette, by name, with their titles.
-const COMMANDS: [(&str, &str); 57] = [
+const COMMANDS: [(&str, &str); 60] = [
     ("window::new", "Window: New"),
     ("tab::new", "Tab: New"),
     ("tab::new_with_shell", "Tab: New with Another Shell"),
@@ -97,7 +97,10 @@ const COMMANDS: [(&str, &str); 57] = [
     ("agent::send", "Agent: Send Selection or Last Command"),
     ("sidebar::toggle", "Sidebar: Toggle"),
     ("files::toggle", "File Panel: Toggle"),
+    ("changes::toggle", "Changes Panel: Toggle"),
+    ("commits::toggle", "Commits Panel: Toggle"),
     ("agent::toggle", "Agent Panel: Toggle"),
+    ("usage::toggle", "Agent Usage Panel: Toggle"),
     ("settings::open", "Settings: Open"),
     ("settings::open_file", "Settings: Open config.toml"),
     ("app::about", "App: About null-term"),
@@ -200,7 +203,10 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "agent::send" => Box::new(SendToAgent),
         "sidebar::toggle" => Box::new(ToggleSidebar),
         "files::toggle" => Box::new(ToggleFilePanel),
+        "changes::toggle" => Box::new(ToggleChanges),
+        "commits::toggle" => Box::new(ToggleCommits),
         "agent::toggle" => Box::new(ToggleAgentPanel),
+        "usage::toggle" => Box::new(ToggleUsage),
         "settings::open" => Box::new(OpenSettings),
         "settings::open_file" => Box::new(OpenSettingsFile),
         "window::new" => Box::new(NewWindow),

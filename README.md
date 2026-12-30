@@ -37,6 +37,16 @@ Programs can show pictures in a pane with the [kitty graphics protocol](https://
 
 A right click on a session renames or closes it. `Tab: Rename` in the command palette renames the one in front. Without a name, a session shows the title of its program.
 
+## Changes, commits and agent usage
+
+The sidebar on the right has tabs about the folder of the focused session, if it is on this computer:
+
+- **Changes** lists the files that differ from the last commit, new ones included. A click on a file shows its lines. The list follows along while an agent works.
+- **Commits** lists the newest commits of the branch. A click on one shows what it changed.
+- **Usage** lists the last sessions of Claude Code, Codex and Gajae Code in the folder, with the model and tokens, from the files that these agents keep on your computer. `Resume` goes on with one in a new tab.
+
+null-term only shows these, and does not stage or commit. The command palette has them as `Changes Panel: Toggle`, `Commits Panel: Toggle` and `Agent Usage Panel: Toggle`.
+
 ## Broadcast input
 
 `Pane: Toggle Broadcast Input in Tab` in the command palette sends what you type and paste to every pane of the tab. `Pane: Add to or Remove from Broadcast` chooses single panes instead, and `Pane: Broadcast to Hosts by Tag` those in the tab whose host has a tag that you choose. The panes that take part get a yellow border, and the status bar shows how many there are. Panes on hosts marked `danger = true` stay out, also when you broadcast by tag. Adding one as a single pane asks each time, and it then gets what you type but no pastes.

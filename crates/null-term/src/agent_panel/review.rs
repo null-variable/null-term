@@ -113,9 +113,63 @@ fn feedback(comments: &[(Place, String)]) -> String {
     text
 }
 
-fn plural(count: usize, thing: &str) -> String {
+pub fn plural(count: usize, thing: &str) -> String {
     let end = if count == 1 { "" } else { "s" };
     format!("{count} {thing}{end}")
+}
+
+fn mark(kind: LineKind) -> &'static str {
+    match kind {
+        LineKind::Same | LineKind::Note => " ",
+        LineKind::Added => "+",
+        LineKind::Removed => "−",
+    }
+}
+
+/// How many lines a file gained and lost.
+pub fn diff_counts(file: &FileDiff, shades: &Shades) -> impl Iterator<Item = Div> + use<> {
+    let count = |kind, color| {
+        let count = file.count(kind);
+        (count > 0).then(|| text(11.5, color, format!("{}{count}", mark(kind))).flex_none())
+    };
+    let added = count(LineKind::Added, shades.green);
+    added
+        .into_iter()
+        .chain(count(LineKind::Removed, shades.red))
+}
+
+pub fn diff_line(line: &Line, font: SharedString, shades: &Shades) -> Div {
+    let color = match line.kind {
+        LineKind::Same => shades.muted,
+        LineKind::Added => shades.green,
+        LineKind::Removed => shades.red,
+        LineKind::Note => shades.dim,
+    };
+    let shown: String = line.text.chars().take(MAX_CHARS).collect();
+    let shown = agent::visible(&shown.replace('\t', "    "));
+    let number = line.number.map(|number| number.to_string());
+    let code = div()
+        .flex()
+        .w_full()
+        .gap(px(8.))
+        .px(px(14.))
+        .font_family(font)
+        .text_size(px(12.))
+        .text_color(color)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .w(px(36.))
+                .children(number),
+        )
+        .child(div().flex_none().child(mark(line.kind)))
+        .child(div().flex_1().min_w_0().child(shown));
+    match line.kind {
+        LineKind::Added | LineKind::Removed => code.bg(color.opacity(0.1)),
+        _ => code,
+    }
 }
 
 impl AgentPanel {
@@ -336,10 +390,6 @@ impl AgentPanel {
             None => return div().into_any_element(),
             Some(Row::File(file)) => {
                 let file = &review.files[*file];
-                let count = |kind, mark, color| {
-                    let count = file.count(kind);
-                    (count > 0).then(|| text(11.5, color, format!("{mark}{count}")).flex_none())
-                };
                 return row()
                     .px(px(14.))
                     .pt(px(12.))
@@ -349,8 +399,7 @@ impl AgentPanel {
                             .min_w_0()
                             .truncate(),
                     )
-                    .children(count(LineKind::Added, "+", shades.green))
-                    .children(count(LineKind::Removed, "−", shades.red))
+                    .children(diff_counts(file, &shades))
                     .into_any_element();
             }
             Some(Row::Line(file, line)) => (&review.files[*file].lines[*line], None),
@@ -359,19 +408,9 @@ impl AgentPanel {
                 (&place.line, Some(agent::visible(&label)))
             }
         };
-        let (mark, color) = match line.kind {
-            LineKind::Same => (" ", shades.muted),
-            LineKind::Added => ("+", shades.green),
-            LineKind::Removed => ("−", shades.red),
-            LineKind::Note => (" ", shades.dim),
-        };
         let place = review.place(index);
-        let is_changed = matches!(line.kind, LineKind::Added | LineKind::Removed);
         let is_selected = place.is_some() && place == review.selected;
         let can_comment = place.is_some();
-        let shown: String = line.text.chars().take(MAX_CHARS).collect();
-        let shown = agent::visible(&shown.replace('\t', "    "));
-        let number = line.number.map(|number| number.to_string());
         let comment = place.and_then(|place| review.comment(&place).map(str::to_owned));
         let comment = comment.map(|comment| {
             div()
@@ -384,28 +423,7 @@ impl AgentPanel {
                 .bg(shades.background)
                 .child(comment)
         });
-        let code = div()
-            .flex()
-            .gap(px(8.))
-            .px(px(14.))
-            .font_family(font)
-            .text_size(px(12.))
-            .text_color(color)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .w(px(36.))
-                    .children(number),
-            )
-            .child(div().flex_none().child(mark))
-            .child(div().flex_1().min_w_0().child(shown));
-        let code = if is_changed {
-            code.bg(color.opacity(0.1))
-        } else {
-            code
-        };
+        let code = diff_line(line, font, &shades);
         let code = if is_selected {
             code.bg(shades.accent.opacity(0.25))
         } else {
@@ -425,7 +443,7 @@ impl AgentPanel {
             return row.into_any_element();
         }
         row.role(Role::Button)
-            .aria_label(format!("{mark} {}", line.text))
+            .aria_label(format!("{} {}", mark(line.kind), line.text))
             .aria_selected(is_selected)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.select_line(index, window, cx)))

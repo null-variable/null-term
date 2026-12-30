@@ -2,14 +2,16 @@
 
 use super::{
     Connect, ConnectNode, Lookup, OpenSettings, PaneView, Panel, SendToAgent, ToggleAgentPanel,
-    ToggleBroadcast, ToggleFilePanel, ToggleForward, TogglePalette, ToggleRecording, ToggleSidebar,
-    Workspace, status_menu::Menu,
+    ToggleBroadcast, ToggleChanges, ToggleCommits, ToggleFilePanel, ToggleForward, TogglePalette,
+    ToggleRecording, ToggleSidebar, ToggleUsage, Workspace, status_menu::Menu,
 };
 use crate::{
     chrome::{RADIUS, SIDE_ITEM, Shades, aside, badge, button, dot, section, side_item, text},
     file_panel::folder_panel,
     palette::{matches, shortcut},
-    settings, teleport,
+    settings,
+    source_panel::SourceView,
+    teleport,
 };
 use config::HostKind;
 use gpui::{
@@ -36,6 +38,9 @@ impl Workspace {
         // Closes the panel that is open.
         let toggle: Box<dyn Action> = match self.panel {
             Some(Panel::Agent) => Box::new(ToggleAgentPanel),
+            Some(Panel::Source(SourceView::Changes)) => Box::new(ToggleChanges),
+            Some(Panel::Source(SourceView::Commits)) => Box::new(ToggleCommits),
+            Some(Panel::Source(SourceView::Usage)) => Box::new(ToggleUsage),
             _ => Box::new(ToggleFilePanel),
         };
         let raised = shades.raised;
@@ -98,6 +103,7 @@ impl Workspace {
                 folder_panel(self.folder.as_ref(), self.no_folder(), shades, cx).into_any_element()
             }
             (Panel::Agent, _) => self.agent_panel.clone().into_any_element(),
+            (Panel::Source(_), _) => self.source_panel.clone().into_any_element(),
         };
         let tab = |id: &'static str, label: &'static str, panel| {
             let is_open = open == panel;
@@ -111,7 +117,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .h_full()
-                .px(px(10.))
+                .px(px(8.))
                 .border_b_2()
                 .border_color(if is_open {
                     accent
@@ -140,7 +146,22 @@ impl Workspace {
                         .border_b_1()
                         .border_color(shades.border)
                         .child(tab("panel-files", "Files", Panel::Files))
-                        .child(tab("panel-agent", "Agent", Panel::Agent)),
+                        .child(tab(
+                            "panel-changes",
+                            "Changes",
+                            Panel::Source(SourceView::Changes),
+                        ))
+                        .child(tab(
+                            "panel-commits",
+                            "Commits",
+                            Panel::Source(SourceView::Commits),
+                        ))
+                        .child(tab("panel-agent", "Agent", Panel::Agent))
+                        .child(tab(
+                            "panel-usage",
+                            "Usage",
+                            Panel::Source(SourceView::Usage),
+                        )),
                 )
                 .child(panel),
         )

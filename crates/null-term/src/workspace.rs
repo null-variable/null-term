@@ -25,6 +25,7 @@ use crate::{
     settings_screen::{OpenSettingsPage, Page, settings_screen},
     shells::{self, Shell},
     sidebar::{self, Sidebar},
+    source_panel::{ResumeSession, SourcePanel, SourceView},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     teleport::{self, ServiceKind, Teleport},
     theme_editor::ThemeEditor,
@@ -91,7 +92,10 @@ actions!(
         SendToAgent,
         ToggleSidebar,
         ToggleFilePanel,
+        ToggleChanges,
+        ToggleCommits,
         ToggleAgentPanel,
+        ToggleUsage,
         OpenSettings,
         OpenSettingsFile,
         OpenHelp,
@@ -305,6 +309,7 @@ pub struct Workspace {
     sidebar: Sidebar,
     panel: Option<Panel>,
     agent_panel: Entity<AgentPanel>,
+    source_panel: Entity<SourcePanel>,
     settings: Option<OpenSettingsScreen>,
     /// For the sidebar, read again when the settings change.
     hosts: Vec<Host>,
@@ -333,6 +338,7 @@ pub struct Workspace {
 enum Panel {
     Files,
     Agent,
+    Source(SourceView),
 }
 
 /// Has panes of a tab get what is typed into one of them.
@@ -440,6 +446,16 @@ impl Workspace {
                 .unwrap_or(true)
         });
         let has_room = window.viewport_size().width >= px(ROOM_FOR_PANEL);
+        let source_panel = cx.new(|_| SourcePanel::new());
+        cx.subscribe_in(
+            &source_panel,
+            window,
+            |this, _, session: &ResumeSession, window, cx| {
+                this.run_in(Some(session.dir.clone()), &session.command, window, cx)
+                    .detach();
+            },
+        )
+        .detach();
         let agent_panel = cx.new(|cx| AgentPanel::new(client.clone(), cx));
         cx.subscribe_in(
             &agent_panel,
@@ -489,6 +505,7 @@ impl Workspace {
             sidebar: sidebar::last(cx),
             panel: (has_room && id != QUICK_WINDOW).then_some(Panel::Files),
             agent_panel,
+            source_panel,
             settings: None,
             hosts: settings::hosts(cx),
             host_search,
@@ -1137,6 +1154,8 @@ impl Workspace {
                     // The panel said that it is loading.
                     cx.notify();
                 }
+                this.source_panel
+                    .update(cx, |panel, cx| panel.set_root(agent_root.clone(), cx));
                 this.agent_panel
                     .update(cx, |panel, cx| panel.set_root(agent_root, has_told, cx));
                 if this.branch != branch || this.folder != folder || this.repos != repos {
@@ -1360,14 +1379,26 @@ impl Workspace {
         if panel != Some(Panel::Agent) {
             self.agent_panel.update(cx, |_, cx| cx.emit(LeavePanel));
         }
+        self.show_source(cx);
         self.ftp = None;
         self.find_folder(cx);
         cx.notify();
     }
 
+    /// Has the panel for the source know whether it is in view.
+    fn show_source(&mut self, cx: &mut Context<Self>) {
+        let view = match self.panel {
+            Some(Panel::Source(view)) => Some(view),
+            _ => None,
+        };
+        self.source_panel
+            .update(cx, |panel, cx| panel.show(view, cx));
+    }
+
     /// Shows the files of an FTP server, which has no terminal.
     fn open_ftp(&mut self, to: &Host, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = Some(Panel::Files);
+        self.show_source(cx);
         self.ftp = Some((to.clone(), self.focused_pane()));
         self.find_folder(cx);
         if let Some(files) = self.remote_files.get(&to.name).cloned() {
@@ -3347,6 +3378,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleFilePanel, _, cx| {
                 this.toggle_panel(Panel::Files, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
+                this.toggle_panel(Panel::Source(SourceView::Changes), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCommits, _, cx| {
+                this.toggle_panel(Panel::Source(SourceView::Commits), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleUsage, _, cx| {
+                this.toggle_panel(Panel::Source(SourceView::Usage), cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| {
                 this.toggle_panel(Panel::Agent, cx);
             }))
@@ -3740,6 +3780,103 @@ mod tests {
         assert!(workspace.read_with(cx, |this, _| this.settings.is_some()));
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn the_sidebar_shows_changes_and_commits(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |arguments: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.arg("-C").arg(&dir);
+            git.args(["-c", "user.name=a", "-c", "user.email=a@b"]);
+            git.args(["-c", "commit.gpgsign=false"]).args(arguments);
+            assert!(git.status().unwrap().success());
+        };
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+
+        let (client, mux) = start("source", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let told = format!("printf '\\033]7;file://{}\\007'; exec cat", dir.display());
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/sh".into(), "-c".into(), told]),
+            cwd: None,
+            cwd_from: None,
+            host: None,
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        wait_for(&workspace, cx, &[1, 1], (0, 0));
+        let wait = |name: &'static str, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_none() {
+                assert!(begin.elapsed() < PATIENCE, "no {name}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            wait(name, cx);
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+        });
+        let rows = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| this.source_panel.read(cx).row_count())
+        };
+
+        // A file opens and closes with a click.
+        click("panel-changes", cx);
+        wait("source-file-0", cx);
+        assert_eq!(rows(cx), 1);
+        click("source-file-0", cx);
+        assert_eq!(rows(cx), 4, "the head and two lines");
+        click("source-file-0", cx);
+        assert_eq!(rows(cx), 1);
+
+        // An agent makes changes without the shell telling.
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        let begin = Instant::now();
+        while rows(cx) != 2 {
+            assert!(begin.elapsed() < PATIENCE, "the new file is missing");
+            cx.executor().advance_clock(Duration::from_secs(60));
+            thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+
+        click("panel-commits", cx);
+        click("source-commit-0", cx);
+        wait("source-file-0", cx);
+        click("source-back", cx);
+        wait("source-commit-0", cx);
+
+        click("panel-usage", cx);
+        wait("source-note", cx);
+        // The button in the title bar closes whatever is open.
+        click("toggle-panel", cx);
+        assert!(cx.debug_bounds("source-panel").is_none());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

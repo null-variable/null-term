@@ -96,6 +96,8 @@ pub(crate) fn git(
         .arg(dir)
         .args(arguments)
         .stdin(Stdio::null())
+        // Reading must not get in the way of what the user or an agent does with git.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         // They would lead to another repository than that of `dir`.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")

@@ -9,6 +9,7 @@ publish.workspace = true
 base64.workspace = true
 regex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [lints]

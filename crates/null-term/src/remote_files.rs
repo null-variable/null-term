@@ -1985,7 +1985,7 @@ fn parent(path: &str) -> Option<&str> {
 }
 
 /// How long ago, short enough for a column.
-fn age(secs: u64) -> String {
+pub fn age(secs: u64) -> String {
     const DAY: u64 = 24 * 60 * 60;
     match secs {
         0..60 => "now".into(),

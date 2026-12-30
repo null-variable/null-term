@@ -45,6 +45,29 @@ fn note(text: impl Into<String>) -> Line {
     }
 }
 
+/// The user's settings could change the format.
+const FORMAT: [&str; 8] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--submodule=short",
+    "--unified=3",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+const PLAIN_PATHS: [&str; 2] = ["-c", "core.quotePath=false"];
+
+/// What a commit changed. For a merge, that is what it brought into the branch.
+pub fn of_commit(root: &Path, id: &str) -> io::Result<Vec<FileDiff>> {
+    let show = ["show", "--format=", "-m", "--first-parent"];
+    let options = PLAIN_PATHS.into_iter().chain(show).chain(FORMAT);
+    Ok(parse(&git(
+        root,
+        options.chain(["--end-of-options", id, "--"]),
+    )?))
+}
+
 /// All changes around `root` since the last commit, new files included.
 pub fn changes(root: &Path) -> io::Result<Vec<FileDiff>> {
     let has_commit = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
@@ -53,22 +76,8 @@ pub fn changes(root: &Path) -> io::Result<Vec<FileDiff>> {
         true => "HEAD".to_owned(),
         false => git(root, ["hash-object", "-t", "tree", "--stdin"])?,
     };
-    // The user's settings could change the format.
-    let options = [
-        "-c",
-        "core.quotePath=false",
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--submodule=short",
-        "--unified=3",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        base.trim(),
-        "--",
-    ];
+    let options = PLAIN_PATHS.into_iter().chain(["diff"]).chain(FORMAT);
+    let options = options.chain([base.trim(), "--"]);
     let mut files = parse(&git(root, options)?);
     let top = git(root, ["rev-parse", "--show-toplevel"])?;
     let top = Path::new(top.trim_end_matches(['\r', '\n']));
