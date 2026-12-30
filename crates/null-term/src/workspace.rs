@@ -1,16 +1,19 @@
 //! The window's content: the active tab's panes, with the bars and panels around them.
 
 mod bars;
+mod files;
 mod repos;
 mod session_menu;
 mod status_menu;
 
 pub use bars::short_path;
+pub use files::after_files;
 
 use crate::{
     agent_panel::{AgentPanel, LeavePanel, ResumeInTerminal},
     chrome::{RADIUS, Shades, button, card, main_button, text},
     file_panel::{Folder, read_folder},
+    file_view::Source as FileSource,
     host_form::{HostForm, HostFormEvent},
     mcp, notifications,
     palette::{Palette, PaletteEvent},
@@ -310,6 +313,7 @@ pub struct Workspace {
     panel: Option<Panel>,
     agent_panel: Entity<AgentPanel>,
     source_panel: Entity<SourcePanel>,
+    files: files::Files,
     settings: Option<OpenSettingsScreen>,
     /// For the sidebar, read again when the settings change.
     hosts: Vec<Host>,
@@ -456,6 +460,14 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &source_panel,
+            window,
+            |this, _, source: &FileSource, window, cx| {
+                this.open_file(source.clone(), window, cx);
+            },
+        )
+        .detach();
         let agent_panel = cx.new(|cx| AgentPanel::new(client.clone(), cx));
         cx.subscribe_in(
             &agent_panel,
@@ -506,6 +518,7 @@ impl Workspace {
             panel: (has_room && id != QUICK_WINDOW).then_some(Panel::Files),
             agent_panel,
             source_panel,
+            files: files::Files::default(),
             settings: None,
             hosts: settings::hosts(cx),
             host_search,
@@ -692,6 +705,7 @@ impl Workspace {
     pub fn reveal(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let found = self.tabs.focus(pane);
         if found {
+            self.leave_file(cx);
             self.show_active(window, cx);
             window.activate_window();
         }
@@ -758,6 +772,7 @@ impl Workspace {
             && self.tabs.focus(pane)
         {
             self.opening = None;
+            self.leave_file(cx);
         }
         self.show_active(window, cx);
     }
@@ -773,6 +788,7 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(client, pane, window, cx));
         // Clicking a pane focuses it without going through `show_active`.
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, window, cx| {
+            this.leave_file(cx);
             this.tabs.focus(pane);
             this.find_folder(cx);
             this.apply_looks(cx);
@@ -1090,13 +1106,17 @@ impl Workspace {
                     pane.attention = false;
                 }
             }
-            if let Some(pane) = self.panes.get(&tab.focused) {
+            if self.files.shown().is_some() {
+                self.focus_file(window, cx);
+            } else if let Some(pane) = self.panes.get(&tab.focused) {
                 let focus = pane.view.focus_handle(cx);
                 // The palette, the settings or the pane's find bar may have the keyboard.
                 if !self.is_covered() && !focus.contains_focused(window, cx) {
                     window.focus(&focus, cx);
                 }
             }
+        } else if self.files.shown().is_some() {
+            self.focus_file(window, cx);
         } else if !self.is_covered() {
             window.focus(&self.no_tabs, cx);
         }
@@ -2163,6 +2183,16 @@ impl Workspace {
     /// Closes the panes instead, after which the mux's layout closes the window. The last window
     /// leaves them running if the settings say so.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.files.has_edited(cx) {
+            let this = cx.weak_entity();
+            self.ask_about_files(window, cx, move |window, cx| {
+                let closes = this.update(cx, |this, cx| this.should_close(window, cx));
+                if closes.unwrap_or(true) {
+                    window.remove_window();
+                }
+            });
+            return false;
+        }
         let tabs = self.tabs.list().iter();
         let panes: Vec<_> = tabs.flat_map(|tab| tab.layout.panes()).collect();
         if self.disconnected || panes.is_empty() {
@@ -2284,6 +2314,7 @@ impl Workspace {
             .and_then(|tab| neighbour(&tab.layout, tab.focused, side));
         if let Some(pane) = next {
             self.tabs.focus(pane);
+            self.leave_file(cx);
             self.show_active(window, cx);
         }
     }
@@ -2316,11 +2347,13 @@ impl Workspace {
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.activate(index);
+        self.leave_file(cx);
         self.show_active(window, cx);
     }
 
     fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.cycle(step);
+        self.leave_file(cx);
         self.show_active(window, cx);
     }
 
@@ -3185,6 +3218,7 @@ impl Render for Workspace {
             .children(panes)
             .children(grips)
             .children(self.tabs.active().is_none().then(|| self.no_tabs(&shades)));
+        let center = self.center(panes, &shades, cx);
         let disconnected = "Lost the connection to the mux. Restart null-term to continue.";
         let notices = [
             settings::problem(cx),
@@ -3259,7 +3293,9 @@ impl Render for Workspace {
                 this.log_in_to_teleport(Some(&cluster.0), window, cx);
             }))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
-                if let Some(tab) = this.tabs.active() {
+                if let Some(file) = this.files.shown() {
+                    this.close_file(file.clone(), window, cx);
+                } else if let Some(tab) = this.tabs.active() {
                     this.close(vec![tab.focused], window, cx);
                 }
             }))
@@ -3398,7 +3434,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .children(sidebar)
-                    .child(panes)
+                    .child(center)
                     .children(right_sidebar),
             )
             .children(notices.into_iter().flatten().chain(problems).map(|notice| {
@@ -3564,6 +3600,7 @@ mod tests {
         let state = attach(&client).unwrap();
         cx.update(|cx| {
             terminal_view::init(cx);
+            crate::file_view::init(cx);
             keymap::init(cx);
             notifications::init(client.clone(), cx);
             windows::open(client.clone(), state, events, cx);
@@ -3847,9 +3884,9 @@ mod tests {
         click("panel-changes", cx);
         wait("source-file-0", cx);
         assert_eq!(rows(cx), 1);
-        click("source-file-0", cx);
+        click("source-fold-0", cx);
         assert_eq!(rows(cx), 4, "the head and two lines");
-        click("source-file-0", cx);
+        click("source-fold-0", cx);
         assert_eq!(rows(cx), 1);
 
         // An agent makes changes without the shell telling.
@@ -3873,6 +3910,169 @@ mod tests {
         // The button in the title bar closes whatever is open.
         click("toggle-panel", cx);
         assert!(cx.debug_bounds("source-panel").is_none());
+
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn files_open_in_place_of_the_terminals(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nt-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let git = |arguments: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.arg("-C").arg(&dir);
+            git.args(["-c", "user.name=a", "-c", "user.email=a@b"]);
+            git.args(["-c", "commit.gpgsign=false"]).args(arguments);
+            assert!(git.status().unwrap().success());
+        };
+        let path = dir.join("a.txt");
+        let on_disk = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "one\n").unwrap();
+        image::RgbaImage::new(2, 2).save(dir.join("b.png")).unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+
+        let (client, mux) = start("files", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let id = workspace.read_with(cx, |this, _| this.id);
+        let told = format!("printf '\\033]7;file://{}\\007'; exec cat", dir.display());
+        let request = Request::SpawnPane {
+            target: SpawnTarget::NewTab { window: Some(id) },
+            cmd: Some(vec!["/bin/sh".into(), "-c".into(), told]),
+            cwd: None,
+            cwd_from: None,
+            host: None,
+            env: Vec::new(),
+            size: INITIAL_SIZE,
+        };
+        let Ok(Response::Pane(pane)) = client.call(request) else {
+            panic!("no pane");
+        };
+        wait_for(&workspace, cx, &[1, 1], (0, 0));
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            let begin = Instant::now();
+            cx.run_until_parked();
+            while cx.debug_bounds(name).is_none() {
+                assert!(begin.elapsed() < PATIENCE, "no {name}");
+                thread::sleep(Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, cx| {
+                let file = this.files.shown()?.read(cx);
+                Some((file.content(cx), file.is_edited()))
+            })
+        };
+        let text = |text: &str, is_edited| Some((("text", text.to_owned()), is_edited));
+        let terminal_has_focus = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |this, window, cx| {
+                let view = &this.panes[&pane].view;
+                view.focus_handle(cx).contains_focused(window, cx)
+            })
+        };
+        let save = key("cmd-s", "ctrl-s");
+        let close = key("cmd-w", "ctrl-shift-w");
+        workspace.update_in(cx, |this, window, cx| {
+            this.tabs.focus(pane);
+            this.show_active(window, cx);
+        });
+
+        // Typing goes to the file, not to the terminal behind it.
+        click("local-file-a.txt", cx);
+        assert_eq!(shown(cx), text("one\n", false));
+        assert!(!terminal_has_focus(cx));
+        cx.simulate_input("x");
+        assert_eq!(shown(cx), text("xone\n", true));
+        assert_eq!(on_disk(), "one\n");
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert_eq!(on_disk(), "xone\n");
+        assert_eq!(shown(cx), text("xone\n", false));
+
+        // What others write shows up, unless something is not saved.
+        std::fs::write(&path, "two\n").unwrap();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), text("two\n", false));
+        cx.simulate_keystrokes(key("cmd-a", "ctrl-a"));
+        cx.simulate_input("mine");
+        std::fs::write(&path, "three\n").unwrap();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), text("mine", true));
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-problem").is_some());
+        assert_eq!(on_disk(), "three\n");
+        click("file-replace", cx);
+        assert_eq!(on_disk(), "mine");
+        assert!(cx.debug_bounds("file-problem").is_none());
+
+        // The terminals come back with their tab.
+        click("file-tab-0", cx);
+        assert_eq!(shown(cx), None);
+        assert!(terminal_has_focus(cx));
+        click("file-tab-1", cx);
+        assert_eq!(shown(cx), text("mine", false));
+
+        // Closing asks about what is not saved.
+        cx.simulate_input("y");
+        cx.simulate_keystrokes(close);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(shown(cx).is_some_and(|(_, is_edited)| is_edited));
+        cx.simulate_keystrokes(close);
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None);
+        assert!(cx.debug_bounds("file-tabs").is_none());
+        assert!(terminal_has_focus(cx));
+        assert_eq!(on_disk(), "mine");
+
+        // Quitting asks as well.
+        click("local-file-a.txt", cx);
+        cx.simulate_input("z");
+        let has_quit = std::rc::Rc::new(std::cell::Cell::new(false));
+        for (answer, quits) in [("Cancel", false), ("Don't Save", true)] {
+            let quit = has_quit.clone();
+            cx.update(|_, cx| after_files(cx, move |_| quit.set(true)));
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(has_quit.get(), quits);
+        }
+
+        click("local-file-b.png", cx);
+        let kind = |cx: &mut VisualTestContext| shown(cx).map(|((kind, _), _)| kind);
+        assert_eq!(kind(cx), Some("picture"));
+        cx.simulate_keystrokes(close);
+        cx.run_until_parked();
+
+        // Changes are read-only, and lead to the file.
+        click("panel-changes", cx);
+        click("source-file-0", cx);
+        assert_eq!(kind(cx), Some("changes"));
+        cx.simulate_input("q");
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert_eq!(on_disk(), "mine");
+        assert_eq!(kind(cx), Some("changes"));
+        click("file-open", cx);
+        assert_eq!(shown(cx), text("mine", false));
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

@@ -98,6 +98,52 @@ pub fn changes(root: &Path) -> io::Result<Vec<FileDiff>> {
     Ok(files)
 }
 
+/// The diff of one file as git writes it: what the commit changed, or else what changed since the
+/// last one. `path` is from the root of the repository. Empty if nothing changed.
+pub fn patch(root: &Path, commit: Option<&str>, path: &str) -> io::Result<String> {
+    let file = format!(":(top,literal){path}");
+    let options = PLAIN_PATHS.into_iter();
+    if let Some(id) = commit {
+        let show = ["show", "--format=", "-m", "--first-parent"];
+        let options = options.chain(show).chain(FORMAT);
+        return git(root, options.chain(["--end-of-options", id, "--", &file]));
+    }
+    let is_known = !git(root, ["ls-files", "--cached", "-z", "--", &file])?.is_empty();
+    let has_commit = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+    let base = match has_commit {
+        true => "HEAD".to_owned(),
+        false => git(root, ["hash-object", "-t", "tree", "--stdin"])?,
+    };
+    let options = options.chain(["diff"]).chain(FORMAT);
+    let diff = git(root, options.chain([base.trim(), "--", &file]))?;
+    if is_known || !diff.is_empty() {
+        return Ok(diff);
+    }
+    // Git leaves out files that it does not know yet.
+    let top = git(root, ["rev-parse", "--show-toplevel"])?;
+    let top = Path::new(top.trim_end_matches(['\r', '\n']));
+    let lines = new_file(&top.join(path), MAX_LINES);
+    let added: Vec<_> = lines
+        .iter()
+        .filter(|line| line.kind == LineKind::Added)
+        .collect();
+    if added.is_empty() {
+        let reason = lines.iter().map(|line| line.text.as_str()).next_back();
+        return Err(io::Error::other(reason.unwrap_or_default().to_owned()));
+    }
+    let mut diff = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n\
+         @@ -0,0 +1,{} @@\n",
+        added.len()
+    );
+    for line in added {
+        diff.push('+');
+        diff.push_str(&line.text);
+        diff.push('\n');
+    }
+    Ok(diff)
+}
+
 fn new_file(path: &Path, limit: usize) -> Vec<Line> {
     // Follows no links, and reading a pipe may never end.
     let bytes = match fs::symlink_metadata(path) {
@@ -275,6 +321,19 @@ mod tests {
         assert!(files[0].lines.contains(&line(LineKind::Added, 2, "2")));
         assert_eq!(files[1].count(LineKind::Added), 2);
         assert_eq!(files[2].lines, [note("New binary file")]);
+
+        // One at a time, from any directory of the repository.
+        let one = |path: &str| patch(&dir.join("sub"), None, path);
+        let old = parse(&one("old").unwrap());
+        assert_eq!(old, files[..1]);
+        let new = parse(&one("sub/new").unwrap());
+        assert_eq!(paths(&new), ["sub/new"]);
+        assert_eq!(new[0].count(LineKind::Added), 2);
+        assert_eq!(one("sub/raw").unwrap_err().to_string(), "New binary file");
+        assert_eq!(one(".gitignore").unwrap(), "");
+        let first = patch(&dir, Some("HEAD"), "old").unwrap();
+        assert_eq!(paths(&parse(&first)), ["old"]);
+        assert_eq!(parse(&first)[0].count(LineKind::Added), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 }

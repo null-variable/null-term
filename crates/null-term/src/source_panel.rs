@@ -5,6 +5,7 @@ use crate::{
     agent_panel::{diff_counts, diff_line, plural},
     chrome::{Shades, button, panel_header, right_panel, text},
     file_panel::WIDTH,
+    file_view::Source,
     remote_files::age,
 };
 use agent::{
@@ -82,6 +83,7 @@ enum Loaded {
 }
 
 impl EventEmitter<ResumeSession> for SourcePanel {}
+impl EventEmitter<Source> for SourcePanel {}
 
 /// Runs git and reads files. The error is one to show.
 fn read(
@@ -367,17 +369,36 @@ impl SourcePanel {
                 let file = &files.files[*file];
                 let is_open = files.open.contains(&file.path);
                 let path = file.path.clone();
+                let folded = path.clone();
+                let fold = text(11., shades.muted, if is_open { "▾" } else { "▸" })
+                    .id(("source-fold", index))
+                    .role(Role::Button)
+                    .aria_label("Show Lines Here")
+                    .aria_expanded(is_open)
+                    .debug_selector(move || format!("source-fold-{index}"))
+                    .flex_none()
+                    .px(px(3.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_file(&folded, cx);
+                        cx.stop_propagation();
+                    }));
                 block("source-file", path.clone())
                     .role(Role::Button)
-                    .aria_expanded(is_open)
                     .cursor_pointer()
                     .child(
                         line()
-                            .child(text(11., shades.muted, if is_open { "▾" } else { "▸" }))
+                            .child(fold)
                             .child(first(&path))
                             .children(diff_counts(file, &shades)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(&path, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(root) = this.root.clone() else {
+                            return;
+                        };
+                        let commit = this.commit.as_ref().map(|(commit, _)| commit.id.clone());
+                        let path = path.clone();
+                        cx.emit(Source::Changes { root, commit, path });
+                    }))
                     .into_any_element()
             }
             Some(Row::Line(file, line)) => {

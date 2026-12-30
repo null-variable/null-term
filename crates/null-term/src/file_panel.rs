@@ -2,6 +2,7 @@
 
 use crate::{
     chrome::{Shades, right_panel, text},
+    file_view::Source,
     workspace::{Workspace, short_path},
 };
 use gpui::{
@@ -80,8 +81,8 @@ pub fn size_text(bytes: u64) -> String {
     format!("{size:.1} {}", UNITS[unit])
 }
 
-/// The files around the focused pane. A click opens a directory here, and shows a file in the file
-/// manager. `no_folder` is what to say without one.
+/// The files around the focused pane. A click opens a directory here, and a file in
+/// place of the terminals. `no_folder` is what to say without one.
 pub fn folder_panel(
     folder: Option<&Folder>,
     no_folder: &str,
@@ -94,6 +95,10 @@ pub fn folder_panel(
             .id(("local-file", index))
             .role(Role::Button)
             .aria_label(name.clone())
+            .debug_selector({
+                let name = name.clone();
+                move || format!("local-file-{name}")
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -127,11 +132,11 @@ pub fn folder_panel(
         let size = file.size.map(size_text).unwrap_or_default();
         rows.push(
             row(index + 1, icon, file.name.clone(), size, color).on_click(cx.listener(
-                move |this, _, _, cx| {
+                move |this, _, window, cx| {
                     if is_folder {
                         this.browse(path.clone(), cx);
                     } else {
-                        cx.reveal_path(&path);
+                        this.open_file(Source::File(path.clone()), window, cx);
                     }
                 },
             )),

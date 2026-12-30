@@ -119,6 +119,7 @@ pub fn init(cx: &mut App) {
 /// Replaces every binding.
 pub fn apply(keys: Vec<KeyBinding>, cx: &mut App) {
     cx.clear_key_bindings();
+    cx.bind_keys(crate::file_view::keys(cx));
     cx.bind_keys(keys);
     // They show the keys.
     menus::set(cx);

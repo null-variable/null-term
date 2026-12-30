@@ -37,11 +37,17 @@ Programs can show pictures in a pane with the [kitty graphics protocol](https://
 
 A right click on a session renames or closes it. `Tab: Rename` in the command palette renames the one in front. Without a name, a session shows the title of its program.
 
+## Files
+
+A click on a file of this computer in the file panel opens it in a tab above the terminals; `Terminal` there, or a click on a session, brings the terminals back. Text can be edited, and `Cmd+S` (`Ctrl+S` on Linux and Windows) saves it. If another program changed the file in the meantime, null-term asks before it overwrites it. Closing the tab, the window or the app asks about files that are not saved. Pictures are shown as such. For other files, and text over 5 MB, there is a button that opens them in another app.
+
+Files opened from Changes and Commits show only the parts that changed and cannot be edited. `Side by Side` puts the old lines next to the new ones, and `Open File` opens the file itself.
+
 ## Changes, commits and agent usage
 
 The sidebar on the right has tabs about the folder of the focused session, if it is on this computer:
 
-- **Changes** lists the files that differ from the last commit, new ones included. A click on a file shows its lines. The list follows along while an agent works.
+- **Changes** lists the files that differ from the last commit, new ones included. A click on a file opens what changed in it, and the arrow next to it shows the lines in the list. The list follows along while an agent works.
 - **Commits** lists the newest commits of the branch. A click on one shows what it changed.
 - **Usage** lists the last sessions of Claude Code, Codex and Gajae Code in the folder, with the model and tokens, from the files that these agents keep on your computer. `Resume` goes on with one in a new tab.
 

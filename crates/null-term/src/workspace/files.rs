@@ -1,0 +1,293 @@
+//! The files that are open in place of the terminals, with a tab for each.
+
+use super::Workspace;
+use crate::{
+    chrome::{SIDE_ITEM, Shades, text},
+    file_view::{FileView, OpenFile, Source},
+};
+use gpui::{
+    AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, PromptLevel, Role, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
+
+#[derive(Default)]
+pub(super) struct Files {
+    open: Vec<Entity<FileView>>,
+    /// `None` while the terminals are in view.
+    shown: Option<Entity<FileView>>,
+}
+
+impl Files {
+    pub fn shown(&self) -> Option<&Entity<FileView>> {
+        self.shown.as_ref()
+    }
+
+    pub fn has_edited(&self, cx: &App) -> bool {
+        self.open.iter().any(|file| file.read(cx).is_edited())
+    }
+}
+
+/// Goes on once the user agreed to lose what is not saved in any window.
+pub fn after_files(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    // The window that this comes from can only be read once it is done.
+    cx.defer(move |cx| {
+        let windows = cx.windows().into_iter();
+        let mut windows = windows.filter_map(|window| window.downcast::<Workspace>());
+        let edited = windows.find(|window| {
+            window
+                .read(cx)
+                .is_ok_and(|workspace| workspace.files.has_edited(cx))
+        });
+        let Some(window) = edited else {
+            return then(cx);
+        };
+        let _ = window.update(cx, |workspace, window, cx| {
+            window.activate_window();
+            workspace.ask_about_files(window, cx, |_, cx| after_files(cx, then));
+        });
+    });
+}
+
+impl Workspace {
+    pub fn open_file(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        let mut open = self.files.open.iter();
+        let file = open.find(|file| file.read(cx).source == source).cloned();
+        let file = file.unwrap_or_else(|| {
+            let file = cx.new(|cx| FileView::new(source, window, cx));
+            cx.observe(&file, |_, _, cx| cx.notify()).detach();
+            cx.subscribe_in(&file, window, |this, _, open: &OpenFile, window, cx| {
+                this.open_file(Source::File(open.0.clone()), window, cx);
+            })
+            .detach();
+            self.files.open.push(file.clone());
+            file
+        });
+        self.show_file(Some(file), cx);
+        self.show_active(window, cx);
+    }
+
+    fn show_file(&mut self, file: Option<Entity<FileView>>, cx: &mut Context<Self>) {
+        self.files.shown = file;
+        for file in &self.files.open {
+            let is_shown = self.files.shown.as_ref() == Some(file);
+            file.update(cx, |file, _| file.is_shown = is_shown);
+        }
+        cx.notify();
+    }
+
+    /// Brings the terminals back in view.
+    pub(super) fn leave_file(&mut self, cx: &mut Context<Self>) {
+        if self.files.shown.is_some() {
+            self.show_file(None, cx);
+        }
+    }
+
+    pub(super) fn focus_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = &self.files.shown
+            && !self.is_covered()
+            && !file.read(cx).has_focus(window, cx)
+        {
+            window.focus(&file.focus_handle(cx), cx);
+        }
+    }
+
+    fn forget_file(
+        &mut self,
+        file: &Entity<FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.files.open.iter().position(|open| open == file) else {
+            return;
+        };
+        self.files.open.remove(index);
+        file.update(cx, |file, cx| file.forget_picture(cx));
+        if self.files.shown.as_ref() == Some(file) {
+            let next = self.files.open.get(index).or(self.files.open.last());
+            self.show_file(next.cloned(), cx);
+        }
+        self.show_active(window, cx);
+    }
+
+    /// Asks first if something is not saved.
+    pub(super) fn close_file(
+        &mut self,
+        file: Entity<FileView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !file.read(cx).is_edited() {
+            self.forget_file(&file, window, cx);
+            return;
+        }
+        if self.asking {
+            return;
+        }
+        self.asking = true;
+        let title = format!("Save the changes to {}?", file.read(cx).source.name());
+        let answers = ["Save", "Don't Save", "Cancel"];
+        let detail = "They are lost if you don't save them.";
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(detail), &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, _| this.asking = false);
+            let is_done = match answer {
+                Ok(0) => {
+                    let saving = file.update(cx, |file, cx| file.save(false, cx));
+                    // If it fails, the file tells why.
+                    saving.await
+                }
+                answer => answer == Ok(1),
+            };
+            if is_done {
+                let _ = this.update_in(cx, |this, window, cx| this.forget_file(&file, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Goes on if the user agrees to lose what is not saved in this window.
+    pub(super) fn ask_about_files(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        if self.asking {
+            return;
+        }
+        self.asking = true;
+        let edited = self.files.open.iter().map(|file| file.read(cx));
+        let names = edited.filter(|file| file.is_edited());
+        let names: Vec<_> = names.map(|file| file.source.name()).collect();
+        let title = "Some files are not saved. Close them anyway?";
+        let detail = names.join("\n");
+        let answers = ["Don't Save", "Cancel"];
+        let answer = window.prompt(PromptLevel::Warning, title, Some(&detail), &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let is_agreed = answer == Ok(0);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                if !is_agreed {
+                    return;
+                }
+                let edited = this.files.open.iter();
+                let edited = edited.filter(|file| file.read(cx).is_edited()).cloned();
+                for file in edited.collect::<Vec<_>>() {
+                    this.forget_file(&file, window, cx);
+                }
+            });
+            if is_agreed {
+                let _ = cx.update(then);
+            }
+        })
+        .detach();
+    }
+
+    /// The terminals or the open file, and the tabs to choose between them.
+    pub(super) fn center(
+        &self,
+        terminals: Div,
+        shades: &Shades,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.files.open.is_empty() {
+            return terminals.into_any_element();
+        }
+        let tab = |id: usize, name: String, is_shown: bool| {
+            let raised = shades.raised;
+            let color = match is_shown {
+                true => shades.foreground,
+                false => shades.muted,
+            };
+            div()
+                .id(("file-tab", id))
+                .group(SIDE_ITEM)
+                .role(Role::Tab)
+                .aria_label(name.clone())
+                .aria_selected(is_shown)
+                .debug_selector(move || format!("file-tab-{id}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h_full()
+                .px(px(12.))
+                .border_r_1()
+                .border_color(shades.border)
+                .cursor_pointer()
+                .when(is_shown, |tab| tab.bg(shades.background))
+                .hover(move |tab| tab.bg(raised))
+                .child(text(12., color, name).max_w(px(200.)).truncate())
+        };
+        let shown = self.files.shown.as_ref();
+        let first = tab(0, "Terminal".into(), shown.is_none()).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.leave_file(cx);
+                this.show_active(window, cx);
+            },
+        ));
+        let files = self.files.open.iter().enumerate().map(|(index, file)| {
+            let view = file.read(cx);
+            let is_shown = shown == Some(file);
+            let (opened, closed) = (file.clone(), file.clone());
+            let accent = shades.accent;
+            let close = text(12.5, shades.muted, "×")
+                .id(("close-file", index))
+                .role(Role::Button)
+                .aria_label("Close File")
+                .debug_selector(move || format!("close-file-{}", index + 1))
+                .hover(move |close| close.text_color(accent))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_file(closed.clone(), window, cx);
+                    cx.stop_propagation();
+                }));
+            let kind = match &view.source {
+                Source::File(_) => "",
+                Source::Changes { .. } => " (changes)",
+            };
+            let name = format!("{}{kind}", view.source.name());
+            tab(index + 1, name, is_shown)
+                .children(
+                    view.is_edited()
+                        .then(|| crate::chrome::dot(shades.accent).flex_none()),
+                )
+                .child(close)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_file(Some(opened.clone()), cx);
+                    this.show_active(window, cx);
+                }))
+        });
+        let tabs = div()
+            .id("file-tabs")
+            .role(Role::TabList)
+            .debug_selector(|| "file-tabs".into())
+            .flex()
+            .flex_none()
+            .h(px(34.))
+            .overflow_x_scroll()
+            .bg(shades.bar)
+            .border_b_1()
+            .border_color(shades.border)
+            .child(first)
+            .children(files);
+        let content = match shown {
+            Some(file) => div()
+                .flex_1()
+                .min_h_0()
+                .child(file.clone())
+                .into_any_element(),
+            None => terminals.min_h_0().into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(tabs)
+            .child(content)
+            .into_any_element()
+    }
+}

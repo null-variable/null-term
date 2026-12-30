@@ -95,6 +95,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         cx.set_restart_path(path);
     }
     terminal_view::init(cx);
+    crate::file_view::init(cx);
     keymap::init(cx);
     notifications::init(client.clone(), cx);
     match ipc::socket_path() {
@@ -120,18 +121,24 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     }
     send_colors(client.clone(), cx);
     cx.on_action(|_: &Quit, cx| {
-        if settings::keeps_sessions(cx) {
-            quick::order(Order::Leave, cx);
-        } else {
-            cx.quit();
-        }
+        crate::workspace::after_files(cx, |cx| {
+            if settings::keeps_sessions(cx) {
+                quick::order(Order::Leave, cx);
+            } else {
+                cx.quit();
+            }
+        });
     });
     cx.on_action(|_: &QuitAll, cx| {
-        cx.set_global(EndingSessions);
-        cx.quit();
+        crate::workspace::after_files(cx, |cx| {
+            cx.set_global(EndingSessions);
+            cx.quit();
+        });
     });
     cx.on_action(|_: &CheckForUpdates, cx| update::check(cx));
-    cx.on_action(|_: &Restart, cx| quick::order(Order::Restart, cx));
+    cx.on_action(|_: &Restart, cx| {
+        crate::workspace::after_files(cx, |cx| quick::order(Order::Restart, cx));
+    });
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && !quick::has_tabs(cx) {
             cx.quit();

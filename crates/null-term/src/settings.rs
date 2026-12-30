@@ -409,6 +409,7 @@ pub fn apply(cx: &mut App) {
     let config = &cx.global_mut::<Settings>().config;
     let appearance = if dark { &config.dark } else { &config.light };
     terminal_view::set_appearance(appearance.clone(), cx);
+    crate::file_view::apply_theme(cx);
 }
 
 fn is_dark(cx: &App) -> bool {

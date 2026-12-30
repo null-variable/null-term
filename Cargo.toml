@@ -34,6 +34,7 @@ gethostname = "1"
 getrandom = "0.4"
 glob = "0.3.4"
 gpui = "=0.3.0"
+gpui-component = { version = "=1.2.0", features = ["syntect"] }
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 interprocess = "2.4"
