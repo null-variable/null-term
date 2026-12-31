@@ -157,7 +157,7 @@ The quick terminal is a window at an edge of the screen that Option+Space (Alt+S
 | `/`, then `n` | Find, find next |
 | `q` | Quit |
 
-With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after you quit or close the last window, and are there again at the next start. Until then, an icon in the menu bar or tray opens null-term again or ends the sessions. `App: Quit and End All Sessions` in the command palette ends them too. After a restart of the computer, the same tabs and splits open with new shells in the same directories, below the output from before. Programs and remote sessions are not started again. The output is saved to disk for this, readable only by you; `restore_scrollback = false` leaves it out.
+null-term asks before you close a tab or window, or quit, if that would end a running program. With `keep_alive = true` under `[mux]` in `config.toml`, sessions go on after you quit or close the last window, and are there again at the next start. Until then, an icon in the menu bar or tray opens null-term again or ends the sessions. `App: Quit and End All Sessions` in the command palette ends them too. After a restart of the computer, the same tabs and splits open with new shells in the same directories, below the output from before. Programs and remote sessions are not started again. The output is saved to disk for this, readable only by you; `restore_scrollback = false` leaves it out.
 
 `Tab: New with Another Shell` in the command palette lists the shells of the computer. On Windows, these include the Linux distributions of WSL. New tabs there run PowerShell 7 if it is installed, or else Windows PowerShell, unless `shell` under `[terminal]` in `config.toml` names another program.
 

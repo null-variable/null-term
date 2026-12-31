@@ -1,12 +1,14 @@
 //! The window's content: the active tab's panes, with the bars and panels around them.
 
 mod bars;
+mod closing;
 mod files;
 mod repos;
 mod session_menu;
 mod status_menu;
 
 pub use bars::short_path;
+pub use closing::after_programs;
 pub use files::after_files;
 
 use crate::{
@@ -2991,8 +2993,9 @@ impl Workspace {
                     } else {
                         "Restart to Update"
                     };
-                    button("update-restart", label)
-                        .on_click(|_, _, cx| quick::order(Order::Restart, cx))
+                    button("update-restart", label).on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::gui::Restart), cx);
+                    })
                 }
                 (None, None) => {
                     button("update-retry", "Try Again").on_click(cx.listener(|this, _, _, cx| {
@@ -3622,6 +3625,7 @@ mod tests {
             crate::file_view::init(cx);
             keymap::init(cx);
             notifications::init(client.clone(), cx);
+            crate::gui::handle_quitting(&client, cx);
             windows::open(client.clone(), state, events, cx);
         });
         (client, mux)
@@ -4147,6 +4151,55 @@ mod tests {
         // The close button ends the window's programs, which the mux then reports.
         assert!(!in_second.simulate_close());
         wait_for_windows(cx, 0);
+        client.call(Request::Shutdown).unwrap();
+        mux.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn quitting_asks_while_a_program_runs(cx: &mut TestAppContext) {
+        let (client, mux) = start("quit-asks", cx);
+        let window = wait_for_windows(cx, 1)[0];
+        let (workspace, mut cx) = enter(window, cx);
+        let cx = &mut cx;
+        wait_for(&workspace, cx, &[1], (0, 0));
+        let pane = workspace.read_with(cx, |this, _| this.focused_pane().unwrap());
+        let has_quit = std::rc::Rc::new(std::cell::Cell::new(false));
+        let quit = |cx: &mut VisualTestContext| {
+            let quit = has_quit.clone();
+            cx.update(|_, cx| after_programs(&client, "Quit", cx, move |_| quit.set(true)));
+            let start = Instant::now();
+            while !has_quit.get() && !cx.has_pending_prompt() {
+                assert!(start.elapsed() < PATIENCE, "nothing happened");
+                cx.run_until_parked();
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // A shell that is still starting can count as busy, so only the text tells. The quotes keep
+        // the echoed command from matching.
+        let data = b"/bin/sh -c 'echo rea\"\"dy; exec cat'\r".to_vec();
+        client.call(Request::Input { pane, data }).unwrap();
+        wait_for_text(&client, pane, "ready", cx);
+        for (answer, quits) in [("Cancel", false), ("Quit", true)] {
+            quit(cx);
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(has_quit.get(), quits);
+        }
+
+        // A waiting shell is nothing to ask about.
+        has_quit.set(false);
+        let data = vec![3];
+        client.call(Request::Input { pane, data }).unwrap();
+        let start = Instant::now();
+        while client.call(Request::CheckShutdown).is_err() {
+            assert!(start.elapsed() < PATIENCE, "the shell is still busy");
+            thread::sleep(Duration::from_millis(10));
+        }
+        quit(cx);
+        assert!(has_quit.get() && !cx.has_pending_prompt());
+
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();
     }

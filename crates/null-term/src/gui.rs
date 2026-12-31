@@ -3,7 +3,7 @@ use crate::{
     quick::{self, Order},
     recent, remote, settings, sidebar, teleport, update,
     windows::{self, Events, State},
-    workspace::spawn_shell,
+    workspace::{after_files, after_programs, spawn_shell},
 };
 use anyhow::{Context, Result, bail};
 use futures::channel::{mpsc, oneshot};
@@ -120,25 +120,8 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
         settings::init(dir, configure, cx);
     }
     send_colors(client.clone(), cx);
-    cx.on_action(|_: &Quit, cx| {
-        crate::workspace::after_files(cx, |cx| {
-            if settings::keeps_sessions(cx) {
-                quick::order(Order::Leave, cx);
-            } else {
-                cx.quit();
-            }
-        });
-    });
-    cx.on_action(|_: &QuitAll, cx| {
-        crate::workspace::after_files(cx, |cx| {
-            cx.set_global(EndingSessions);
-            cx.quit();
-        });
-    });
+    handle_quitting(&client, cx);
     cx.on_action(|_: &CheckForUpdates, cx| update::check(cx));
-    cx.on_action(|_: &Restart, cx| {
-        crate::workspace::after_files(cx, |cx| quick::order(Order::Restart, cx));
-    });
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && !quick::has_tabs(cx) {
             cx.quit();
@@ -184,6 +167,43 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     quick::init(cx);
     update::init(cx);
     teleport::init(cx);
+}
+
+/// Quits or restarts when asked to, once the user agreed to what gets lost.
+pub fn handle_quitting(client: &Arc<Client>, cx: &mut App) {
+    let quitting = client.clone();
+    cx.on_action(move |_: &Quit, cx| {
+        let client = quitting.clone();
+        after_files(cx, move |cx| {
+            if settings::keeps_sessions(cx) {
+                quick::order(Order::Leave, cx);
+            } else {
+                after_programs(&client, "Quit", cx, |cx| cx.quit());
+            }
+        });
+    });
+    let quitting = client.clone();
+    cx.on_action(move |_: &QuitAll, cx| {
+        let client = quitting.clone();
+        after_files(cx, move |cx| {
+            after_programs(&client, "Quit", cx, |cx| {
+                cx.set_global(EndingSessions);
+                cx.quit();
+            });
+        });
+    });
+    let restarting = client.clone();
+    cx.on_action(move |_: &Restart, cx| {
+        let client = restarting.clone();
+        after_files(cx, move |cx| {
+            let restart = |cx: &mut App| quick::order(Order::Restart, cx);
+            if update::ends_sessions(cx) {
+                after_programs(&client, "Restart", cx, restart);
+            } else {
+                restart(cx);
+            }
+        });
+    });
 }
 
 /// Tells the mux the colors of the theme, now and whenever they change. Panes that look different

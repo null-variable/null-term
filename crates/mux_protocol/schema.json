@@ -1,5 +1,5 @@
 {
-  "protocol": 68,
+  "protocol": 69,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -901,6 +901,11 @@
             "description": "Asks the mux to close this connection. There is no response.",
             "type": "string",
             "const": "Detach"
+          },
+          {
+            "description": "Fails with `MuxError::Busy` if `Shutdown` would end more than waiting shells.",
+            "type": "string",
+            "const": "CheckShutdown"
           },
           {
             "description": "Ends every session, unless another GUI is still attached. A client that just disconnects\nleaves the mux running for a grace period.",

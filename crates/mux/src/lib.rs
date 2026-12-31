@@ -122,6 +122,11 @@ impl Default for Settings {
 }
 
 impl State {
+    fn has_other_gui(&self, client: u64) -> bool {
+        let mut clients = self.clients.iter();
+        clients.any(|(id, other)| *id != client && other.role == ClientRole::Gui)
+    }
+
     fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
@@ -987,13 +992,24 @@ impl Mux {
             Request::Handoff { program } => Err(io_error(self.hand_off(&program))),
             #[cfg(not(unix))]
             Request::Handoff { .. } => Err(io_error("sessions cannot move to another program")),
+            Request::CheckShutdown => {
+                let panes: Vec<_> = {
+                    let state = self.state.lock().unwrap();
+                    if state.has_other_gui(client) {
+                        return Ok(Response::Ok);
+                    }
+                    state.panes.values().cloned().collect()
+                };
+                if panes.iter().any(|pane| pane.is_busy()) {
+                    return Err(MuxError::Busy {
+                        reason: "a program is still running".into(),
+                    });
+                }
+                Ok(Response::Ok)
+            }
             Request::Shutdown => {
                 let mut state = self.state.lock().unwrap();
-                let other_gui = state
-                    .clients
-                    .iter()
-                    .any(|(id, other)| *id != client && other.role == ClientRole::Gui);
-                if !other_gui {
+                if !state.has_other_gui(client) {
                     state.stopping = true;
                     self.changed.notify_all();
                 }

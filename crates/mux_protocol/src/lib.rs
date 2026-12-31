@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 68;
-pub const MIN_PROTOCOL: u16 = 68;
+pub const PROTOCOL: u16 = 69;
+pub const MIN_PROTOCOL: u16 = 69;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -225,6 +225,8 @@ pub enum Request {
     },
     /// Asks the mux to close this connection. There is no response.
     Detach,
+    /// Fails with `MuxError::Busy` if `Shutdown` would end more than waiting shells.
+    CheckShutdown,
     /// Ends every session, unless another GUI is still attached. A client that just disconnects
     /// leaves the mux running for a grace period.
     Shutdown,

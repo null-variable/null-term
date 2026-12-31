@@ -438,6 +438,11 @@ fn only_a_waiting_shell_closes_without_force() {
     input("/bin/sh -c 'echo rea\"\"dy; exec cat'\r");
     wait_for_text(&client, shell, "ready");
     assert_eq!(close(&[shell]), Err(true));
+    assert!(client.call(Request::CheckShutdown).is_err());
+    // Another GUI would keep the sessions.
+    let (other, _other_events) = attach(&socket);
+    client.call(Request::CheckShutdown).unwrap();
+    drop(other);
 
     let program = spawn(&client, &["/bin/cat"]);
     input("\x04");
