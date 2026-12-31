@@ -4817,6 +4817,7 @@ dependencies = [
  "ipc",
  "jiff 1.1.1",
  "keyring",
+ "libloading",
  "mux",
  "mux_protocol",
  "notify",
@@ -4841,6 +4842,7 @@ dependencies = [
  "tray-icon",
  "updater",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-registry",
  "windows-sys 0.61.2",
 ]

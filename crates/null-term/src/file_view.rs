@@ -1,11 +1,10 @@
 //! A file in place of the terminals: text to edit, what changed in it, or a picture.
 
-#[cfg(target_os = "macos")]
-use crate::video_view::{Player, VideoView};
 use crate::{
     chrome::{Shades, button, main_button, text},
     pdf_view::{self, PdfView},
     remote_files::{RemoteFiles, Sent},
+    video_view::{Player, VideoView},
 };
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -277,7 +276,6 @@ enum Content {
     Changes(Entity<DiffState>),
     Picture(Arc<Image>),
     Pdf(Entity<PdfView>),
-    #[cfg(target_os = "macos")]
     Video(Entity<VideoView>),
     Note(SharedString),
 }
@@ -315,7 +313,6 @@ impl Focusable for FileView {
         match &self.content {
             Content::Text(editor) if !self.is_preview => editor.focus_handle(cx),
             Content::Changes(diff) => diff.focus_handle(cx),
-            #[cfg(target_os = "macos")]
             Content::Video(video) => video.focus_handle(cx),
             _ => self.focus.clone(),
         }
@@ -453,7 +450,6 @@ impl FileView {
             Content::Text(editor) => ("text", editor.read(cx).value().to_string()),
             Content::Changes(_) => ("changes", String::new()),
             Content::Picture(_) => ("picture", String::new()),
-            #[cfg(target_os = "macos")]
             Content::Video(_) => ("video", String::new()),
             Content::Pdf(pdf) => ("pdf", pdf.read(cx).drawn().to_string()),
             Content::Note(note) => ("note", note.to_string()),
@@ -543,14 +539,10 @@ impl FileView {
                 .detach();
                 Content::Loading
             }
-            #[cfg(target_os = "macos")]
             (Loaded::Video(_), _) => match Player::new(&name) {
                 Some(player) => Content::Video(cx.new(|cx| VideoView::new(player, cx))),
-                None => Content::Note("This video cannot be shown.".into()),
+                None => Content::Note("This system has no player for videos.".into()),
             },
-            // shortcut: only macOS has a player that comes with the system and that GPUI can show.
-            #[cfg(not(target_os = "macos"))]
-            (Loaded::Video(_), _) => Content::Note("Videos play in another app.".into()),
             (Loaded::Other(reason), _) => Content::Note(reason.clone().into()),
         };
         self.loaded = Some(loaded);
@@ -654,13 +646,12 @@ impl FileView {
     }
 
     /// A video goes on only while it is in view.
-    pub fn set_shown(&mut self, is_shown: bool, _cx: &mut Context<Self>) {
+    pub fn set_shown(&mut self, is_shown: bool, cx: &mut Context<Self>) {
         self.is_shown = is_shown;
-        #[cfg(target_os = "macos")]
         if let Content::Video(video) = &self.content
             && !is_shown
         {
-            video.update(_cx, |video, cx| video.pause(cx));
+            video.update(cx, |video, cx| video.pause(cx));
         }
     }
 
@@ -671,6 +662,9 @@ impl FileView {
         }
         if let Content::Pdf(pdf) = &self.content {
             pdf.update(cx, |pdf, cx| pdf.forget(cx));
+        }
+        if let Content::Video(video) = &self.content {
+            video.update(cx, |video, cx| video.forget(cx));
         }
     }
 
@@ -867,7 +861,6 @@ impl FileView {
                 self.markdown(source, cx)
             }
             Content::Pdf(pdf) => pdf.clone().into_any_element(),
-            #[cfg(target_os = "macos")]
             Content::Video(video) => video.clone().into_any_element(),
             Content::Text(editor) => Editor::new(editor)
                 .appearance(false)

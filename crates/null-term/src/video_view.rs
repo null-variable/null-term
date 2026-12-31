@@ -1,146 +1,35 @@
-//! Plays a video with the player of macOS.
+//! Plays a video with the player of the system.
+
+#[cfg(not(target_os = "macos"))]
+mod frame;
+#[cfg_attr(target_os = "macos", path = "video_view/macos.rs")]
+#[cfg_attr(windows, path = "video_view/windows.rs")]
+#[cfg_attr(not(any(target_os = "macos", windows)), path = "video_view/linux.rs")]
+mod player;
 
 use crate::chrome::{Shades, button, text};
+#[cfg(target_os = "macos")]
+use gpui::surface;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
-    surface,
 };
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
-use objc2::{AnyThread, MainThreadMarker, rc::Retained, runtime::AnyObject};
-use objc2_av_foundation::{AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput};
-use objc2_core_foundation::{CFRetained, CFString};
-use objc2_core_media::CMTime;
-use objc2_core_video::{
-    CVPixelBuffer, kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
-    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-};
-use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
-use std::{
-    path::Path,
-    ptr,
-    time::{Duration, Instant},
-};
+pub use player::Player;
+use std::time::{Duration, Instant};
+
+/// What is drawn.
+#[cfg(target_os = "macos")]
+type Picture = player::Picture;
+#[cfg(not(target_os = "macos"))]
+type Picture = std::sync::Arc<gpui::RenderImage>;
 
 /// How long to look for a picture after the place changed. A file may have none.
 const PATIENCE: Duration = Duration::from_secs(3);
-const TIMESCALE: i32 = 600;
-
-/// The part of the player that knows nothing about windows.
-pub struct Player {
-    player: Retained<AVPlayer>,
-    item: Retained<AVPlayerItem>,
-    output: Retained<AVPlayerItemVideoOutput>,
-}
-
-impl Player {
-    /// `None` outside of the main thread, or for a path that is no text.
-    pub fn new(path: &Path) -> Option<Self> {
-        let main = MainThreadMarker::new()?;
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
-        // The only format that GPUI draws.
-        let format = NSNumber::new_u32(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
-        let is_drawable = NSNumber::new_bool(true);
-        // SAFETY: the keys never change, the system lets one stand for the other type, and both
-        // values have the type that their keys ask for.
-        unsafe {
-            let name = |key: &'static CFString| &*ptr::from_ref(key).cast::<NSString>();
-            let keys = [
-                name(kCVPixelBufferPixelFormatTypeKey),
-                name(kCVPixelBufferMetalCompatibilityKey),
-            ];
-            let values: [&AnyObject; 2] = [&format, &is_drawable];
-            let settings = NSDictionary::from_slices(&keys, &values);
-            let output = AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
-                AVPlayerItemVideoOutput::alloc(),
-                Some(&settings),
-            );
-            let item = AVPlayerItem::playerItemWithURL(&url, main);
-            item.addOutput(&output);
-            let player = AVPlayer::playerWithPlayerItem(Some(&item), main);
-            Some(Self {
-                player,
-                item,
-                output,
-            })
-        }
-    }
-
-    /// `None` until the file was read.
-    fn length(&self) -> Option<f64> {
-        // SAFETY: on the main thread, as this type cannot leave it.
-        let length = unsafe { self.item.duration().seconds() };
-        (length.is_finite() && length > 0.).then_some(length)
-    }
-
-    fn place(&self) -> f64 {
-        // SAFETY: as above.
-        let place = unsafe { self.player.currentTime().seconds() };
-        if place.is_finite() { place.max(0.) } else { 0. }
-    }
-
-    fn has_failed(&self) -> bool {
-        // SAFETY: as above.
-        unsafe { self.item.status() == AVPlayerItemStatus::Failed }
-    }
-
-    fn is_playing(&self) -> bool {
-        // SAFETY: as above.
-        unsafe { self.player.rate() != 0. }
-    }
-
-    fn play(&self) {
-        // From the start again if it is over.
-        if self
-            .length()
-            .is_some_and(|length| self.place() >= length - 0.05)
-        {
-            self.go_to(0.);
-        }
-        // SAFETY: as above.
-        unsafe { self.player.play() };
-    }
-
-    fn pause(&self) {
-        // SAFETY: as above.
-        unsafe { self.player.pause() };
-    }
-
-    fn go_to(&self, seconds: f64) {
-        // SAFETY: as above, and the times are valid.
-        unsafe {
-            let near = CMTime::with_seconds(0.1, TIMESCALE);
-            let to = CMTime::with_seconds(seconds, TIMESCALE);
-            self.player
-                .seekToTime_toleranceBefore_toleranceAfter(to, near, near);
-        }
-    }
-
-    /// The picture to show now, if it is another one than the last time.
-    fn picture(&self) -> Option<CFRetained<CVPixelBuffer>> {
-        // SAFETY: as above, and nobody asks for the time through the null pointer.
-        unsafe {
-            let now = self.player.currentTime();
-            let is_new = self.output.hasNewPixelBufferForItemTime(now);
-            let output = &self.output;
-            let picture = is_new.then(|| {
-                output.copyPixelBufferForItemTime_itemTimeForDisplay(now, ptr::null_mut())
-            });
-            picture.flatten().map(Into::into)
-        }
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        // Or its sound could go on for a moment.
-        self.pause();
-    }
-}
 
 pub struct VideoView {
     player: Player,
-    picture: Option<CFRetained<CVPixelBuffer>>,
+    picture: Option<Picture>,
     /// Since when a new picture is missing, although nothing plays.
     waiting: Option<Instant>,
     /// The place in the video, from 0 to 1.
@@ -182,6 +71,29 @@ impl VideoView {
         cx.notify();
     }
 
+    #[cfg(target_os = "macos")]
+    fn show(&mut self, picture: Picture, _: &mut Context<Self>) {
+        self.picture = Some(picture);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show(&mut self, frame: player::Picture, cx: &mut Context<Self>) {
+        let picture = image::RgbaImage::from_raw(frame.width, frame.height, frame.bytes);
+        let Some(picture) = picture else { return };
+        self.forget(cx);
+        let picture = gpui::RenderImage::new(vec![image::Frame::new(picture)]);
+        self.picture = Some(picture.into());
+    }
+
+    /// Call before the view goes away.
+    pub fn forget(&mut self, _cx: &mut gpui::App) {
+        let _picture = self.picture.take();
+        #[cfg(not(target_os = "macos"))]
+        if let Some(picture) = _picture {
+            _cx.drop_image(picture, None);
+        }
+    }
+
     fn toggle(&mut self, cx: &mut Context<Self>) {
         match self.player.is_playing() {
             true => self.player.pause(),
@@ -189,6 +101,19 @@ impl VideoView {
         }
         cx.notify();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn draw(picture: Picture) -> impl IntoElement {
+    surface(picture).size_full()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn draw(picture: Picture) -> impl IntoElement {
+    use gpui::StyledImage;
+    gpui::img(picture)
+        .size_full()
+        .object_fit(gpui::ObjectFit::Contain)
 }
 
 fn clock(seconds: f64) -> String {
@@ -216,12 +141,17 @@ impl Render for VideoView {
             window.request_animation_frame();
         }
         if let Some(picture) = self.player.picture() {
-            self.picture = Some(picture);
+            self.show(picture, cx);
             self.waiting = None;
         }
-        let problem = self.player.has_failed().then(|| {
-            text(12.5, shades.muted, "macOS cannot play this file.")
-                .debug_selector(|| "video-problem".into())
+        let has_failed = self.player.has_failed() || self.picture.is_none() && !is_waiting;
+        let problem = has_failed.then(|| {
+            text(
+                12.5,
+                shades.muted,
+                "The player of this system cannot show this file.",
+            )
+            .debug_selector(|| "video-problem".into())
         });
         let times = format!("{} / {}", clock(place), clock(length.unwrap_or_default()));
         let play = button(
@@ -250,7 +180,7 @@ impl Render for VideoView {
                     .items_center()
                     .justify_center()
                     .children(problem)
-                    .children(self.picture.clone().map(|one| surface(one).size_full())),
+                    .children(self.picture.clone().map(draw)),
             )
             .child(
                 div()
@@ -276,6 +206,60 @@ impl Render for VideoView {
 #[cfg(test)]
 mod tests {
     use super::clock;
+
+    /// The player of macOS only works on the main thread, which tests do not have.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_video_plays_to_its_end() {
+        use super::Player;
+        use std::{
+            path::Path,
+            thread::sleep,
+            time::{Duration, Instant},
+        };
+        // SAFETY: the player below is gone before the thread ends.
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+        }
+        let wait = |what: &str, is_so: &mut dyn FnMut() -> bool| {
+            let begin = Instant::now();
+            while !is_so() {
+                assert!(begin.elapsed() < Duration::from_secs(30), "{what}");
+                sleep(Duration::from_millis(5));
+            }
+        };
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/video_view/sample.mp4");
+        let player = Player::new(&file).expect("the system has a player");
+        let mut picture = None;
+        wait("no first picture", &mut || {
+            assert!(!player.has_failed());
+            picture = player.picture();
+            picture.is_some()
+        });
+        let picture = picture.unwrap();
+        assert_eq!((picture.width, picture.height), (320, 180));
+        let (pixels, rest) = picture.bytes.as_chunks::<4>();
+        assert_eq!((pixels.len(), rest.len()), (320 * 180, 0));
+        assert!(pixels.iter().all(|pixel| pixel[3] == 255), "see-through");
+        assert!(pixels.iter().any(|pixel| pixel != &pixels[0]), "empty");
+        assert!((player.length().unwrap() - 2.).abs() < 0.2);
+        assert!(!player.is_playing());
+
+        player.play();
+        let mut pictures = 0;
+        wait("it does not end", &mut || {
+            pictures += usize::from(player.picture().is_some());
+            !player.is_playing()
+        });
+        assert!(pictures > 5, "{pictures} pictures");
+        player.go_to(1.);
+        wait("it does not move", &mut || {
+            (player.place() - 1.).abs() < 0.2
+        });
+        assert!(!player.has_failed());
+    }
 
     #[test]
     fn times_are_short() {

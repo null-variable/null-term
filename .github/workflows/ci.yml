@@ -48,7 +48,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libfontconfig-dev
+          sudo apt-get install -y libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libfontconfig-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - if: runner.os == 'macOS' && github.event_name == 'push'

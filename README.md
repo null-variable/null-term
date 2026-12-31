@@ -39,7 +39,7 @@ A right click on a session renames or closes it. `Tab: Rename` in the command pa
 
 ## Files
 
-A click on a file of this computer in the file panel opens it in a tab above the terminals; `Terminal` there, or a click on a session, brings the terminals back. Text can be edited, and `Cmd+S` (`Ctrl+S` on Linux and Windows) saves it. If another program changed the file in the meantime, null-term asks before it overwrites it. Closing the tab, the window or the app asks about files that are not saved. Pictures and PDF files are shown as such, and so are videos on macOS, as far as its player knows them. For other files, and text over 5 MB, there is a button that opens them in another app.
+A click on a file of this computer in the file panel opens it in a tab above the terminals; `Terminal` there, or a click on a session, brings the terminals back. Text can be edited, and `Cmd+S` (`Ctrl+S` on Linux and Windows) saves it. If another program changed the file in the meantime, null-term asks before it overwrites it. Closing the tab, the window or the app asks about files that are not saved. Pictures and PDF files are shown as such, and so are videos, as far as the player of the system knows them. On Linux that is GStreamer with its plugins, such as `gstreamer1.0-plugins-good` and `gstreamer1.0-libav` on Debian and Ubuntu. For other files, and text over 5 MB, there is a button that opens them in another app.
 
 `Preview` shows a Markdown file as it is meant to look, with what you typed so far. A click on a link there opens the web page or the file.
 

@@ -58,12 +58,16 @@ raw-window-handle = "0.6"
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 # The version that GPUI uses.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "screenshot"] }
+# Opens GStreamer, which plays videos, where there is one.
+libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # For the taskbar and notifications, whose COM interfaces windows-sys does not have.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation_Collections", "UI_Notifications", "Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation_Collections", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+# The macro of `windows` for COM objects refers to it.
+windows-core = "0.62"
 windows-registry = "0.6"
 
 [build-dependencies]
@@ -82,6 +86,7 @@ maintainer = "null-variable"
 section = "utils"
 license-file = ["../../LICENSE", "0"]
 depends = "$auto, libvulkan1"
+recommends = "gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav"
 assets = [
     ["target/release/null-term", "usr/bin/", "755"],
     ["../../packaging/linux/com.null-variable.null-term.desktop", "usr/share/applications/", "644"],
@@ -102,3 +107,7 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 vulkan-loader = "*"
+
+[package.metadata.generate-rpm.recommends]
+gstreamer1-plugins-base = "*"
+gstreamer1-plugins-good = "*"
