@@ -34,9 +34,10 @@ const PLACES: [&str; 3] = ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"];
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     LoggedOut,
-    /// `proxy` is for logging in again.
+    /// What it has is for logging in again.
     Expired {
         proxy: String,
+        user: Option<String>,
     },
     LoggedIn(Login),
 }
@@ -44,6 +45,8 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Login {
     pub proxy: String,
+    /// The Teleport user, whose name may differ from the one on this computer.
+    pub user: Option<String>,
     pub cluster: String,
     /// The names that the user may log in to nodes with.
     pub logins: Vec<String>,
@@ -175,6 +178,7 @@ pub fn get(cx: &App) -> Teleport {
 pub fn init(cx: &mut App) {
     let (sender, mut wanted) = mpsc::unbounded();
     cx.set_global(Refresh(sender));
+    cx.set_global(AskSignOn(sign_on));
     cx.set_global(Teleport {
         checking: true,
         ..Teleport::default()
@@ -389,11 +393,12 @@ fn parse_status(json: &str, now: Timestamp) -> Result<Status> {
     let text = |key: &str| active[key].as_str().map(str::to_owned).context(UNKNOWN);
     let url = text("profile_url")?;
     let proxy = url.strip_prefix("https://").unwrap_or(&url).to_owned();
+    let user = active["username"].as_str().map(str::to_owned);
     let until: Timestamp = text("valid_until")?.parse().context(UNKNOWN)?;
     // Go writes a time that is not set as the year 1.
     let until = (until.as_second() > 0).then_some(until);
     if until.is_some_and(|until| until <= now) {
-        return Ok(Status::Expired { proxy });
+        return Ok(Status::Expired { proxy, user });
     }
     let logins = active["logins"].as_array().into_iter().flatten();
     let logins = logins
@@ -401,6 +406,7 @@ fn parse_status(json: &str, now: Timestamp) -> Result<Status> {
         .filter(|name| is_word(name));
     Ok(Status::LoggedIn(Login {
         proxy,
+        user,
         cluster: text("cluster")?,
         logins: logins.map(str::to_owned).collect(),
         until,
@@ -506,12 +512,73 @@ fn is_word(name: &str) -> bool {
 }
 
 /// How to log in.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Way {
-    /// As the cluster prefers, which is the website of its single sign-on if it has one.
-    Browser,
-    /// With the password of a Teleport account, also if the cluster has a single sign-on.
-    Terminal,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoginOptions {
+    pub proxy: String,
+    /// The Teleport user. `tsh` takes the name on this computer without one.
+    pub user: Option<String>,
+    /// The name of a single sign-on, or `local` for a password. Without one, the cluster chooses.
+    pub auth: Option<String>,
+    /// A login that has not ended only changes to this one.
+    pub cluster: Option<String>,
+}
+
+/// What a cluster offers for logging in with the browser.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SignOn {
+    /// `tsh` opens the browser unasked.
+    Preferred,
+    /// `tsh` only opens the browser if it gets this name.
+    Named(String),
+    /// Only accounts of Teleport itself, for which `tsh` never opens the browser.
+    Missing,
+}
+
+/// Asks a cluster. Not set in tests, which must not use the network.
+#[derive(Clone, Copy)]
+pub struct AskSignOn(pub fn(&str) -> Result<SignOn>);
+
+impl Global for AskSignOn {}
+
+/// Reads what the login page of the cluster reads.
+fn sign_on(proxy: &str) -> Result<SignOn> {
+    const LIMIT: Duration = Duration::from_secs(10);
+    const MAX_BYTES: u64 = 1024 * 1024;
+    // A port for SSH may follow.
+    let address = proxy.split(',').next().unwrap_or_default();
+    let config = ureq::Agent::config_builder().timeout_global(Some(LIMIT));
+    let agent: ureq::Agent = config.build().into();
+    let mut response = agent
+        .get(format!("https://{address}/web/config.js"))
+        .call()
+        .context("could not reach the cluster")?;
+    let body = response.body_mut().with_config().limit(MAX_BYTES);
+    parse_sign_on(&body.read_to_string()?)
+}
+
+/// The script sets a variable to an object.
+fn parse_sign_on(script: &str) -> Result<SignOn> {
+    const UNKNOWN: &str = "the cluster told something unknown about its login";
+    let object = script.find('{').zip(script.rfind('}'));
+    let object = object.and_then(|(start, end)| script.get(start..=end));
+    let config: Value = serde_json::from_str(object.context(UNKNOWN)?).context(UNKNOWN)?;
+    let auth = &config["auth"];
+    if auth["authType"].as_str().context(UNKNOWN)? != "local" {
+        return Ok(SignOn::Preferred);
+    }
+    let mut providers = auth["providers"].as_array().into_iter().flatten();
+    let name = providers.find_map(|provider| provider["name"].as_str());
+    Ok(name.map_or(SignOn::Missing, |name| SignOn::Named(name.into())))
+}
+
+/// `Ok(None)` if the user typed nothing, and an error if it cannot be a name.
+pub fn clean_user(typed: &str) -> Result<Option<String>> {
+    let user = typed.trim();
+    let is_part = |char: char| char.is_alphanumeric() || "-_.@+".contains(char);
+    if user.starts_with('-') || !user.chars().all(is_part) {
+        bail!("not a name of a Teleport user");
+    }
+    Ok((!user.is_empty()).then(|| user.to_owned()))
 }
 
 /// The proxy in what the user typed, which may be the address of the website.
@@ -523,21 +590,26 @@ pub fn clean_proxy(typed: &str) -> Option<String> {
     (!proxy.is_empty() && proxy.chars().all(is_part)).then(|| proxy.to_owned())
 }
 
-/// What to type into a shell. With a `cluster`, a login that has not ended only changes to that
-/// one.
-pub fn login_input(program: &str, proxy: &str, way: Way, cluster: Option<&str>) -> String {
-    // Only fails for zeros, which neither has.
+/// What to type into a shell.
+pub fn login_input(program: &str, options: &LoginOptions) -> String {
+    // Only fails for zeros, which none has.
     let quote = |text| shlex::try_quote(text).unwrap_or_default().into_owned();
     // PowerShell takes a quoted path for text otherwise.
     let call = if cfg!(windows) { "& " } else { "" };
-    let cluster = cluster.map(|cluster| format!(" {}", quote(cluster)));
-    let cluster = cluster.unwrap_or_default();
-    let auth = match way {
-        Way::Browser => "",
-        Way::Terminal => " --auth=local",
-    };
-    let (program, proxy) = (quote(program), quote(proxy));
-    format!("{call}{program} login --proxy={proxy}{auth}{cluster}\r")
+    let LoginOptions {
+        proxy,
+        user,
+        auth,
+        cluster,
+    } = options;
+    let mut input = format!("{call}{} login --proxy={}", quote(program), quote(proxy));
+    for (name, value) in [(" --user=", user), (" --auth=", auth), (" ", cluster)] {
+        if let Some(value) = value {
+            input.push_str(name);
+            input.push_str(&quote(value));
+        }
+    }
+    input + "\r"
 }
 
 /// What to type into a shell. The user completes it, as only they know the name to log in to the
@@ -690,8 +762,12 @@ mod tests {
         assert_eq!(login.proxy, "tp.example.com:443");
         assert_eq!(login.cluster, "main");
         assert_eq!(login.logins, ["root", "me"]);
-        let proxy = "tp.example.com:443".to_owned();
-        assert_eq!(at("2026-01-02T00:00:00Z"), Status::Expired { proxy });
+        assert_eq!(login.user.as_deref(), Some("me"));
+        let expired = Status::Expired {
+            proxy: login.proxy,
+            user: login.user,
+        };
+        assert_eq!(at("2026-01-02T00:00:00Z"), expired);
 
         let now = Timestamp::now();
         let endless = STATUS.replace("2026-01-02T03:04:05+09:00", "0001-01-01T00:00:00Z");
@@ -769,16 +845,51 @@ mod tests {
     }
 
     #[test]
-    fn logging_in_uses_the_browser_or_the_terminal() {
+    fn logging_in_names_the_user_and_the_way() {
         let call = if cfg!(windows) { "& " } else { "" };
-        let input = |way, cluster| login_input("/bin/tsh", "tp.example.com:443", way, cluster);
         let start = format!("{call}/bin/tsh login --proxy=tp.example.com:443");
-        assert_eq!(input(Way::Browser, None), format!("{start}\r"));
+        let mut options = LoginOptions {
+            proxy: "tp.example.com:443".into(),
+            ..LoginOptions::default()
+        };
+        let input = |options: &LoginOptions| login_input("/bin/tsh", options);
+        assert_eq!(input(&options), format!("{start}\r"));
+        options.user = Some("alice".into());
+        options.auth = Some("local".into());
         assert_eq!(
-            input(Way::Terminal, None),
-            format!("{start} --auth=local\r")
+            input(&options),
+            format!("{start} --user=alice --auth=local\r")
         );
-        assert_eq!(input(Way::Browser, Some("leaf")), format!("{start} leaf\r"));
+        options.auth = None;
+        options.cluster = Some("leaf".into());
+        assert_eq!(input(&options), format!("{start} --user=alice leaf\r"));
+    }
+
+    #[test]
+    fn teleport_users_may_be_addresses() {
+        assert_eq!(clean_user("  ").unwrap(), None);
+        for user in ["alice", "a.b+c@example.com"] {
+            let typed = format!(" {user} ");
+            assert_eq!(clean_user(&typed).unwrap().as_deref(), Some(user));
+        }
+        for wrong in ["-x", "a b", "a;b", "$(a)", "a\nb"] {
+            assert!(clean_user(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn the_cluster_tells_whether_the_browser_can_log_in() {
+        let read = |auth: &str| parse_sign_on(&format!("var GRV_CONFIG = {{\"auth\":{auth}}};"));
+        let local = r#"{"authType":"local","localAuthEnabled":true}"#;
+        assert_eq!(read(local).unwrap(), SignOn::Missing);
+        let both = r#"{"authType":"local","providers":[{"name":"okta","type":"saml"}]}"#;
+        assert_eq!(read(both).unwrap(), SignOn::Named("okta".into()));
+        let github = r#"{"authType":"github","providers":[{"name":"gh"}]}"#;
+        assert_eq!(read(github).unwrap(), SignOn::Preferred);
+        assert!(read("{}").is_err());
+        for unknown in ["", "}{", "<html>"] {
+            assert!(parse_sign_on(unknown).is_err(), "{unknown:?}");
+        }
     }
 
     #[test]

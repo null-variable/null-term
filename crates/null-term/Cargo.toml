@@ -37,6 +37,7 @@ toml_edit.workspace = true
 # Without GTK, which its default needs on Linux.
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 updater.workspace = true
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

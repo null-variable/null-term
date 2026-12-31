@@ -2061,21 +2061,21 @@ impl Workspace {
         if self.has_form() {
             return;
         }
-        let proxy = match teleport::get(cx).status {
-            Some(teleport::Status::LoggedIn(login)) => Some(login.proxy),
-            Some(teleport::Status::Expired { proxy }) => Some(proxy),
-            _ => None,
+        let (proxy, user) = match teleport::get(cx).status {
+            Some(teleport::Status::LoggedIn(login)) => (Some(login.proxy), login.user),
+            Some(teleport::Status::Expired { proxy, user }) => (Some(proxy), user),
+            _ => (None, None),
         };
         let previous = window.focused(cx);
-        let view = cx.new(|cx| TeleportForm::new(proxy, cx));
+        let view = cx.new(|cx| TeleportForm::new(proxy, user, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             let previous = this.teleport_form.take().and_then(|form| form.previous);
             if let Some(previous) = previous {
                 window.focus(&previous, cx);
             }
             this.show_active(window, cx);
-            if let TeleportFormEvent::LogIn { proxy, way } = event {
-                this.log_in_to_teleport(proxy, *way, None, window, cx);
+            if let TeleportFormEvent::LogIn(options) = event {
+                this.log_in_to_teleport(options, window, cx);
             }
         });
         window.focus(&view.focus_handle(cx), cx);
@@ -2089,17 +2089,20 @@ impl Workspace {
 
     fn switch_cluster(&mut self, cluster: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(teleport::Status::LoggedIn(login)) = teleport::get(cx).status {
-            let way = teleport::Way::Browser;
-            self.log_in_to_teleport(&login.proxy, way, Some(cluster), window, cx);
+            let options = teleport::LoginOptions {
+                proxy: login.proxy,
+                user: login.user,
+                auth: None,
+                cluster: Some(cluster.into()),
+            };
+            self.log_in_to_teleport(&options, window, cx);
         }
     }
 
     /// In a shell, which keeps what `tsh` said.
     fn log_in_to_teleport(
         &mut self,
-        proxy: &str,
-        way: teleport::Way,
-        cluster: Option<&str>,
+        options: &teleport::LoginOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2107,7 +2110,7 @@ impl Workspace {
             return;
         };
         let program = program.to_string_lossy();
-        let input = teleport::login_input(&program, proxy, way, cluster);
+        let input = teleport::login_input(&program, options);
         let target = SpawnTarget::NewTab {
             window: Some(self.id),
         };
@@ -5664,6 +5667,7 @@ exec cat
         });
         let login = teleport::Login {
             proxy: "tp.example.com:443".into(),
+            user: Some("alice".into()),
             cluster: "main".into(),
             logins: vec!["me".into(), "root".into()],
             until: Some(jiff::Timestamp::now()),
@@ -5773,12 +5777,20 @@ exec cat
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         let shell = find(cx, &|id, _| !old.contains(&id));
-        wait_for_text(&client, shell, "login --proxy=tp.example.com:443 leaf", cx);
+        wait_for_text(
+            &client,
+            shell,
+            "login --proxy=tp.example.com:443 --user=alice leaf",
+            cx,
+        );
 
         // A login asks for the way. The address is that of the last one.
         for (choice, expected) in [
-            ("browser", "login --proxy=tp.example.com:443"),
-            ("terminal", "login --proxy=tp.example.com:443 --auth=local"),
+            ("browser", "login --proxy=tp.example.com:443 --user=alice"),
+            (
+                "terminal",
+                "login --proxy=tp.example.com:443 --user=alice --auth=local",
+            ),
         ] {
             let old: Vec<_> =
                 workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
@@ -5796,6 +5808,27 @@ exec cat
             wait_for_text(&client, shell, expected, cx);
             assert!(cx.debug_bounds("teleport-form").is_none());
         }
+        // A cluster without a single sign-on is told apart before a tab opens. Another user than
+        // the last one can log in.
+        cx.update(|_, cx| cx.set_global(teleport::AskSignOn(|_| Ok(teleport::SignOn::Missing))));
+        let old: Vec<_> = workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
+        let bounds = cx.debug_bounds("teleport-status").expect("no status");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab secondary-a");
+        cx.simulate_input("bob");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("teleport-form-no-browser").is_some());
+        assert!(cx.debug_bounds("teleport-form-browser").is_none());
+        assert_eq!(
+            workspace.read_with(cx, |this, _| this.panes.len()),
+            old.len()
+        );
+        cx.simulate_keystrokes("enter");
+        let shell = find(cx, &|id, _| !old.contains(&id));
+        let expected = "login --proxy=tp.example.com:443 --user=bob --auth=local";
+        wait_for_text(&client, shell, expected, cx);
         // Nothing opens without an address.
         let bounds = cx.debug_bounds("teleport-status").expect("no status");
         cx.simulate_click(bounds.center(), Modifiers::none());
@@ -6548,6 +6581,7 @@ exec cat
         wait_for(&workspace, cx, &[1], (0, 0));
         let login = teleport::Login {
             proxy: "tp.example.com:443".into(),
+            user: Some("alice".into()),
             cluster: "main".into(),
             logins: vec!["me".into()],
             until: None,
