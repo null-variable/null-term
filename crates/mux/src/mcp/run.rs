@@ -3,10 +3,10 @@
 use super::{
     Server,
     control::{check_open, encode},
-    output,
+    only_if, output,
 };
 use crate::{Mux, NewPane, Run, new_token, pane};
-use mux_protocol::{Event, MuxError, PaneId, SpawnTarget, TextPoint, TextRange};
+use mux_protocol::{Event, McpPolicies, MuxError, PaneId, SpawnTarget, TextPoint, TextRange};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -115,7 +115,8 @@ impl Server {
 
         let detail = format!("In {}\n{command}", cwd.display());
         let is_risky = RISKY.is_match(&command);
-        self.permit("run_command", |of| of.run, self.own(), detail, is_risky)
+        let choose = |of: McpPolicies| of.run.max(only_if(is_risky, of.harmful));
+        self.permit("run_command", choose, self.own(), detail, is_risky)
             .await?;
 
         // Much can change while the user thinks. In a directory that is gone, the command would run
@@ -188,7 +189,7 @@ impl Server {
         let is_known = |pane: &pane::Pane, prompt: &Prompt| {
             !pane.is_remote() && !matches!(prompt, Prompt::Guessed)
         };
-        let (was_known, place) = {
+        let (was_known, is_remote, place) = {
             let pane = self.mux.pane(id)?;
             check_open(&pane)?;
             let prompt = find_prompt(&pane)?;
@@ -196,11 +197,15 @@ impl Server {
                 Prompt::Guessed => "program that has",
                 _ => "shell of",
             };
-            (is_known(&pane, &prompt), place)
+            (is_known(&pane, &prompt), pane.is_remote(), place)
         };
         let detail = format!("In the {place} this pane\n{command}");
-        let is_risky = !was_known || RISKY.is_match(command);
-        self.permit("run_command", |of| of.run, id, detail, is_risky)
+        let is_harmful = RISKY.is_match(command);
+        let choose = |of: McpPolicies| {
+            let policy = of.run_in_panes.max(only_if(is_remote, of.remote));
+            policy.max(only_if(is_harmful, of.harmful))
+        };
+        self.permit("run_command", choose, id, detail, !was_known || is_harmful)
             .await?;
 
         // Much can change while the user thinks.

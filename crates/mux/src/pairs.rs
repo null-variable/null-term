@@ -189,11 +189,16 @@ impl Mux {
 /// What the settings let agents do, a line for each policy that something has.
 fn describe(policies: &McpPolicies) -> String {
     let kinds = [
-        (policies.read, "read other panes"),
+        (policies.read, "read screens"),
+        (policies.history, "read commands and their output"),
         (policies.input, "type into panes"),
-        (policies.run, "run commands"),
-        (policies.panes, "open and close panes"),
+        (policies.run, "run commands in new tabs"),
+        (policies.run_in_panes, "run commands in open panes"),
+        (policies.open, "open panes"),
+        (policies.close, "close panes"),
         (policies.worktrees, "create worktrees"),
+        (policies.remote, "use panes on other computers"),
+        (policies.harmful, "run harmful commands"),
     ];
     let lines = [
         (Policy::Allow, "Without asking"),
@@ -234,14 +239,17 @@ mod tests {
     #[test]
     fn the_user_reads_what_an_agent_may_do() {
         let mut policies = McpPolicies::all(Policy::Ask);
-        let all = "read other panes, type into panes, run commands, open and close panes, \
-                   create worktrees";
+        let all = "read screens, read commands and their output, type into panes, \
+                   run commands in new tabs, run commands in open panes, open panes, close panes, \
+                   create worktrees, use panes on other computers, run harmful commands";
         assert_eq!(describe(&policies), format!("After asking you: {all}"));
         policies.read = Policy::Allow;
-        policies.run = Policy::Deny;
-        let expected = "Without asking: read other panes\n\
-                        After asking you: type into panes, open and close panes, create worktrees\n\
-                        Never: run commands";
+        policies.harmful = Policy::Deny;
+        let expected = "Without asking: read screens\n\
+                        After asking you: read commands and their output, type into panes, \
+                        run commands in new tabs, run commands in open panes, open panes, \
+                        close panes, create worktrees, use panes on other computers\n\
+                        Never: run harmful commands";
         assert_eq!(describe(&policies), expected);
     }
 

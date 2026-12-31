@@ -1,11 +1,11 @@
 //! Opens, types into and closes panes for agents.
 
 use super::{
-    Server,
+    Server, only_if,
     run::{MAX_COMMAND_CHARS, RISKY, check_cwd, invalid},
 };
 use crate::{NewPane, Run, pane::Pane};
-use mux_protocol::{Modes, MuxError, PaneId, SpawnTarget, SplitDir};
+use mux_protocol::{McpPolicies, Modes, MuxError, PaneId, SpawnTarget, SplitDir};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -78,7 +78,7 @@ impl Server {
             |cwd| cwd.display().to_string(),
         );
         let detail = format!("Open a shell {place_name}\nIn {folder}");
-        self.permit("create_pane", |of| of.panes, self.own(), detail, false)
+        self.permit("create_pane", |of| of.open, self.own(), detail, false)
             .await?;
 
         // It may be gone by now.
@@ -119,8 +119,12 @@ impl Server {
             (false, true) => format!("Type:\n{text}"),
             (false, false) => format!("Press {pressed} after typing:\n{text}"),
         };
-        let is_risky = is_remote || RISKY.is_match(&text);
-        self.permit("send_input", |of| of.input, id, detail, is_risky)
+        let is_harmful = RISKY.is_match(&text);
+        let choose = |of: McpPolicies| {
+            let policy = of.input.max(only_if(is_remote, of.remote));
+            policy.max(only_if(is_harmful, of.harmful))
+        };
+        self.permit("send_input", choose, id, detail, is_remote || is_harmful)
             .await?;
 
         let pane = self.mux.pane(id)?;
@@ -149,7 +153,7 @@ impl Server {
             });
         }
         let detail = "Close the pane and end what runs in it".into();
-        self.permit("close_pane", |of| of.panes, id, detail, false)
+        self.permit("close_pane", |of| of.close, id, detail, false)
             .await?;
         self.mux.pane(id)?.close();
         Ok(json!({}))

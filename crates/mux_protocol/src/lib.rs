@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 70;
-pub const MIN_PROTOCOL: u16 = 70;
+pub const PROTOCOL: u16 = 71;
+pub const MIN_PROTOCOL: u16 = 71;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -749,23 +749,36 @@ impl Default for McpSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct McpPolicies {
-    /// Reading panes other than their own.
+    /// Reading the screens of panes other than their own.
     pub read: Policy,
+    /// Reading the commands of these and what they printed.
+    pub history: Policy,
     pub input: Policy,
+    /// Running commands in new tabs.
     pub run: Policy,
-    /// Opening and closing them.
-    pub panes: Policy,
+    pub run_in_panes: Policy,
+    pub open: Policy,
+    pub close: Policy,
     pub worktrees: Policy,
+    /// Also applies to what happens in panes on other computers.
+    pub remote: Policy,
+    /// Also applies to commands that can do harm. These ask even if it allows them.
+    pub harmful: Policy,
 }
 
 impl McpPolicies {
     pub fn all(policy: Policy) -> Self {
         Self {
             read: policy,
+            history: policy,
             input: policy,
             run: policy,
-            panes: policy,
+            run_in_panes: policy,
+            open: policy,
+            close: policy,
             worktrees: policy,
+            remote: policy,
+            harmful: policy,
         }
     }
 }

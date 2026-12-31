@@ -516,8 +516,9 @@ impl Server {
                 (Some(start), None) => format!("Read a screen of lines from line {start}"),
                 (Some(start), Some(count)) => format!("Read {count} lines from line {start}"),
             };
-            self.permit("read_pane", |of| of.read, id, detail, false)
-                .await?;
+            let is_remote = pane.is_remote();
+            let choose = |of: McpPolicies| of.read.max(only_if(is_remote, of.remote));
+            self.permit("read_pane", choose, id, detail, false).await?;
         } else {
             self.record_unasked("read_pane", id);
         }
@@ -576,6 +577,11 @@ impl Server {
         self.mux
             .update_records(own, |records| records.apply(report));
     }
+}
+
+/// A policy that also applies in some cases, to combine with `max`.
+fn only_if(applies: bool, policy: Policy) -> Policy {
+    if applies { policy } else { Policy::Allow }
 }
 
 fn no_own_pane() -> MuxError {

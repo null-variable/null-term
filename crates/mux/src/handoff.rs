@@ -7,7 +7,7 @@
 
 use crate::{
     Mux, Settings, State,
-    old::{self, OldTab},
+    old::{self, OldSettings, OldTab},
     pane::{Pane, SavedPane},
     run_mux,
 };
@@ -45,8 +45,10 @@ const CAN_RESUME: [&str; 2] = ["mux", "--can-resume"];
 const RESUME: [&str; 2] = ["mux", "--resume"];
 
 /// Raise with any change to what is saved, that of a terminal included.
-const FORMAT: u16 = 22;
-/// That of null-term 0.1.0, which differs only in the tabs.
+const FORMAT: u16 = 23;
+/// That of null-term 0.2.0, which differs only in the settings.
+const OLD_SETTINGS_FORMAT: u16 = 22;
+/// That of null-term 0.1.0, which also differs in the tabs.
 const OLD_FORMAT: u16 = 21;
 /// How many descriptors go into one message. Linux allows 253.
 const BATCH: usize = 64;
@@ -55,15 +57,30 @@ const HOLD_LIMIT: Duration = Duration::from_secs(2);
 const CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize)]
-struct Saved<T = Tab> {
+struct Saved<T = Tab, S = Settings> {
     socket: PathBuf,
     next_id: u64,
     tabs: Vec<T>,
     windows: Vec<WindowState>,
     fallback: Option<Vec<String>>,
-    settings: Settings,
+    settings: S,
     colors: Option<mux_protocol::ThemeColors>,
     panes: Vec<SavedPane>,
+}
+
+impl<T> Saved<T, OldSettings> {
+    fn renew(self, tabs: impl FnOnce(Vec<T>) -> Vec<Tab>) -> Saved {
+        Saved {
+            socket: self.socket,
+            next_id: self.next_id,
+            tabs: tabs(self.tabs),
+            windows: self.windows,
+            fallback: self.fallback,
+            settings: self.settings.renew(),
+            colors: self.colors,
+            panes: self.panes,
+        }
+    }
 }
 
 impl Mux {
@@ -241,17 +258,12 @@ fn read(mut input: impl Read) -> Result<Saved> {
     input.read_to_end(&mut bytes)?;
     let (format, rest) = postcard::take_from_bytes::<u16>(&bytes)?;
     if format == OLD_FORMAT {
-        let saved: Saved<OldTab> = postcard::from_bytes(rest)?;
-        return Ok(Saved {
-            socket: saved.socket,
-            next_id: saved.next_id,
-            tabs: old::renew(saved.tabs),
-            windows: saved.windows,
-            fallback: saved.fallback,
-            settings: saved.settings,
-            colors: saved.colors,
-            panes: saved.panes,
-        });
+        let saved: Saved<OldTab, OldSettings> = postcard::from_bytes(rest)?;
+        return Ok(saved.renew(old::renew));
+    }
+    if format == OLD_SETTINGS_FORMAT {
+        let saved: Saved<Tab, OldSettings> = postcard::from_bytes(rest)?;
+        return Ok(saved.renew(|tabs| tabs));
     }
     ensure!(format == FORMAT, "the state has format {format}");
     Ok(postcard::from_bytes(rest)?)
@@ -316,23 +328,35 @@ pub unsafe fn resume(socket: RawFd, grace: Duration) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mux_protocol::{McpPolicies, Policy};
 
     #[test]
-    fn the_state_of_the_first_release_is_read() {
-        let saved = Saved {
-            socket: "/tmp/mux.sock".into(),
-            next_id: 6,
-            tabs: vec![old::tab()],
-            windows: Vec::new(),
-            fallback: None,
-            settings: Settings::default(),
-            colors: None,
-            panes: Vec::new(),
-        };
-        let bytes = postcard::to_stdvec(&(OLD_FORMAT, saved)).unwrap();
-        let saved = read(&bytes[..]).unwrap();
-        assert_eq!(saved.next_id, 6);
-        assert_eq!(saved.tabs, old::renew(vec![old::tab()]));
+    fn the_state_of_older_releases_is_read() {
+        fn saved<T>(tabs: Vec<T>) -> Saved<T, OldSettings> {
+            Saved {
+                socket: "/tmp/mux.sock".into(),
+                next_id: 6,
+                tabs,
+                windows: Vec::new(),
+                fallback: None,
+                settings: old::settings(),
+                colors: None,
+                panes: Vec::new(),
+            }
+        }
+        let tabs = old::renew(vec![old::tab()]);
+        let first = postcard::to_stdvec(&(OLD_FORMAT, saved(vec![old::tab()]))).unwrap();
+        let second = postcard::to_stdvec(&(OLD_SETTINGS_FORMAT, saved(tabs.clone()))).unwrap();
+        for bytes in [first, second] {
+            let saved = read(&bytes[..]).unwrap();
+            assert_eq!(saved.next_id, 6);
+            assert_eq!(saved.tabs, tabs);
+            let mut policies = McpPolicies::all(Policy::Allow);
+            policies.harmful = Policy::Ask;
+            assert_eq!(saved.settings.mcp.policies, policies);
+            assert_eq!(saved.settings.mcp.approval_timeout_s, 77);
+            assert_eq!(saved.settings.parallel_transfers, 5);
+        }
         let bytes = postcard::to_stdvec(&(OLD_FORMAT - 1, ())).unwrap();
         assert!(read(&bytes[..]).is_err());
     }

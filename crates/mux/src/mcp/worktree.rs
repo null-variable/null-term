@@ -1,7 +1,7 @@
 //! Gives agents a worktree of their own to work in.
 
 use super::{
-    Server,
+    Server, only_if,
     run::{RISKY, check_command, check_cwd, invalid},
 };
 use crate::{NewPane, Run};
@@ -56,7 +56,7 @@ impl Server {
         let runs = command.is_some();
         // Or this would be a way around what the user says about commands.
         let choose = move |of: McpPolicies| match runs {
-            true => of.worktrees.max(of.run),
+            true => of.worktrees.max(of.run).max(only_if(is_risky, of.harmful)),
             false => of.worktrees,
         };
         self.permit("create_worktree", choose, self.own(), detail, is_risky)
