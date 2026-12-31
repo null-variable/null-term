@@ -37,11 +37,17 @@ impl Shades {
     pub fn new(colors: &Colors) -> Self {
         let color = |color: u32| Hsla::from(rgb(color));
         let lifted = |by| color(mix(colors.background, colors.foreground, by));
+        let background = color(colors.background);
+        // Both have to stand out from the bars, which are lighter than a dark background.
+        let (panel, raised) = match background.l < 0.5 {
+            true => (0.09, 0.16),
+            false => (0.02, 0.085),
+        };
         Self {
-            background: color(colors.background),
+            background,
             bar: color(colors.tab_bar),
-            panel: lifted(0.02),
-            raised: lifted(0.085),
+            panel: lifted(panel),
+            raised: lifted(raised),
             border: color(colors.border),
             foreground: color(colors.foreground),
             muted: color(colors.muted),

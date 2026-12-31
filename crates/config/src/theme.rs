@@ -236,7 +236,11 @@ fn colors(chain: &[ThemeFile]) -> Colors {
     let foreground = terminal(|colors| colors.foreground);
     let background = terminal(|colors| colors.background);
     let is_light = luma(background) > luma(foreground);
-    let shade = if is_light { 0.03 } else { 0.2 };
+    // Black behind a dark terminal would hardly differ from it, so the bars are lighter there.
+    let (bar, line) = match is_light {
+        true => (mix(background, 0, 0.03), 0.08),
+        false => (mix(background, foreground, 0.06), 0.2),
+    };
     Colors {
         saturation: 1.,
         foreground,
@@ -252,9 +256,9 @@ fn colors(chain: &[ThemeFile]) -> Colors {
             .unwrap_or(mix(background, palette[3], 0.5)),
         link: optional(|colors| colors.link).unwrap_or(accent),
         accent,
-        tab_bar: ui(|ui| ui.tab_bar.background).unwrap_or(mix(background, 0, shade)),
+        tab_bar: ui(|ui| ui.tab_bar.background).unwrap_or(bar),
         active_tab: ui(|ui| ui.tab.active.background).unwrap_or(background),
-        border: ui(|ui| ui.border).unwrap_or(mix(background, foreground, 0.08)),
+        border: ui(|ui| ui.border).unwrap_or(mix(background, foreground, line)),
         muted: mix(background, foreground, 0.55),
     }
 }
