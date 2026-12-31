@@ -78,7 +78,7 @@ impl Server {
             |cwd| cwd.display().to_string(),
         );
         let detail = format!("Open a shell {place_name}\nIn {folder}");
-        self.permit("create_pane", self.own(), detail, false)
+        self.permit("create_pane", |of| of.panes, self.own(), detail, false)
             .await?;
 
         // It may be gone by now.
@@ -120,7 +120,8 @@ impl Server {
             (false, false) => format!("Press {pressed} after typing:\n{text}"),
         };
         let is_risky = is_remote || RISKY.is_match(&text);
-        self.permit("send_input", id, detail, is_risky).await?;
+        self.permit("send_input", |of| of.input, id, detail, is_risky)
+            .await?;
 
         let pane = self.mux.pane(id)?;
         check_open(&pane)?;
@@ -148,7 +149,8 @@ impl Server {
             });
         }
         let detail = "Close the pane and end what runs in it".into();
-        self.permit("close_pane", id, detail, false).await?;
+        self.permit("close_pane", |of| of.panes, id, detail, false)
+            .await?;
         self.mux.pane(id)?.close();
         Ok(json!({}))
     }

@@ -1,5 +1,5 @@
 {
-  "protocol": 69,
+  "protocol": 70,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1149,9 +1149,8 @@
           "enabled": {
             "type": "boolean"
           },
-          "default_policy": {
-            "description": "For all that is not always allowed.",
-            "$ref": "#/$defs/Policy"
+          "policies": {
+            "$ref": "#/$defs/McpPolicies"
           },
           "approval_timeout_s": {
             "type": "integer",
@@ -1161,15 +1160,46 @@
         },
         "required": [
           "enabled",
-          "default_policy",
+          "policies",
           "approval_timeout_s"
         ]
       },
+      "McpPolicies": {
+        "description": "For each kind of thing that agents may not always do.",
+        "type": "object",
+        "properties": {
+          "read": {
+            "description": "Reading panes other than their own.",
+            "$ref": "#/$defs/Policy"
+          },
+          "input": {
+            "$ref": "#/$defs/Policy"
+          },
+          "run": {
+            "$ref": "#/$defs/Policy"
+          },
+          "panes": {
+            "description": "Opening and closing them.",
+            "$ref": "#/$defs/Policy"
+          },
+          "worktrees": {
+            "$ref": "#/$defs/Policy"
+          }
+        },
+        "required": [
+          "read",
+          "input",
+          "run",
+          "panes",
+          "worktrees"
+        ]
+      },
       "Policy": {
+        "description": "Stricter ones are greater.",
         "type": "string",
         "enum": [
-          "Ask",
           "Allow",
+          "Ask",
           "Deny"
         ]
       },

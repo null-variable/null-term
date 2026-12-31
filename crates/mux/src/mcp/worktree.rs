@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{NewPane, Run};
 use agent::worktree;
-use mux_protocol::{MuxError, SpawnTarget};
+use mux_protocol::{McpPolicies, MuxError, SpawnTarget};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io, path::PathBuf};
@@ -53,7 +53,13 @@ impl Server {
             detail = format!("{detail}\nThen run:\n{command}");
         }
         let is_risky = command.as_ref().is_some_and(|text| RISKY.is_match(text));
-        self.permit("create_worktree", self.own(), detail, is_risky)
+        let runs = command.is_some();
+        // Or this would be a way around what the user says about commands.
+        let choose = move |of: McpPolicies| match runs {
+            true => of.worktrees.max(of.run),
+            false => of.worktrees,
+        };
+        self.permit("create_worktree", choose, self.own(), detail, is_risky)
             .await?;
 
         // It may be gone by now.

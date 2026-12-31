@@ -5,7 +5,7 @@ use crate::{
     permission::{Wanted, source_name},
 };
 use jiff::{SignedDuration, Timestamp};
-use mux_protocol::{Decision, MuxError, PairedClient, Policy, Response, Subject};
+use mux_protocol::{Decision, McpPolicies, MuxError, PairedClient, Policy, Response, Subject};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -121,11 +121,7 @@ impl Mux {
         if !settings.enabled {
             return Err(mcp::disabled());
         }
-        let policy = match settings.default_policy {
-            Policy::Ask => "You are asked before it reads or changes a pane.",
-            Policy::Allow => "Your settings let it read and change panes without asking.",
-            Policy::Deny => "Your settings keep it from reading and changing panes.",
-        };
+        let policy = describe(&settings.policies);
         let config = agent::visible(&config.to_string_lossy());
         let detail = format!("Let \"{name}\" use null-term\nSettings: {config}\n{policy}");
         let subject = Subject::Client(name.clone());
@@ -190,6 +186,28 @@ impl Mux {
     }
 }
 
+/// What the settings let agents do, a line for each policy that something has.
+fn describe(policies: &McpPolicies) -> String {
+    let kinds = [
+        (policies.read, "read other panes"),
+        (policies.input, "type into panes"),
+        (policies.run, "run commands"),
+        (policies.panes, "open and close panes"),
+        (policies.worktrees, "create worktrees"),
+    ];
+    let lines = [
+        (Policy::Allow, "Without asking"),
+        (Policy::Ask, "After asking you"),
+        (Policy::Deny, "Never"),
+    ];
+    let lines = lines.into_iter().filter_map(|(policy, start)| {
+        let named = kinds.iter().filter(|(of, _)| *of == policy);
+        let named: Vec<_> = named.map(|(_, name)| *name).collect();
+        (!named.is_empty()).then(|| format!("{start}: {}", named.join(", ")))
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn hash(token: &str) -> String {
     let hash = Sha256::digest(token);
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -212,6 +230,20 @@ fn save(path: &Path, pairs: &[Pair]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_user_reads_what_an_agent_may_do() {
+        let mut policies = McpPolicies::all(Policy::Ask);
+        let all = "read other panes, type into panes, run commands, open and close panes, \
+                   create worktrees";
+        assert_eq!(describe(&policies), format!("After asking you: {all}"));
+        policies.read = Policy::Allow;
+        policies.run = Policy::Deny;
+        let expected = "Without asking: read other panes\n\
+                        After asking you: type into panes, open and close panes, create worktrees\n\
+                        Never: run commands";
+        assert_eq!(describe(&policies), expected);
+    }
 
     #[test]
     fn tokens_work_until_they_are_replaced_removed_or_old() {

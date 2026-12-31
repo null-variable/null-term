@@ -19,8 +19,8 @@ use crate::{
 };
 use ipc::Stream;
 use mux_protocol::{
-    AgentState, Decision, Event, GridSize, MuxError, PaneId, Policy, QUICK_WINDOW, Subject,
-    TextPoint, TextRange, WindowId,
+    AgentState, Decision, Event, GridSize, McpPolicies, MuxError, PaneId, Policy, QUICK_WINDOW,
+    Subject, TextPoint, TextRange, WindowId,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -435,17 +435,18 @@ impl Server {
     }
 
     /// Asks the user, unless the settings or an earlier answer decide. If it `is_risky`, only the
-    /// settings can decide, and only against it.
+    /// settings can decide, and only against it. `choose` picks the policy that applies.
     async fn permit(
         &self,
         tool: &'static str,
+        choose: impl FnOnce(McpPolicies) -> Policy,
         pane: impl Into<Option<PaneId>>,
         detail: String,
         is_risky: bool,
     ) -> Result<(), MuxError> {
         let pane = pane.into();
         let record = self.record(tool, pane, &detail);
-        let policy = self.mux.state.lock().unwrap().settings.mcp.default_policy;
+        let policy = choose(self.mux.state.lock().unwrap().settings.mcp.policies);
         let is_allowed = self.allowed.lock().unwrap().contains(&(tool, pane));
         match policy {
             Policy::Deny => {
@@ -515,7 +516,8 @@ impl Server {
                 (Some(start), None) => format!("Read a screen of lines from line {start}"),
                 (Some(start), Some(count)) => format!("Read {count} lines from line {start}"),
             };
-            self.permit("read_pane", id, detail, false).await?;
+            self.permit("read_pane", |of| of.read, id, detail, false)
+                .await?;
         } else {
             self.record_unasked("read_pane", id);
         }

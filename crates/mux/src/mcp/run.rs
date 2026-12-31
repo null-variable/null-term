@@ -115,7 +115,7 @@ impl Server {
 
         let detail = format!("In {}\n{command}", cwd.display());
         let is_risky = RISKY.is_match(&command);
-        self.permit("run_command", self.own(), detail, is_risky)
+        self.permit("run_command", |of| of.run, self.own(), detail, is_risky)
             .await?;
 
         // Much can change while the user thinks. In a directory that is gone, the command would run
@@ -200,7 +200,8 @@ impl Server {
         };
         let detail = format!("In the {place} this pane\n{command}");
         let is_risky = !was_known || RISKY.is_match(command);
-        self.permit("run_command", id, detail, is_risky).await?;
+        self.permit("run_command", |of| of.run, id, detail, is_risky)
+            .await?;
 
         // Much can change while the user thinks.
         let pane = self.mux.pane(id)?;

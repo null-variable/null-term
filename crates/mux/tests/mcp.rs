@@ -3,8 +3,8 @@
 use ipc::{Client, Listener, Stream, open_mcp};
 use mux_protocol::{
     AgentState, ClientRole, Decision, DecisionSource, Envelope, Event, EventKind, GridSize,
-    McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PermissionRequest, Policy, Request,
-    Response, SpawnTarget, Subject, read_message, write_message,
+    McpPolicies, McpSettings, MuxError, PROTOCOL, PaneFilter, PaneId, PermissionRequest, Policy,
+    Request, Response, SpawnTarget, Subject, read_message, write_message,
 };
 use serde_json::{Value, json};
 use std::{
@@ -629,25 +629,37 @@ fn settings_decide_without_the_user() {
     let settings = McpSettings::default();
     let read = json!({ "pane": other });
 
-    let default_policy = Policy::Allow;
-    configure(
-        &client,
-        McpSettings {
-            default_policy,
-            ..settings
-        },
-    );
+    let set = |policies| {
+        configure(
+            &client,
+            McpSettings {
+                policies,
+                ..settings
+            },
+        );
+    };
+    // Each kind only follows its own policy.
+    let mut policies = McpPolicies::all(Policy::Deny);
+    policies.read = Policy::Allow;
+    set(policies);
     agent.call("read_pane", read.clone()).unwrap();
-    let default_policy = Policy::Deny;
-    configure(
-        &client,
-        McpSettings {
-            default_policy,
-            ..settings
-        },
-    );
+    let command = json!({ "command": "true", "cwd": "/" });
+    let input = json!({ "pane": other, "text": "a" });
+    for (tool, arguments) in [
+        ("run_command", command.clone()),
+        ("send_input", input.clone()),
+        ("create_pane", json!({ "cwd": "/" })),
+    ] {
+        let error = agent.call(tool, arguments).unwrap_err();
+        assert!(error.contains("settings"), "{tool}: {error}");
+    }
+    let mut policies = McpPolicies::all(Policy::Allow);
+    policies.read = Policy::Deny;
+    set(policies);
     assert!(agent.call("read_pane", read.clone()).is_err());
     agent.call("read_pane", json!({})).unwrap();
+    agent.call("send_input", input).unwrap();
+    agent.call("run_command", command).unwrap();
 
     let approval_timeout_s = 1;
     configure(
@@ -681,9 +693,9 @@ fn settings_decide_without_the_user() {
 #[test]
 fn agents_control_the_panes_they_open() {
     let (socket, client, events) = start("control");
-    let configure = |default_policy| {
+    let configure = |policy| {
         let mcp = McpSettings {
-            default_policy,
+            policies: McpPolicies::all(policy),
             ..McpSettings::default()
         };
         client

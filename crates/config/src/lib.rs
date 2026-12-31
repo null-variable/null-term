@@ -93,7 +93,7 @@ pub struct Appearance {
 #[serde(default, deny_unknown_fields)]
 pub struct Font {
     pub family: String,
-    /// For bold, italic, and bold italic text. `family` where there is none.
+    /// For bold, italic, and bold italic text. The main font where there is none.
     pub bold_family: Option<String>,
     pub italic_family: Option<String>,
     pub bold_italic_family: Option<String>,
@@ -113,7 +113,7 @@ pub struct Font {
     /// Pixels to move text down within its line, or up if negative.
     #[schemars(range(min = *FONT_OFFSETS.start(), max = *FONT_OFFSETS.end()))]
     pub offset: f32,
-    /// Tried in order for characters `family` lacks, before the system's own choice.
+    /// Tried in order for characters the main font lacks, before the system's own choice.
     pub fallback: Vec<String>,
     /// Whether neighbouring characters such as `=>` can be drawn as one shape.
     pub ligatures: bool,
@@ -564,7 +564,7 @@ pub struct Terminal {
 pub struct Notifications {
     /// Coding agents that wait for an answer, are done or failed.
     pub agents: bool,
-    /// Shell commands that ran for at least `long_command_seconds`.
+    /// Shell commands that end after running for a while.
     pub long_commands: bool,
     pub long_command_seconds: u32,
     /// SSH connections that fail, and Teleport logins that end soon.
@@ -685,8 +685,9 @@ const APPROVAL_TIMEOUTS: RangeInclusive<u32> = 30..=24 * 60 * 60;
 #[serde(default, deny_unknown_fields)]
 pub struct Mcp {
     pub enabled: bool,
-    /// For what agents may not always do, such as reading panes other than their own.
+    /// For everything below that is set to default.
     pub default_policy: McpPolicy,
+    pub policy: McpRules,
     /// Seconds until a request that nobody answers is denied.
     #[schemars(range(min = *APPROVAL_TIMEOUTS.start(), max = *APPROVAL_TIMEOUTS.end()))]
     pub approval_timeout_seconds: u32,
@@ -697,7 +698,46 @@ impl Default for Mcp {
         Self {
             enabled: true,
             default_policy: McpPolicy::Ask,
+            policy: McpRules::default(),
             approval_timeout_seconds: 600,
+        }
+    }
+}
+
+/// What applies to each kind of thing that agents do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpRules {
+    /// Reading the screen and the commands of other panes. Agents may always read their own.
+    pub read: McpRule,
+    /// Typing text and pressing keys in a pane. This can also run commands.
+    pub input: McpRule,
+    /// Running a command in a new tab or an open pane. Harmful ones ask even if this allows them.
+    pub run: McpRule,
+    /// Opening panes, and closing those that the agent opened.
+    pub panes: McpRule,
+    /// Creating a git branch with a folder of its own. A command to run there also needs the
+    /// permission to run commands.
+    pub worktrees: McpRule,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpRule {
+    #[default]
+    Default,
+    Ask,
+    Allow,
+    Deny,
+}
+
+impl McpRule {
+    pub fn or(self, default: McpPolicy) -> McpPolicy {
+        match self {
+            Self::Default => default,
+            Self::Ask => McpPolicy::Ask,
+            Self::Allow => McpPolicy::Allow,
+            Self::Deny => McpPolicy::Deny,
         }
     }
 }
@@ -983,7 +1023,7 @@ pub struct Mux {
     /// of the computer, the same tabs and splits open with new shells.
     pub keep_alive: bool,
     /// Whether the panes also show their output again after a restart of the computer. It is
-    /// saved to disk for that while `keep_alive` is on.
+    /// saved to disk for that while sessions are kept running.
     pub restore_scrollback: bool,
 }
 
@@ -2780,17 +2820,27 @@ mod tests {
             load_files("mcp", &[(FILE, &text)]).map(|config| config.mcp)
         };
         assert_eq!(load("").unwrap(), Mcp::default());
-        let set = "enabled = false\ndefault_policy = \"deny\"\napproval_timeout_seconds = 30";
+        let set = "enabled = false\ndefault_policy = \"deny\"\npolicy.read = \"allow\"\n\
+                   approval_timeout_seconds = 30";
         let expected = Mcp {
             enabled: false,
             default_policy: McpPolicy::Deny,
+            policy: McpRules {
+                read: McpRule::Allow,
+                ..McpRules::default()
+            },
             approval_timeout_seconds: 30,
         };
         assert_eq!(load(set).unwrap(), expected);
+        assert_eq!(expected.policy.read.or(McpPolicy::Deny), McpPolicy::Allow);
+        assert_eq!(expected.policy.run.or(McpPolicy::Deny), McpPolicy::Deny);
         for wrong in [
             "approval_timeout_seconds = 29",
             "approval_timeout_seconds = 86401",
             "default_policy = \"maybe\"",
+            "default_policy = \"default\"",
+            "policy.read = \"maybe\"",
+            "policy.erase = \"deny\"",
         ] {
             assert!(load(wrong).is_err(), "{wrong}");
         }

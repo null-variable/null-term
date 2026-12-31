@@ -60,7 +60,8 @@ impl Server {
                 None => "List the last commands".into(),
                 Some(number) => format!("Read the output of command {number}"),
             };
-            self.permit("get_command_blocks", id, detail, false).await?;
+            self.permit("get_command_blocks", |of| of.read, id, detail, false)
+                .await?;
         } else {
             self.record_unasked("get_command_blocks", id);
         }
@@ -128,7 +129,8 @@ impl Server {
                 && Some(id) != self.own()
             {
                 let detail = format!("Watch the output for:\n{pattern}");
-                self.permit("read_pane", id, detail, false).await?;
+                self.permit("read_pane", |of| of.read, id, detail, false)
+                    .await?;
             } else {
                 self.record_unasked("wait_for", id);
             }

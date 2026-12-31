@@ -10,8 +10,8 @@ use futures::channel::{mpsc, oneshot};
 use gpui::{App, Global, QuitMode, actions};
 use ipc::Client;
 use mux_protocol::{
-    ClientRole, EventKind, McpSettings, PaneFilter, Policy, QUICK_WINDOW, Request, Response,
-    SpawnTarget,
+    ClientRole, EventKind, McpPolicies, McpSettings, PaneFilter, Policy, QUICK_WINDOW, Request,
+    Response, SpawnTarget,
 };
 use std::{io, path::Path, sync::Arc};
 
@@ -272,6 +272,11 @@ fn send_colors(client: Arc<Client>, cx: &mut App) {
 
 fn configure(config: &config::Config, is_remote: bool) -> Request {
     let (terminal, mcp) = (&config.terminal, config.mcp);
+    let policy = |rule: config::McpRule| match rule.or(mcp.default_policy) {
+        config::McpPolicy::Ask => Policy::Ask,
+        config::McpPolicy::Allow => Policy::Allow,
+        config::McpPolicy::Deny => Policy::Deny,
+    };
     Request::Configure {
         // The path is one of this computer.
         shell: terminal.shell.clone().filter(|_| !is_remote),
@@ -280,10 +285,12 @@ fn configure(config: &config::Config, is_remote: bool) -> Request {
         encoding: terminal.encoding.clone(),
         mcp: McpSettings {
             enabled: mcp.enabled,
-            default_policy: match mcp.default_policy {
-                config::McpPolicy::Ask => Policy::Ask,
-                config::McpPolicy::Allow => Policy::Allow,
-                config::McpPolicy::Deny => Policy::Deny,
+            policies: McpPolicies {
+                read: policy(mcp.policy.read),
+                input: policy(mcp.policy.input),
+                run: policy(mcp.policy.run),
+                panes: policy(mcp.policy.panes),
+                worktrees: policy(mcp.policy.worktrees),
             },
             approval_timeout_s: mcp.approval_timeout_seconds,
         },

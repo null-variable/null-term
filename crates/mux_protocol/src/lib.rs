@@ -18,8 +18,8 @@ use std::{
     path::PathBuf,
 };
 
-pub const PROTOCOL: u16 = 69;
-pub const MIN_PROTOCOL: u16 = 69;
+pub const PROTOCOL: u16 = 70;
+pub const MIN_PROTOCOL: u16 = 70;
 /// Starts the host name of a pane that was opened for a Teleport node.
 pub const TELEPORT_HOST: &str = "tsh:";
 /// Starts the host name of a pane that only forwards a port.
@@ -731,8 +731,7 @@ impl Default for RecordingSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct McpSettings {
     pub enabled: bool,
-    /// For all that is not always allowed.
-    pub default_policy: Policy,
+    pub policies: McpPolicies,
     pub approval_timeout_s: u32,
 }
 
@@ -740,17 +739,43 @@ impl Default for McpSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            default_policy: Policy::Ask,
+            policies: McpPolicies::all(Policy::Ask),
             approval_timeout_s: 600,
         }
     }
 }
 
+/// For each kind of thing that agents may not always do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct McpPolicies {
+    /// Reading panes other than their own.
+    pub read: Policy,
+    pub input: Policy,
+    pub run: Policy,
+    /// Opening and closing them.
+    pub panes: Policy,
+    pub worktrees: Policy,
+}
+
+impl McpPolicies {
+    pub fn all(policy: Policy) -> Self {
+        Self {
+            read: policy,
+            input: policy,
+            run: policy,
+            panes: policy,
+            worktrees: policy,
+        }
+    }
+}
+
+/// Stricter ones are greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Policy {
-    Ask,
     Allow,
+    Ask,
     Deny,
 }
 
