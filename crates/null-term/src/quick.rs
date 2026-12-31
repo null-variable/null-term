@@ -29,6 +29,8 @@ pub enum Order {
     Restart,
     /// Quits the app, while the programs go on.
     Leave,
+    /// Quits the app and ends the programs, once the user agreed.
+    End,
 }
 
 pub struct Quick {

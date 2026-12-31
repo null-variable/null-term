@@ -340,6 +340,7 @@ impl Windows {
             }
             Order::Reveal(_) => {}
             Order::Restart => self.restart(cx).await,
+            Order::End => cx.update(|cx| cx.dispatch_action(&crate::gui::QuitAll)),
             Order::Leave => {
                 self.save_windows(cx).await;
                 // Without it, the version that is ready waits until the sessions have ended.

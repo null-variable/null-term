@@ -38,6 +38,8 @@ mod settings_screen;
 mod shells;
 mod sidebar;
 mod source_panel;
+#[cfg(target_os = "macos")]
+mod system_quit;
 mod tabs;
 mod teleport;
 mod theme_editor;
@@ -70,8 +72,10 @@ fn main() -> Result<()> {
         return password::answer(&host, question);
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => gui::run(None),
-        ["remote", host] => gui::run(Some(host)),
+        [] => gui::run(None, false),
+        ["remote", host] => gui::run(Some(host), false),
+        // The icon in the tray has no window to ask in.
+        ["end"] => gui::run(None, true),
         ["mux"] => headless::run_mux(),
         // The app starts it when it leaves sessions behind.
         ["tray"] => tray::run(),

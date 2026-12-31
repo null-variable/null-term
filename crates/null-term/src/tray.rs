@@ -2,10 +2,13 @@
 //! own, which ends once a GUI attaches or the sessions are over.
 
 use anyhow::{Context, Result};
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{QuitMode, WindowingRequest};
 use ipc::Client;
-use mux_protocol::{ClientRole, Event, EventKind, PaneFilter, Request};
+use mux_protocol::{ClientRole, Event, EventKind, MuxError, PaneFilter, Request};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -81,8 +84,17 @@ pub fn run() -> Result<()> {
                             eprintln!("{error:#}");
                         }
                     }
-                    // The mux ends the connection after this.
-                    Message::Chosen(id) if id == END => client.request(Request::Shutdown, |_| {}),
+                    Message::Chosen(id) if id == END => {
+                        if ends_programs(&client).await {
+                            // Shows them and asks there.
+                            if let Err(error) = spawn(&program, &["end"]) {
+                                eprintln!("{error:#}");
+                            }
+                        } else {
+                            // The mux ends the connection after this.
+                            client.request(Request::Shutdown, |_| {});
+                        }
+                    }
                     Message::Chosen(_) => {}
                 }
             }
@@ -93,6 +105,15 @@ pub fn run() -> Result<()> {
         .detach();
     });
     Ok(())
+}
+
+/// Whether more than waiting shells would end with the sessions.
+async fn ends_programs(client: &Client) -> bool {
+    let (reply, response) = oneshot::channel();
+    client.request(Request::CheckShutdown, move |result| {
+        let _ = reply.send(result);
+    });
+    matches!(response.await, Ok(Err(MuxError::Busy { .. })))
 }
 
 fn icon() -> Result<TrayIcon> {

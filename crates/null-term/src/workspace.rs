@@ -10,6 +10,8 @@ mod status_menu;
 pub use bars::short_path;
 pub use closing::after_programs;
 pub use files::after_files;
+#[cfg(target_os = "macos")]
+pub use files::unsaved_window;
 
 use crate::{
     agent_panel::{AgentPanel, LeavePanel, ResumeInTerminal},
@@ -4180,6 +4182,8 @@ mod tests {
         let data = b"/bin/sh -c 'echo rea\"\"dy; exec cat'\r".to_vec();
         client.call(Request::Input { pane, data }).unwrap();
         wait_for_text(&client, pane, "ready", cx);
+        #[cfg(target_os = "macos")]
+        cx.update(|_, cx| assert!(!crate::gui::quits_at_once(&client, true, cx)));
         for (answer, quits) in [("Cancel", false), ("Quit", true)] {
             quit(cx);
             assert!(cx.has_pending_prompt());
@@ -4199,6 +4203,8 @@ mod tests {
         }
         quit(cx);
         assert!(has_quit.get() && !cx.has_pending_prompt());
+        #[cfg(target_os = "macos")]
+        cx.update(|_, cx| assert!(crate::gui::quits_at_once(&client, false, cx)));
 
         client.call(Request::Shutdown).unwrap();
         mux.join().unwrap();

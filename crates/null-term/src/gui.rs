@@ -27,8 +27,9 @@ struct EndingSessions;
 
 impl Global for EndingSessions {}
 
-/// Shows the sessions of this computer, or those of the host with this name.
-pub fn run(host: Option<&str>) -> Result<()> {
+/// Shows the sessions of this computer, or those of the host with this name. With `ends`, it asks
+/// to end them right away.
+pub fn run(host: Option<&str>, ends: bool) -> Result<()> {
     let (client, events) = match host {
         Some(name) => remote::connect(name)?,
         None => {
@@ -66,6 +67,8 @@ pub fn run(host: Option<&str>) -> Result<()> {
         (host.ok(), files)
     });
     let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    #[cfg(target_os = "macos")]
+    crate::system_quit::listen();
     let reopening = client.clone();
     // Only macOS asks for this, as when its Dock icon is clicked.
     app.on_reopen(move |cx| {
@@ -83,6 +86,10 @@ pub fn run(host: Option<&str>) -> Result<()> {
             remote::init(host, files, cx);
         }
         start(client, state, events, cx);
+        // Waits until the windows are open.
+        if ends {
+            quick::order(Order::End, cx);
+        }
     });
     Ok(())
 }
@@ -121,6 +128,18 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
     }
     send_colors(client.clone(), cx);
     handle_quitting(&client, cx);
+    #[cfg(target_os = "macos")]
+    {
+        let client = client.clone();
+        crate::system_quit::handle(cx, move |ends_session, cx| {
+            let quits = quits_at_once(&client, ends_session, cx);
+            if !quits {
+                cx.activate(true);
+                quit(&client, cx);
+            }
+            quits
+        });
+    }
     cx.on_action(|_: &CheckForUpdates, cx| update::check(cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && !quick::has_tabs(cx) {
@@ -172,16 +191,7 @@ fn start(client: Arc<Client>, state: State, events: Events, cx: &mut App) {
 /// Quits or restarts when asked to, once the user agreed to what gets lost.
 pub fn handle_quitting(client: &Arc<Client>, cx: &mut App) {
     let quitting = client.clone();
-    cx.on_action(move |_: &Quit, cx| {
-        let client = quitting.clone();
-        after_files(cx, move |cx| {
-            if settings::keeps_sessions(cx) {
-                quick::order(Order::Leave, cx);
-            } else {
-                after_programs(&client, "Quit", cx, |cx| cx.quit());
-            }
-        });
-    });
+    cx.on_action(move |_: &Quit, cx| quit(&quitting, cx));
     let quitting = client.clone();
     cx.on_action(move |_: &QuitAll, cx| {
         let client = quitting.clone();
@@ -204,6 +214,40 @@ pub fn handle_quitting(client: &Arc<Client>, cx: &mut App) {
             }
         });
     });
+}
+
+fn quit(client: &Arc<Client>, cx: &mut App) {
+    let client = client.clone();
+    after_files(cx, move |cx| {
+        if settings::keeps_sessions(cx) {
+            quick::order(Order::Leave, cx);
+        } else {
+            after_programs(&client, "Quit", cx, |cx| cx.quit());
+        }
+    });
+}
+
+/// Whether there is nothing to ask or do before macOS ends the app. Otherwise a logout stops, so
+/// one does not wait for windows to be saved.
+#[cfg(target_os = "macos")]
+pub fn quits_at_once(client: &Client, ends_session: bool, cx: &App) -> bool {
+    if crate::workspace::unsaved_window(cx).is_some() {
+        return false;
+    }
+    if settings::keeps_sessions(cx) {
+        return ends_session;
+    }
+    let (reply, response) = std::sync::mpsc::channel();
+    client.request(Request::CheckShutdown, move |result| {
+        let _ = reply.send(result);
+    });
+    // macOS waits for the answer, and so does the whole app.
+    let answer = response.recv_timeout(std::time::Duration::from_secs(1));
+    use std::sync::mpsc::RecvTimeoutError::Timeout;
+    !matches!(
+        answer,
+        Ok(Err(mux_protocol::MuxError::Busy { .. })) | Err(Timeout)
+    )
 }
 
 /// Tells the mux the colors of the theme, now and whenever they change. Panes that look different

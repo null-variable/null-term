@@ -8,8 +8,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, PromptLevel, Role, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    ParentElement, PromptLevel, Role, StatefulInteractiveElement, Styled, Window, WindowHandle,
+    div, prelude::FluentBuilder, px,
 };
 
 #[derive(Default)]
@@ -29,18 +29,22 @@ impl Files {
     }
 }
 
+/// A window with something that is not saved. Leaves out the one that is being updated.
+pub fn unsaved_window(cx: &App) -> Option<WindowHandle<Workspace>> {
+    let windows = cx.windows().into_iter();
+    let mut windows = windows.filter_map(|window| window.downcast::<Workspace>());
+    windows.find(|window| {
+        window
+            .read(cx)
+            .is_ok_and(|workspace| workspace.files.has_unsaved(cx))
+    })
+}
+
 /// Goes on once the user agreed to lose what is not saved in any window.
 pub fn after_files(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     // The window that this comes from can only be read once it is done.
     cx.defer(move |cx| {
-        let windows = cx.windows().into_iter();
-        let mut windows = windows.filter_map(|window| window.downcast::<Workspace>());
-        let edited = windows.find(|window| {
-            window
-                .read(cx)
-                .is_ok_and(|workspace| workspace.files.has_unsaved(cx))
-        });
-        let Some(window) = edited else {
+        let Some(window) = unsaved_window(cx) else {
             return then(cx);
         };
         let _ = window.update(cx, |workspace, window, cx| {
