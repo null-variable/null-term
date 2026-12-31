@@ -7107,7 +7107,7 @@ exec cat
         assert!(!saved().contains("send_text"), "{}", saved());
 
         // Only the app knows which keys there are.
-        click("page-General", cx);
+        click("page-QuickTerminal", cx);
         let before = saved();
         click("setting-quick_terminal.hotkey", cx);
         cx.simulate_keystrokes("secondary-a");

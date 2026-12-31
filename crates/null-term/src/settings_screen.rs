@@ -1,7 +1,7 @@
 //! The settings, over the whole window.
 
 use crate::{
-    chrome::{Shades, aside, button, section, side_item, text},
+    chrome::{Shades, aside, button, group, rows_in_box, section, side_item, text},
     settings,
     settings_form::SettingsForm,
     settings_list::{self, Shown},
@@ -15,17 +15,24 @@ use gpui::{
 };
 use mux_protocol::PairedClient;
 
+/// How wide the settings of a page get.
+pub const PAGE_WIDTH: f32 = 780.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     General,
+    Notifications,
+    QuickTerminal,
+    Keymap,
+    Shell,
+    Recordings,
+    Connections,
     Appearance,
     ThemeEditor,
     Font,
     CursorAndWindow,
     Background,
     Rules,
-    Keymap,
-    Shell,
     Agents,
     Mcp,
 }
@@ -36,69 +43,118 @@ pub enum Page {
 pub struct OpenSettingsPage(pub Page);
 
 impl Page {
-    const ALL: [Self; 11] = [
-        Self::General,
-        Self::Appearance,
-        Self::ThemeEditor,
-        Self::Font,
-        Self::CursorAndWindow,
-        Self::Background,
-        Self::Rules,
-        Self::Keymap,
-        Self::Shell,
-        Self::Agents,
-        Self::Mcp,
+    /// All pages, under the titles of the sidebar.
+    const GROUPS: [(&'static str, &'static [Self]); 4] = [
+        (
+            "Application",
+            &[
+                Self::General,
+                Self::Notifications,
+                Self::QuickTerminal,
+                Self::Keymap,
+            ],
+        ),
+        (
+            "Terminal",
+            &[Self::Shell, Self::Recordings, Self::Connections],
+        ),
+        (
+            "Appearance",
+            &[
+                Self::Appearance,
+                Self::ThemeEditor,
+                Self::Font,
+                Self::CursorAndWindow,
+                Self::Background,
+                Self::Rules,
+            ],
+        ),
+        ("Agents", &[Self::Agents, Self::Mcp]),
     ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Appearance => "Appearance",
+            Self::Notifications => "Notifications",
+            Self::QuickTerminal => "Quick Terminal",
+            Self::Keymap => "Keyboard",
+            Self::Shell => "Shell",
+            Self::Recordings => "Recordings",
+            Self::Connections => "Connections",
+            Self::Appearance => "Profile and Layout",
             Self::ThemeEditor => "Theme Editor",
             Self::Font => "Font",
-            Self::CursorAndWindow => "Cursor · Window",
+            Self::CursorAndWindow => "Cursor and Window",
             Self::Background => "Background",
             Self::Rules => "Rules",
-            Self::Keymap => "Keymap",
-            Self::Shell => "Shell",
-            Self::Agents => "Agents",
-            Self::Mcp => "MCP · Permissions",
+            Self::Agents => "Agent Panel",
+            Self::Mcp => "MCP Permissions",
         }
     }
 
-    /// Whether it belongs to Appearance.
-    fn is_nested(self) -> bool {
-        matches!(
-            self,
-            Self::ThemeEditor | Self::Font | Self::CursorAndWindow | Self::Background | Self::Rules
-        )
+    #[cfg(test)]
+    pub fn all() -> impl Iterator<Item = Self> {
+        let groups = Self::GROUPS.into_iter();
+        groups.flat_map(|(_, pages)| pages.iter().copied())
     }
 
-    /// The tables of `config.toml` that it shows as a form, with their titles.
-    pub fn tables(self) -> &'static [(&'static str, &'static str)] {
+    /// What it is for.
+    fn help(self) -> &'static str {
         match self {
-            Self::General => &[
-                ("mux", "Sessions"),
-                ("notifications", "Notifications"),
-                ("quick_terminal", "Quick Terminal"),
-                ("recording", "Recordings"),
-                ("files", "File Transfers"),
-                ("teleport", "Teleport"),
-                ("update", "Updates"),
+            Self::General => "What happens to your sessions when the app quits, and updates.",
+            Self::Notifications => "What null-term tells you about while you look elsewhere.",
+            Self::QuickTerminal => "A terminal that slides in from anywhere with one shortcut.",
+            Self::Keymap => "Shortcuts, copying and pasting, and keys that type text.",
+            Self::Shell => "The program that new panes start, and commands you use often.",
+            Self::Recordings => "When panes are recorded, and how long recordings are kept.",
+            Self::Connections => "Copying files to and from hosts, and Teleport.",
+            Self::Appearance => "Profiles, and how text, panes, tabs and commands look.",
+            Self::ThemeEditor => "",
+            Self::Font => "The typeface of the terminal, its size and its spacing.",
+            Self::CursorAndWindow => "The shape of the cursor, and the size and look of windows.",
+            Self::Background => "A gradient or a picture behind the text.",
+            Self::Rules => "Other looks for some hosts, folders or programs.",
+            Self::Agents => "The agents you can chat with next to your panes.",
+            Self::Mcp => "What coding agents may do in your terminal, and which must ask first.",
+        }
+    }
+
+    /// The parts of `config.toml` that it shows as a form, with a title and a hint for each. A
+    /// setting is in the longest one that fits.
+    pub fn tables(self) -> &'static [(&'static str, &'static str, &'static str)] {
+        match self {
+            Self::General => &[("mux", "Sessions", ""), ("update", "Updates", "")],
+            Self::Notifications => &[("notifications", "Notify About", "")],
+            Self::QuickTerminal => &[("quick_terminal", "Quick Terminal", "")],
+            Self::Recordings => &[("recording", "Recordings", "")],
+            Self::Connections => &[
+                ("files", "File Transfers", ""),
+                ("teleport", "Teleport", ""),
             ],
             Self::Appearance => &[
-                ("appearance", "Profile"),
-                ("text", "Text"),
-                ("pane", "Panes"),
-                ("tab_bar", "Tabs"),
-                ("command_blocks", "Commands"),
+                ("appearance", "Profile", ""),
+                ("text", "Text", ""),
+                (
+                    "pane",
+                    "Panes",
+                    "Most of it only shows while a tab is split.",
+                ),
+                ("tab_bar", "Tabs", ""),
+                ("command_blocks", "Commands", ""),
             ],
-            Self::Font => &[("font", "Font")],
-            Self::CursorAndWindow => &[("cursor", "Cursor"), ("window", "Window")],
-            Self::Background => &[("background", "Background")],
-            Self::Shell => &[("terminal", "Shell")],
-            Self::Mcp => &[("mcp", "MCP Server")],
-            Self::Keymap => &[("keys", "Keyboard")],
+            Self::Font => &[("font", "Font", "")],
+            Self::CursorAndWindow => &[("cursor", "Cursor", ""), ("window", "Window", "")],
+            Self::Background => &[("background", "Background", "")],
+            Self::Shell => &[("terminal", "Shell", "")],
+            Self::Mcp => &[
+                ("mcp", "Access", ""),
+                (
+                    "mcp.policy",
+                    "Permissions",
+                    "Ask shows each request to you first. Default follows the default policy above.",
+                ),
+            ],
+            Self::Keymap => &[("keys", "Copy, Paste and Suggestions", "")],
             Self::ThemeEditor | Self::Rules | Self::Agents => &[],
         }
     }
@@ -106,7 +162,7 @@ impl Page {
     /// The list of `config.toml` that it shows below them.
     pub fn list(self) -> Option<&'static Shown> {
         match self {
-            Self::General => Some(&settings_list::NOTIFICATIONS),
+            Self::Notifications => Some(&settings_list::NOTIFICATIONS),
             Self::Rules => Some(&settings_list::RULES),
             Self::Keymap => Some(&settings_list::TEXTS),
             Self::Shell => Some(&settings_list::SNIPPETS),
@@ -175,9 +231,22 @@ pub fn settings_screen(
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(22.))
-                    .p(px(20.))
+                    .gap(px(28.))
+                    .px(px(40.))
+                    .py(px(32.))
                     .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap(px(6.))
+                            .child(
+                                text(20., shades.foreground, page.title())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(text(13., shades.muted, page.help()).whitespace_normal()),
+                    )
                     .child(form.clone())
                     .children(clients.map(|clients| mcp_page(clients, shades))),
             )
@@ -213,10 +282,9 @@ fn mcp_page(clients: &[PairedClient], shades: &Shades) -> impl IntoElement + use
         let name = client.name.clone();
         div()
             .flex()
-            .flex_none()
             .items_center()
             .gap(px(12.))
-            .child(text(12.5, shades.foreground, name.clone()))
+            .child(text(13., shades.foreground, name.clone()))
             .child(aside(used, shades.muted))
             .child(
                 button(("unpair", index), "Remove", shades)
@@ -225,36 +293,39 @@ fn mcp_page(clients: &[PairedClient], shades: &Shades) -> impl IntoElement + use
                         window.dispatch_action(Box::new(Unpair(name.clone())), cx);
                     }),
             )
+            .into_any_element()
     });
     let hint = if clients.is_empty() {
         "None yet. `null-term mcp install cursor` in a terminal adds Cursor."
     } else {
         "Removing one also disconnects it. Agents in panes need no pairing."
     };
-    div()
+    group("Agents outside of null-term", hint, shades)
         .debug_selector(|| "mcp-page".into())
-        .flex()
-        .flex_col()
-        .flex_none()
-        .gap(px(10.))
-        .child(
-            text(14., shades.foreground, "Agents outside of null-term")
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(text(12., shades.muted, hint))
-        .children(rows)
+        .w_full()
+        .max_w(px(PAGE_WIDTH))
+        .children((!clients.is_empty()).then(|| rows_in_box(rows, shades)))
 }
 
 fn pages(shades: &Shades, themes: &(Vec<String>, String), open: Page) -> impl IntoElement + use<> {
-    let pages = Page::ALL.into_iter().enumerate().map(|(index, page)| {
+    let item = |page: Page| {
         let (is_open, name) = (page == open, page.title());
-        let item = side_item(("page", index), name, is_open, page.is_nested(), shades).child(name);
-        item.debug_selector(move || format!("page-{page:?}"))
+        side_item(("page", page as usize), name, is_open, false, shades)
+            .child(name)
+            .debug_selector(move || format!("page-{page:?}"))
             .when(!is_open, |item| {
                 item.on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenSettingsPage(page)), cx);
                 })
             })
+    };
+    let groups = Page::GROUPS.into_iter().map(|(title, pages)| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(section(title, shades))
+            .children(pages.iter().copied().map(item))
     });
     let (names, current) = themes;
     let themes = names.iter().cloned().enumerate().map(|(index, name)| {
@@ -279,17 +350,24 @@ fn pages(shades: &Shades, themes: &(Vec<String>, String), open: Page) -> impl In
         .flex()
         .flex_col()
         .flex_none()
-        .w(px(200.))
+        .w(px(220.))
         .h_full()
-        .py(px(4.))
+        .pt(px(4.))
+        .pb(px(16.))
+        .gap(px(6.))
         .bg(shades.panel)
         .border_r_1()
         .border_color(shades.border)
         .overflow_y_scroll()
-        .child(section("Settings", shades))
-        .children(pages)
-        .child(section("Themes", shades))
-        .children(themes)
+        .children(groups)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(section("Themes", shades))
+                .children(themes),
+        )
 }
 
 /// Sample output in the colors of the theme.

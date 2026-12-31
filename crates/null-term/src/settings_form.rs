@@ -1,17 +1,17 @@
 //! The pages of the settings that are made from the schema of `config.toml`.
 
 use crate::{
-    chrome::{RADIUS, Shades, button, text},
+    chrome::{RADIUS, Shades, button, group, rows_in_box, text},
     font_picker::{FontPicker, FontPickerEvent},
     keymap_editor::KeymapEditor,
     settings::{self, Settings},
     settings_list::ListEditor,
-    settings_screen::Page,
+    settings_screen::{PAGE_WIDTH, Page},
 };
 use config::{Kind, Setting};
 use gpui::{
-    AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, Role, SharedString,
+    AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use std::collections::HashMap;
@@ -344,7 +344,7 @@ impl SettingsForm {
 
     fn row(&self, setting: &Setting, shades: &Shades, cx: &mut Context<Self>) -> Div {
         let id = setting.id();
-        let label = label(&setting.name);
+        let label = title(&id, &setting.name);
         let problem = self.problem.as_ref().filter(|(at, _)| *at == id);
         let problem = problem.map(|(_, problem)| {
             text(11.5, shades.red, problem.clone())
@@ -365,27 +365,25 @@ impl SettingsForm {
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(&setting, None, cx)))
         });
         let help = (!setting.help.is_empty())
-            .then(|| text(11.5, shades.muted, setting.help.clone()).whitespace_normal());
+            .then(|| text(12., shades.muted, setting.help.clone()).whitespace_normal());
         div()
             .flex()
             .flex_none()
-            .gap(px(20.))
-            .py(px(9.))
-            .border_b_1()
-            .border_color(shades.border)
+            .items_center()
+            .gap(px(24.))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(3.))
+                    .gap(px(4.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(text(12.5, shades.foreground, label.clone()))
+                            .child(text(13., shades.foreground, label.clone()))
                             .children(reset),
                     )
                     .children(help)
@@ -635,24 +633,18 @@ impl Render for SettingsForm {
             .page
             .tables()
             .iter()
-            .map(|(table, title)| {
-                let settings = self.settings.iter().filter(|it| it.table == *table);
+            .map(|&(part, title, help)| {
+                let settings = self.settings.iter().filter(|setting| {
+                    let parts = self.page.tables().iter().map(|(part, ..)| *part);
+                    part_of(&setting.id(), parts) == Some(part)
+                });
                 let mut rows = Vec::new();
                 for setting in settings {
                     rows.push(self.row(setting, &shades, cx).into_any_element());
                     let fonts = self.fonts.as_ref().filter(|(at, _)| *at == setting.id());
                     rows.extend(fonts.map(|(_, fonts)| fonts.clone().into_any_element()));
                 }
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .child(
-                        text(14., shades.foreground, *title)
-                            .pb(px(4.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .children(rows)
+                group(title, help, &shades).child(rows_in_box(rows, &shades))
             })
             .collect();
         let broken = self.broken.clone().map(|problem| {
@@ -666,8 +658,8 @@ impl Render for SettingsForm {
             .flex_col()
             .flex_none()
             .w_full()
-            .max_w(px(820.))
-            .gap(px(22.))
+            .max_w(px(PAGE_WIDTH))
+            .gap(px(28.))
             .children(broken)
             // They would not be the ones in use.
             .when(!is_broken, |form| {
@@ -678,10 +670,90 @@ impl Render for SettingsForm {
     }
 }
 
+/// The longest of `parts` that the setting is in.
+fn part_of<'a>(id: &str, parts: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let is_in = |part: &&str| {
+        id.strip_prefix(*part)
+            .is_some_and(|rest| rest.starts_with('.'))
+    };
+    parts.filter(is_in).max_by_key(|part| part.len())
+}
+
+/// What a setting is called, where its name in the file does not say enough.
+fn title(id: &str, name: &str) -> String {
+    let title = match id {
+        "mux.keep_alive" => "Keep sessions running after quitting",
+        "mux.restore_scrollback" => "Restore output after a restart",
+        "update.check" => "Look for updates",
+        "update.channel" => "Update channel",
+        "notifications.agents" => "Coding agents",
+        "notifications.long_command_seconds" => "Seconds until a command is long",
+        "notifications.programs" => "Messages from programs",
+        "notifications.bell" => "Terminal bell",
+        "quick_terminal.hotkey" => "Shortcut",
+        "quick_terminal.position" => "Screen edge",
+        "quick_terminal.monitor" => "Screen",
+        "quick_terminal.auto_hide" => "Hide when it loses the keyboard",
+        "recording.agents" => "Record coding agents",
+        "recording.workspaces" => "Record in these folders",
+        "recording.keep_days" => "Days to keep",
+        "recording.max_megabytes" => "Space for all recordings, in megabytes",
+        "files.parallel_transfers" => "Files copied at the same time",
+        "teleport.tsh_path" => "Path of tsh",
+        "terminal.shell" => "Program",
+        "terminal.scrollback" => "Lines of scrollback",
+        "keys.copy_on_ctrl_c" => "Copy with Ctrl+C",
+        "keys.confirm_paste" => "Ask before pasting",
+        "keys.suggest_on_hash" => "Suggest commands after #",
+        "mcp.enabled" => "Let agents use null-term",
+        "mcp.approval_timeout_seconds" => "Seconds to wait for an answer",
+        "mcp.policy.read" => "Read other panes",
+        "mcp.policy.input" => "Type in panes",
+        "mcp.policy.run" => "Run commands",
+        "mcp.policy.panes" => "Open and close panes",
+        "mcp.policy.worktrees" => "Create git worktrees",
+        "pane.inactive_dim" => "Fade panes without focus",
+        "pane.inactive_saturation" => "Color of panes without focus",
+        "pane.divider" => "Divider thickness",
+        "text.dim_opacity" => "Opacity of faint text",
+        "text.bold" => "Show bold text with",
+        _ => return label(name),
+    };
+    title.into()
+}
+
 /// `border.width` becomes "Border width".
 fn label(name: &str) -> String {
     let words = name.replace(['_', '.'], " ");
     let mut chars = words.chars();
     let first = chars.next().map(|first| first.to_ascii_uppercase());
     first.into_iter().chain(chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_in_the_longest_part() {
+        let part = |id| part_of(id, ["mcp", "mcp.policy"].into_iter());
+        assert_eq!(part("mcp.policy.read"), Some("mcp.policy"));
+        assert_eq!(part("mcp.enabled"), Some("mcp"));
+        assert_eq!(part("mcpx.enabled"), None);
+    }
+
+    #[test]
+    fn every_setting_is_on_one_page() {
+        let dir = std::env::temp_dir().join(format!("nt-on-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for setting in config::settings(&dir).unwrap() {
+            let id = setting.id();
+            let pages = Page::all().filter(|page| {
+                let parts = page.tables().iter().map(|(part, ..)| *part);
+                part_of(&id, parts).is_some()
+            });
+            assert_eq!(pages.count(), 1, "{id}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

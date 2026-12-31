@@ -1,7 +1,7 @@
 //! Edits a list in the settings, such as the snippets.
 
 use crate::{
-    chrome::{Shades, button, card, field, main_button, text},
+    chrome::{Shades, button, card, field, main_button, rows_in_box, text},
     settings::{self, Settings},
 };
 use config::{Entry, FieldKind, List, ListField};
@@ -423,9 +423,6 @@ impl Render for ListEditor {
                 .flex_none()
                 .items_center()
                 .gap(px(8.))
-                .py(px(8.))
-                .border_b_1()
-                .border_color(shades.border)
                 .child(
                     text(12.5, shades.foreground, summary)
                         .flex_1()
@@ -442,7 +439,7 @@ impl Render for ListEditor {
         }
         let none = rows
             .is_empty()
-            .then(|| text(12., shades.muted, "None yet").py(px(4.)));
+            .then(|| text(12., shades.muted, "None yet").into_any_element());
         // With a form open, that one shows it.
         let problem = self.problem.clone().filter(|_| open.is_none());
         let problem = problem.map(|problem| text(11.5, shades.red, problem).whitespace_normal());
@@ -450,7 +447,7 @@ impl Render for ListEditor {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(6.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
@@ -469,9 +466,8 @@ impl Render for ListEditor {
                             })),
                     ),
             )
-            .child(text(11.5, shades.muted, self.shown.help).whitespace_normal())
-            .children(rows)
-            .children(none)
+            .child(text(12., shades.muted, self.shown.help).whitespace_normal())
+            .child(rows_in_box(rows.into_iter().chain(none), &shades))
             .children(problem)
     }
 }

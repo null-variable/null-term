@@ -2,9 +2,9 @@
 
 use config::Colors;
 use gpui::{
-    Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
-    relative, rgb,
+    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    px, relative, rgb,
 };
 
 /// The corners of buttons, fields and cards.
@@ -192,6 +192,37 @@ pub fn section(title: &str, shades: &Shades) -> Div {
         .pt(px(12.))
         .pb(px(6.))
         .font_weight(FontWeight::MEDIUM)
+}
+
+/// A titled part of a page of the settings.
+pub fn group(title: &'static str, help: &'static str, shades: &Shades) -> Div {
+    let help = (!help.is_empty()).then(|| text(12., shades.muted, help).whitespace_normal());
+    div().flex().flex_col().flex_none().gap(px(10.)).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(text(14., shades.foreground, title).font_weight(FontWeight::SEMIBOLD))
+            .children(help),
+    )
+}
+
+/// Rows in one box, with lines between them.
+pub fn rows_in_box(rows: impl IntoIterator<Item = AnyElement>, shades: &Shades) -> Div {
+    let rows = rows.into_iter().enumerate().map(|(index, row)| {
+        let line = div().px(px(16.)).py(px(12.)).border_color(shades.border);
+        let line = if index > 0 { line.border_t_1() } else { line };
+        line.child(row)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(shades.border)
+        .bg(shades.panel)
+        .children(rows)
 }
 
 /// The group of a row of the sidebar, for parts that only show under the mouse.

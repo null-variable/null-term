@@ -1,7 +1,7 @@
 //! The page of the settings that shows every action with its keys and changes them.
 
 use crate::{
-    chrome::{RADIUS, Shades, button, text},
+    chrome::{RADIUS, Shades, button, rows_in_box, text},
     keymap,
     palette::matches,
     settings::{self, Settings},
@@ -343,9 +343,6 @@ impl Render for KeymapEditor {
                     .flex_none()
                     .items_center()
                     .gap(px(8.))
-                    .py(px(6.))
-                    .border_b_1()
-                    .border_color(shades.border)
                     .child(
                         div()
                             .flex()
@@ -358,12 +355,13 @@ impl Render for KeymapEditor {
                     .children(reset)
                     .children(hint)
                     .children(keys)
-                    .child(change),
+                    .child(change)
+                    .into_any_element(),
             );
         }
         let none = rows
             .is_empty()
-            .then(|| text(12., shades.muted, "No matches"));
+            .then(|| text(12., shades.muted, "No matches").into_any_element());
         div()
             .flex()
             .flex_col()
@@ -378,7 +376,7 @@ impl Render for KeymapEditor {
                     .debug_selector(|| "key-search".into())
                     .flex_none()
                     .h(px(28.))
-                    .mb(px(6.))
+                    .mb(px(10.))
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(RADIUS))
@@ -387,7 +385,6 @@ impl Render for KeymapEditor {
                     .bg(shades.background)
                     .child(self.search.clone()),
             )
-            .children(rows)
-            .children(none)
+            .child(rows_in_box(rows.into_iter().chain(none), &shades))
     }
 }
