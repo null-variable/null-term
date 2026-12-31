@@ -779,7 +779,7 @@ impl Workspace {
             .debug_selector(|| "teleport-login".into())
             .child(dot(shades.dim))
             .child(text(12.5, shades.foreground, label))
-            .on_click(cx.listener(|this, _, window, cx| this.log_in_to_teleport(None, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.ask_for_teleport_login(window, cx)));
         items.push(log_in.into_any_element());
         items
     }
@@ -908,7 +908,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(move |item| item.text_color(accent))
                 .on_click(
-                    cx.listener(|this, _, window, cx| this.log_in_to_teleport(None, window, cx)),
+                    cx.listener(|this, _, window, cx| this.ask_for_teleport_login(window, cx)),
                 )
         });
         div()

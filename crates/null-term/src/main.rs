@@ -42,6 +42,7 @@ mod source_panel;
 mod system_quit;
 mod tabs;
 mod teleport;
+mod teleport_form;
 mod theme_editor;
 mod transfers;
 mod tray;

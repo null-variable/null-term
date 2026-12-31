@@ -505,18 +505,39 @@ fn is_word(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('-') && name.chars().all(is_part)
 }
 
-/// What to type into a shell. The user completes it if the proxy is unknown. With a `cluster`, a
-/// login that has not ended only changes to that one.
-pub fn login_input(program: &str, proxy: Option<&str>, cluster: Option<&str>) -> String {
+/// How to log in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    /// As the cluster prefers, which is the website of its single sign-on if it has one.
+    Browser,
+    /// With the password of a Teleport account, also if the cluster has a single sign-on.
+    Terminal,
+}
+
+/// The proxy in what the user typed, which may be the address of the website.
+pub fn clean_proxy(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let proxy = typed.strip_prefix("https://").unwrap_or(typed);
+    let proxy = proxy.split('/').next().unwrap_or_default();
+    let is_part = |char: char| char.is_alphanumeric() || "-_.:,[]".contains(char);
+    (!proxy.is_empty() && proxy.chars().all(is_part)).then(|| proxy.to_owned())
+}
+
+/// What to type into a shell. With a `cluster`, a login that has not ended only changes to that
+/// one.
+pub fn login_input(program: &str, proxy: &str, way: Way, cluster: Option<&str>) -> String {
     // Only fails for zeros, which neither has.
     let quote = |text| shlex::try_quote(text).unwrap_or_default().into_owned();
     // PowerShell takes a quoted path for text otherwise.
     let call = if cfg!(windows) { "& " } else { "" };
     let cluster = cluster.map(|cluster| format!(" {}", quote(cluster)));
     let cluster = cluster.unwrap_or_default();
-    let end = proxy.map(|proxy| format!("{}{cluster}\r", quote(proxy)));
-    let end = end.unwrap_or_default();
-    format!("{call}{} login --proxy={end}", quote(program))
+    let auth = match way {
+        Way::Browser => "",
+        Way::Terminal => " --auth=local",
+    };
+    let (program, proxy) = (quote(program), quote(proxy));
+    format!("{call}{program} login --proxy={proxy}{auth}{cluster}\r")
 }
 
 /// What to type into a shell. The user completes it, as only they know the name to log in to the
@@ -748,14 +769,29 @@ mod tests {
     }
 
     #[test]
-    fn logging_in_again_needs_no_typing() {
+    fn logging_in_uses_the_browser_or_the_terminal() {
         let call = if cfg!(windows) { "& " } else { "" };
-        let input = |proxy| login_input("/bin/tsh", proxy, None);
-        assert_eq!(input(None), format!("{call}/bin/tsh login --proxy="));
-        let again = format!("{call}/bin/tsh login --proxy=tp.example.com:443\r");
-        assert_eq!(input(Some("tp.example.com:443")), again);
-        let other = login_input("/bin/tsh", Some("tp.example.com:443"), Some("leaf"));
-        assert_eq!(other, again.replace('\r', " leaf\r"));
+        let input = |way, cluster| login_input("/bin/tsh", "tp.example.com:443", way, cluster);
+        let start = format!("{call}/bin/tsh login --proxy=tp.example.com:443");
+        assert_eq!(input(Way::Browser, None), format!("{start}\r"));
+        assert_eq!(
+            input(Way::Terminal, None),
+            format!("{start} --auth=local\r")
+        );
+        assert_eq!(input(Way::Browser, Some("leaf")), format!("{start} leaf\r"));
+    }
+
+    #[test]
+    fn the_address_of_the_website_is_a_proxy_too() {
+        for typed in [
+            "tp.example.com:443",
+            " https://tp.example.com:443/web/login?x=1 ",
+        ] {
+            assert_eq!(clean_proxy(typed).as_deref(), Some("tp.example.com:443"));
+        }
+        for wrong in ["", "  ", "https://", "a b", "a\nb", "a;b", "$(a)"] {
+            assert_eq!(clean_proxy(wrong), None, "{wrong:?}");
+        }
     }
 
     #[test]

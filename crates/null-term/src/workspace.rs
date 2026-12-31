@@ -35,6 +35,7 @@ use crate::{
     source_panel::{ResumeSession, SourcePanel, SourceView},
     tabs::{Area, OpenTab, Side, Tabs, dividers, neighbour, places},
     teleport::{self, ServiceKind, Teleport},
+    teleport_form::{TeleportForm, TeleportFormEvent},
     theme_editor::ThemeEditor,
     transfers::Transfers,
     update::{self, Status, Update},
@@ -304,6 +305,7 @@ pub struct Workspace {
     palette: Option<Overlay<Palette>>,
     host_form: Option<Overlay<HostForm>>,
     worktree_form: Option<Overlay<WorktreeForm>>,
+    teleport_form: Option<Overlay<TeleportForm>>,
     /// Opened from the status bar.
     menu: Option<status_menu::OpenMenu>,
     session_menu: Option<session_menu::SessionMenu>,
@@ -513,6 +515,7 @@ impl Workspace {
             palette: None,
             host_form: None,
             worktree_form: None,
+            teleport_form: None,
             broadcast: None,
             last_agent: None,
             menu: None,
@@ -1689,7 +1692,10 @@ impl Workspace {
     }
 
     fn has_form(&self) -> bool {
-        self.host_form.is_some() || self.worktree_form.is_some() || self.renaming.is_some()
+        self.host_form.is_some()
+            || self.worktree_form.is_some()
+            || self.teleport_form.is_some()
+            || self.renaming.is_some()
     }
 
     /// Whether something in front of the panes takes the keyboard.
@@ -2050,24 +2056,58 @@ impl Workspace {
         );
     }
 
+    /// Asks where to log in, and whether to use the browser.
+    fn ask_for_teleport_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_form() {
+            return;
+        }
+        let proxy = match teleport::get(cx).status {
+            Some(teleport::Status::LoggedIn(login)) => Some(login.proxy),
+            Some(teleport::Status::Expired { proxy }) => Some(proxy),
+            _ => None,
+        };
+        let previous = window.focused(cx);
+        let view = cx.new(|cx| TeleportForm::new(proxy, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            let previous = this.teleport_form.take().and_then(|form| form.previous);
+            if let Some(previous) = previous {
+                window.focus(&previous, cx);
+            }
+            this.show_active(window, cx);
+            if let TeleportFormEvent::LogIn { proxy, way } = event {
+                this.log_in_to_teleport(proxy, *way, None, window, cx);
+            }
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        self.teleport_form = Some(Overlay {
+            view,
+            previous,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn switch_cluster(&mut self, cluster: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(teleport::Status::LoggedIn(login)) = teleport::get(cx).status {
+            let way = teleport::Way::Browser;
+            self.log_in_to_teleport(&login.proxy, way, Some(cluster), window, cx);
+        }
+    }
+
     /// In a shell, which keeps what `tsh` said.
     fn log_in_to_teleport(
         &mut self,
+        proxy: &str,
+        way: teleport::Way,
         cluster: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let teleport = teleport::get(cx);
-        let Some(program) = teleport.program else {
+        let Some(program) = teleport::get(cx).program else {
             return;
         };
-        let proxy = match &teleport.status {
-            Some(teleport::Status::LoggedIn(login)) => Some(&login.proxy),
-            Some(teleport::Status::Expired { proxy }) => Some(proxy),
-            _ => None,
-        };
         let program = program.to_string_lossy();
-        let input = teleport::login_input(&program, proxy.map(String::as_str), cluster);
+        let input = teleport::login_input(&program, proxy, way, cluster);
         let target = SpawnTarget::NewTab {
             window: Some(self.id),
         };
@@ -3314,7 +3354,7 @@ impl Render for Workspace {
                 this.open_service(&service.0, window, cx);
             }))
             .on_action(cx.listener(|this, cluster: &SwitchCluster, window, cx| {
-                this.log_in_to_teleport(Some(&cluster.0), window, cx);
+                this.switch_cluster(&cluster.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if let Some(file) = this.files.shown() {
@@ -3481,6 +3521,7 @@ impl Render for Workspace {
             .children(self.rename_dialog(&shades, cx))
             .children(self.host_form.as_ref().map(|form| form.view.clone()))
             .children(self.worktree_form.as_ref().map(|form| form.view.clone()))
+            .children(self.teleport_form.as_ref().map(|form| form.view.clone()))
             .children(self.palette.as_ref().map(|palette| palette.view.clone()))
             .children(permissions::request_card(
                 None,
@@ -5733,6 +5774,38 @@ exec cat
         cx.simulate_keystrokes("enter");
         let shell = find(cx, &|id, _| !old.contains(&id));
         wait_for_text(&client, shell, "login --proxy=tp.example.com:443 leaf", cx);
+
+        // A login asks for the way. The address is that of the last one.
+        for (choice, expected) in [
+            ("browser", "login --proxy=tp.example.com:443"),
+            ("terminal", "login --proxy=tp.example.com:443 --auth=local"),
+        ] {
+            let old: Vec<_> =
+                workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
+            let bounds = cx.debug_bounds("teleport-status").expect("no status");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds(match choice {
+                    "browser" => "teleport-form-browser",
+                    _ => "teleport-form-terminal",
+                })
+                .expect("no form");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            let shell = find(cx, &|id, _| !old.contains(&id));
+            wait_for_text(&client, shell, expected, cx);
+            assert!(cx.debug_bounds("teleport-form").is_none());
+        }
+        // Nothing opens without an address.
+        let bounds = cx.debug_bounds("teleport-status").expect("no status");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-a backspace enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("teleport-form-problem").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("teleport-form").is_none());
 
         let old: Vec<_> = workspace.read_with(cx, |this, _| this.panes.keys().copied().collect());
         let bounds = cx.debug_bounds("teleport-request").expect("no request");
