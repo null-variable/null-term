@@ -287,14 +287,10 @@ fn configure(config: &config::Config, is_remote: bool) -> Request {
             enabled: mcp.enabled,
             policies: McpPolicies {
                 read: policy(mcp.policy.read),
-                history: policy(mcp.policy.history),
                 input: policy(mcp.policy.input),
                 run: policy(mcp.policy.run),
-                run_in_panes: policy(mcp.policy.run_in_panes),
-                open: policy(mcp.policy.open),
-                close: policy(mcp.policy.close),
+                panes: policy(mcp.policy.panes),
                 worktrees: policy(mcp.policy.worktrees),
-                remote: policy(mcp.policy.remote),
                 harmful: match mcp.policy.harmful {
                     config::McpHarmful::Ask => Policy::Ask,
                     config::McpHarmful::Deny => Policy::Deny,

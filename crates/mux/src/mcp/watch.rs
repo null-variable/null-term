@@ -1,12 +1,12 @@
 //! Tells agents which commands ran in a pane, and when something happens there.
 
 use super::{
-    Server, only_if, output,
+    Server, output,
     run::{DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, invalid},
     state_name,
 };
 use crate::{agent_status, pane::Pane};
-use mux_protocol::{McpPolicies, MuxError, PaneId, TextPoint, TextRange};
+use mux_protocol::{MuxError, PaneId, TextPoint, TextRange};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,14 +54,13 @@ enum Condition {
 impl Server {
     pub async fn get_command_blocks(&self, arguments: GetCommandBlocks) -> Result<Value, MuxError> {
         let id = self.target(arguments.pane)?;
-        let is_remote = self.mux.pane(id)?.is_remote();
+        self.mux.pane(id)?;
         if Some(id) != self.own() {
             let detail = match arguments.command {
                 None => "List the last commands".into(),
                 Some(number) => format!("Read the output of command {number}"),
             };
-            let choose = |of: McpPolicies| of.history.max(only_if(is_remote, of.remote));
-            self.permit("get_command_blocks", choose, id, detail, false)
+            self.permit("get_command_blocks", |of| of.read, id, detail, false)
                 .await?;
         } else {
             self.record_unasked("get_command_blocks", id);
@@ -130,9 +129,8 @@ impl Server {
                 && Some(id) != self.own()
             {
                 let detail = format!("Watch the output for:\n{pattern}");
-                let is_remote = self.mux.pane(id)?.is_remote();
-                let choose = |of: McpPolicies| of.read.max(only_if(is_remote, of.remote));
-                self.permit("read_pane", choose, id, detail, false).await?;
+                self.permit("read_pane", |of| of.read, id, detail, false)
+                    .await?;
             } else {
                 self.record_unasked("wait_for", id);
             }

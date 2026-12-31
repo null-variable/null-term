@@ -1,5 +1,5 @@
 {
-  "protocol": 71,
+  "protocol": 72,
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
@@ -1169,34 +1169,20 @@
         "type": "object",
         "properties": {
           "read": {
-            "description": "Reading the screens of panes other than their own.",
-            "$ref": "#/$defs/Policy"
-          },
-          "history": {
-            "description": "Reading the commands of these and what they printed.",
+            "description": "Reading panes other than their own.",
             "$ref": "#/$defs/Policy"
           },
           "input": {
             "$ref": "#/$defs/Policy"
           },
           "run": {
-            "description": "Running commands in new tabs.",
             "$ref": "#/$defs/Policy"
           },
-          "run_in_panes": {
-            "$ref": "#/$defs/Policy"
-          },
-          "open": {
-            "$ref": "#/$defs/Policy"
-          },
-          "close": {
+          "panes": {
+            "description": "Opening and closing them.",
             "$ref": "#/$defs/Policy"
           },
           "worktrees": {
-            "$ref": "#/$defs/Policy"
-          },
-          "remote": {
-            "description": "Also applies to what happens in panes on other computers.",
             "$ref": "#/$defs/Policy"
           },
           "harmful": {
@@ -1206,14 +1192,10 @@
         },
         "required": [
           "read",
-          "history",
           "input",
           "run",
-          "run_in_panes",
-          "open",
-          "close",
+          "panes",
           "worktrees",
-          "remote",
           "harmful"
         ]
       },

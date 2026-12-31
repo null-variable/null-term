@@ -45,7 +45,7 @@ const CAN_RESUME: [&str; 2] = ["mux", "--can-resume"];
 const RESUME: [&str; 2] = ["mux", "--resume"];
 
 /// Raise with any change to what is saved, that of a terminal included.
-const FORMAT: u16 = 23;
+const FORMAT: u16 = 24;
 /// That of null-term 0.2.0, which differs only in the settings.
 const OLD_SETTINGS_FORMAT: u16 = 22;
 /// That of null-term 0.1.0, which also differs in the tabs.

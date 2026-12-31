@@ -189,7 +189,7 @@ impl Server {
         let is_known = |pane: &pane::Pane, prompt: &Prompt| {
             !pane.is_remote() && !matches!(prompt, Prompt::Guessed)
         };
-        let (was_known, is_remote, place) = {
+        let (was_known, place) = {
             let pane = self.mux.pane(id)?;
             check_open(&pane)?;
             let prompt = find_prompt(&pane)?;
@@ -197,14 +197,11 @@ impl Server {
                 Prompt::Guessed => "program that has",
                 _ => "shell of",
             };
-            (is_known(&pane, &prompt), pane.is_remote(), place)
+            (is_known(&pane, &prompt), place)
         };
         let detail = format!("In the {place} this pane\n{command}");
         let is_harmful = RISKY.is_match(command);
-        let choose = |of: McpPolicies| {
-            let policy = of.run_in_panes.max(only_if(is_remote, of.remote));
-            policy.max(only_if(is_harmful, of.harmful))
-        };
+        let choose = |of: McpPolicies| of.run.max(only_if(is_harmful, of.harmful));
         self.permit("run_command", choose, id, detail, !was_known || is_harmful)
             .await?;
 

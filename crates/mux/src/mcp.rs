@@ -516,9 +516,8 @@ impl Server {
                 (Some(start), None) => format!("Read a screen of lines from line {start}"),
                 (Some(start), Some(count)) => format!("Read {count} lines from line {start}"),
             };
-            let is_remote = pane.is_remote();
-            let choose = |of: McpPolicies| of.read.max(only_if(is_remote, of.remote));
-            self.permit("read_pane", choose, id, detail, false).await?;
+            self.permit("read_pane", |of| of.read, id, detail, false)
+                .await?;
         } else {
             self.record_unasked("read_pane", id);
         }

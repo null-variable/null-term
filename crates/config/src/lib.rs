@@ -708,26 +708,17 @@ impl Default for Mcp {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpRules {
-    /// Reading what other panes show. Agents may always read their own.
+    /// Reading the screen and the commands of other panes. Agents may always read their own.
     pub read: McpRule,
-    /// Reading the last commands of other panes and what these printed.
-    pub history: McpRule,
     /// Typing text and pressing keys in a pane. This can also run commands.
     pub input: McpRule,
-    /// Running a command in a new tab.
+    /// Running a command in a new tab or an open pane.
     pub run: McpRule,
-    /// Running a command in the shell of an open pane.
-    pub run_in_panes: McpRule,
-    /// Opening a new tab or split with a shell.
-    pub open: McpRule,
-    /// Closing panes that the agent opened. It can never close others.
-    pub close: McpRule,
+    /// Opening panes, and closing those that the agent opened.
+    pub panes: McpRule,
     /// Creating a git branch with a folder of its own. A command to run there also needs the
-    /// permission to run commands in new tabs.
+    /// permission to run commands.
     pub worktrees: McpRule,
-    /// Reading, typing and running commands in panes on other computers. The stricter one of this
-    /// and the permission above applies. Typing and running commands there always ask.
-    pub remote: McpRule,
     /// Commands such as `rm -rf`, `sudo` or `git push --force`. They ask every time or never run.
     pub harmful: McpHarmful,
 }

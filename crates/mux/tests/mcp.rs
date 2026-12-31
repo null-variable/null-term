@@ -659,36 +659,28 @@ fn settings_decide_without_the_user() {
     assert!(agent.call("read_pane", read.clone()).is_err());
     agent.call("read_pane", json!({})).unwrap();
     agent.call("send_input", input.clone()).unwrap();
-    agent.call("get_command_blocks", read.clone()).unwrap();
+    let error = agent.call("get_command_blocks", read.clone()).unwrap_err();
+    assert!(error.contains("settings"), "{error}");
     agent.call("run_command", command.clone()).unwrap();
 
     let refused = |agent: &mut Agent, tool: &str, arguments| {
         let error = agent.call(tool, arguments).unwrap_err();
         assert!(error.contains("settings"), "{tool}: {error}");
     };
-    // Reading commands, opening and closing are apart from their neighbours.
     let mut policies = McpPolicies::all(Policy::Allow);
-    policies.history = Policy::Deny;
-    policies.run_in_panes = Policy::Deny;
-    policies.close = Policy::Deny;
     policies.harmful = Policy::Deny;
     set(policies);
-    agent.call("read_pane", read.clone()).unwrap();
-    refused(&mut agent, "get_command_blocks", read.clone());
     let opened = agent.call("create_pane", json!({ "cwd": "/" })).unwrap();
     let opened = json!({ "pane": opened["pane"] });
-    refused(&mut agent, "close_pane", opened.clone());
     // Harmful commands never run, although others do.
     agent.call("run_command", command).unwrap();
     let harmful = json!({ "command": "rm -rf /nt-nothing", "cwd": "/" });
     refused(&mut agent, "run_command", harmful);
     let harmful = json!({ "pane": other, "text": "sudo true" });
     refused(&mut agent, "send_input", harmful);
-    policies.open = Policy::Deny;
-    policies.close = Policy::Allow;
+    policies.panes = Policy::Deny;
     set(policies);
-    refused(&mut agent, "create_pane", json!({ "cwd": "/" }));
-    agent.call("close_pane", opened).unwrap();
+    refused(&mut agent, "close_pane", opened);
 
     let approval_timeout_s = 1;
     configure(
